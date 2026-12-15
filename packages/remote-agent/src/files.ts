@@ -140,8 +140,7 @@ export async function statFile(path: string): Promise<RemoteFileStat> {
  * lives here. It is not cosmetic: `createReadStream` on a directory yields EISDIR
  * on Linux, and the reader below treats an unreadable stream as an empty one —
  * reporting "0 lines" for a directory, which is indistinguishable from an empty
- * file. A stat with no `type` at all cannot come from this agent; if one does,
- * `file` is the same reading the local adapter applies.
+ * file.
  *
  * @param path - the path about to be read.
  * @returns its stat, with `type: 'file'`.
@@ -149,9 +148,8 @@ export async function statFile(path: string): Promise<RemoteFileStat> {
  */
 async function statRegular(path: string): Promise<RemoteFileStat & { readonly type: 'file' }> {
   const info = await fileStat(path)
-  const type = info.type ?? 'file'
-  if (type !== 'file') throw notRegularFile(path, type)
-  return { ...info, type }
+  if (info.type !== 'file') throw notRegularFile(path, info.type)
+  return { ...info, type: 'file' }
 }
 
 /** Read one text page with the same line semantics as the old SSH helper. */

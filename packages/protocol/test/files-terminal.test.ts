@@ -49,7 +49,7 @@ describe('RemoteAgentClient file and terminal calls', () => {
       const route = matchAgentRoute(url.pathname)
       if (route?.kind === 'file-stat') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2 }))
+        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2, type: 'file' }))
         return
       }
       if (route?.kind === 'file-list') {
@@ -59,12 +59,12 @@ describe('RemoteAgentClient file and terminal calls', () => {
       }
       if (route?.kind === 'file-read') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2, offset: 1, lines: 1, text: 'a', eof: true }))
+        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2, type: 'file', offset: 1, lines: 1, text: 'a', eof: true }))
         return
       }
       if (route?.kind === 'file-bytes') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2, offset: 0, data: 'YQ==', eof: true }))
+        res.end(envelope({ absolutePath: '/x', version: '1:2', bytes: 2, type: 'file', offset: 0, data: 'YQ==', eof: true }))
         return
       }
       if (route?.kind === 'directory-list') {
@@ -137,11 +137,12 @@ describe('RemoteAgentClient file and terminal calls', () => {
 })
 
 describe('file stat guard', () => {
-  // The field is optional on the wire so an older agent stays readable; making it
-  // required would turn a cosmetic gap into a protocol error against every agent
-  // that has not been reinstalled.
-  it('accepts a stat without a type', () => {
-    assert.equal(isRemoteFileStat({ absolutePath: '/x', version: '1:2', bytes: 2 }), true)
+  it('refuses a stat without a type', () => {
+    assert.equal(isRemoteFileStat({ absolutePath: '/x', version: '1:2', bytes: 2 }), false)
+  })
+
+  it('requires a type for every stat', () => {
+    assert.equal(isRemoteFileStat({ absolutePath: '/x', version: '1:2', bytes: 2, type: 'file' }), true)
   })
 
   it('accepts every reported type', () => {

@@ -72,6 +72,23 @@ describe('mirrored approval queue', () => {
     }
   })
 
+  it('refuses a connected host that cannot stream approvals', async () => {
+    const f = await removalFixture(undefined, { mirrorRemote: false })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      f.setCapabilities(['session.archive', 'session.unarchive', 'question.follow', 'question.answer'])
+      await assert.rejects(
+        () => f.service.ensureRemoteSession(f.host.id, 'remote-session'),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
+          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.agentOutdated')
+          return true
+        },
+      )
+    } finally { await f.close() }
+  })
+
   it('attaches the approval and question streams when a mirror mounts with the catalog pass off', async () => {
     // With mirrorRemote off there is no sync pass, so the streams used to have
     // no attach site at all. A draft in a mirrored workspace still mounts a

@@ -23,6 +23,7 @@ import { QuestionWaits } from './question-waits.ts'
 import type { MirrorRecord, MirrorRuntime, QuestionWait } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
+import { outdatedAgent } from '../remote/namespace-policy.ts'
 
 /** What the bridge reads from the mirror, as closures because it holds no state. */
 export interface QuestionBridgeDeps {
@@ -85,19 +86,8 @@ export class QuestionBridge {
 
   ensureStream(host: HostView): void {
     if (this.#questionStreams.has(host.id)) return
-    let supported = false
-    try {
-      supported = this.#hosts.supportsAgent(host.id, 'question.follow')
-    } catch {
-      supported = false
-    }
-    if (!supported) {
-      const message = 'question.follow capability is absent; reinstall the remote agent'
-      if (this.#questionStreamWarnings.get(host.id) !== message) {
-        this.#questionStreamWarnings.set(host.id, message)
-        this.#ctx.logger.warn('dsh-waypoint: question stream %s not opened: %s', host.id, message)
-      }
-      return
+    if (!this.#hosts.supportsAgent(host.id, 'question.follow')) {
+      throw outdatedAgent('question stream', host.id)
     }
     const controller = new AbortController()
     this.#questionStreams.set(host.id, controller)

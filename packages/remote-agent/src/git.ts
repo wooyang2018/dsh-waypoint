@@ -415,9 +415,8 @@ export async function runGit(
         stderr: Buffer.concat(stderr).toString('utf8'),
         exitCode: code,
         truncated,
-        // Additive and optional on the wire: an older client ignores an unknown
-        // field, and this agent omits it when the child ended on its own.
-        ...timedOut ? { timedOut: true as const } : {},
+        // The wire field is required: `false` says the child ended on its own.
+        timedOut,
       })
     })
   })

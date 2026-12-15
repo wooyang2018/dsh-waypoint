@@ -187,22 +187,13 @@ export const REMOTE_SESSION_SUMMARY = {
   parentSession: optional(string()),
 } as const satisfies Shape
 
-/**
- * `workspace.list` entries.
- *
- * `archivedSessionCount` is optional on purpose: an agent that predates the field
- * must stay readable, and "not reported" has to remain distinguishable from a
- * reported zero — which is why it is `optional(natural())` and not `natural()`.
- *
- * A standalone constant because `ListWorkspacesResult` reuses it as its element
- * shape, and a table cannot reference itself while being declared.
- */
+/** `workspace.list` entries, shared with {@link ListWorkspacesResult}. */
 export const REMOTE_WORKSPACE = {
   workspaceId: string(),
   path: string(),
   title: string(),
   sessionIds: stringArray(),
-  archivedSessionCount: optional(natural()),
+  archivedSessionCount: natural(),
   createdAt: isoString(),
   updatedAt: isoString(),
 } as const satisfies Shape
@@ -239,7 +230,7 @@ export const SHAPES = {
     modelBaseUrl: optional(nullableString()),
     modelKeyConfigured: optional(boolean()),
     modelKeyFingerprint: optional(nullableString()),
-    modelRouteIds: optional(stringArray()),
+    modelRouteIds: stringArray(),
   },
   /**
    * `session.prompt` / `session.cancel` and the other bare acceptances.
@@ -270,15 +261,9 @@ export const SHAPES = {
     sessionId: string(),
     agentPreset: optional(string()),
   },
-  /**
-   * `session.list`.
-   *
-   * `archivedSessionIds` is absent from an agent that predates `session.archive-list`,
-   * and that absence must not read as "nothing is archived" — which is the copy
-   * decision the old hand-written guard recorded in a comment.
-   */
+  /** `session.list`. */
   ListSessionsResult: {
     sessions: { check: { kind: 'objectArray', element: REMOTE_SESSION_SUMMARY } },
-    archivedSessionIds: optional(stringArray()),
+    archivedSessionIds: stringArray(),
   },
 } as const satisfies Readonly<Record<string, Shape>>

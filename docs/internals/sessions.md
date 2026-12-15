@@ -221,24 +221,23 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 两者不能混为一谈。宿主机保留已归档会话的日志，但把它从所有分组表面上摘掉，于是 `session.list` 不再返回它：镜像无法区分"已归档"和"已删除"，本地那一行就安静地留着、看起来健康，直到第一次提示——宿主机那边的 `ArchivedSessionGate` 会拒绝它，而拒绝理由用户什么也做不了。
 
-所以 agent 在列表**旁边**报告这个集合（`archivedSessionIds`，能力 `session.archive-list`），每趟同步刷新镜像记录上的 `remoteArchived`（`#applyRemoteArchiveSet`，`packages/local-plugin/src/mirror/service.ts`），这个标志引出两件事：
+所以 agent 在列表**旁边**报告这个集合（`archivedSessionIds`，能力 `session.archive-list`），该字段在协议上是必需的；每趟同步刷新镜像记录上的 `remoteArchived`（`#applyRemoteArchiveSet`，`packages/local-plugin/src/mirror/service.ts`），这个标志引出两件事：
 
 - **提示在本地就被拒，在提交之前。** `#sendPrompt` 抛 `mirror/unsupported` 并带 `error.remoteSessionArchived`（`packages/local-plugin/src/mirror/service.ts` 附近），已有的提示失败通知把它变成一条 toast。不入队，也不发出去。之所以在这里拒而不是留给宿主机：宿主机的门会拒，但拒的时候这边已经把消息转发出去，用户看到的是一次"我刚写的提示失败了"的泛化错误，而本地记录里明明写着原因。
 - **打开会话只说一次。** 某会话第一次成为屏幕上那一个时，`reportVisibleSession`（`packages/local-plugin/src/mirror/service.ts`）排队一条 `remoteArchived` 通知（每个会话五分钟冷却），所以心跳的每秒两次重复不会变成 toast 风暴。
 
-本地那一行是**故意**保留的：历史是用户的，远端也从没要求删掉它。**不**做的是把远端归档反向传播成本地归档——两边可以不一致，而本地归档是用户自己可撤销的决定，替用户做这个决定等于替他撤销掉一次他没做过的操作。宿主机上的取消归档会在下一趟同步清掉标志。一个太旧、不报告该集合的 agent 不动既有标志，提示照常在宿主机那边失败。
+本地那一行是**故意**保留的：历史是用户的，远端也从没要求删掉它。**不**做的是把远端归档反向传播成本地归档——两边可以不一致，而本地归档是用户自己可撤销的决定，替用户做这个决定等于替他撤销掉一次他没做过的操作。宿主机上的取消归档会在下一趟同步清掉标志。连接中而缺少该字段的 agent 由 `sessions()` 以 `error.agentOutdated` 拒绝，不会沿用既有标志。
 
-### 三种报告状态，三种后果
+### 两种报告结果，两种后果
 
-这个集合有三种可能的存在方式，而它们在本地必须被区分：
+协议要求列表携带 `archivedSessionIds`，因此本地只需要区分会话是否在集合里：
 
-| 宿主机能力 | `remoteArchived` | 用户看到什么 |
+| 宿主机报告 | `remoteArchived` | 用户看到什么 |
 |---|---|---|
-| 有 `session.archive-list` 且会话在集合里 | `true` | 提示在本地被拒（点名"远端已归档"），打开时一条冷却过的一次性通知 |
-| 有 `session.archive-list` 且会话不在集合里 | 字段被删除（不是 `false`） | 一切照常；若是刚从归档恢复，下一次同步就清掉了标志 |
-| 没有 `session.archive-list` | 原样保留既有值 | 提示照常在宿主机那边失败，理由是宿主机给的、用户看不懂的那一条 |
+| 会话在集合里 | `true` | 提示在本地被拒（点名"远端已归档"），打开时一条冷却过的一次性通知 |
+| 会话不在集合里 | 字段被删除（不是 `false`） | 一切照常；若是刚从归档恢复，下一次同步就清掉了标志 |
 
-删除字段而不是写 `false` 有一个实际后果：记录形状因此能表达"我不知道"，而 `false` 只能表达"我知道它没归档"。第三种状态之所以必须存在，是因为把"不知道"读成"没归档"会让一次本地拒绝消失——那正是这个机制要修的症状。
+缺少能力的连接中 agent 在 `sessions()` 处被拒绝，同步不会把"不知道"误当成"没归档"；断连时则保留既有值，直到重连后的下一趟同步。
 
 ### 通知机制为什么值得复用
 
@@ -264,7 +263,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 归档一个镜像会话必须打到远端，恢复也必须原路回来。**只装一个方向就是 bug**：DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能恢复的插件会留下"能正常打开、能看历史、却静默不说话"的镜像——最糟的结果，因为没有任何东西告诉用户原因。
 
-因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent **拒绝**归档（`error.remoteArchiveUnsupported`）：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；而"只归档本地"会把这个拒绝伪装成成功，让这一台机器看不见一个在远端仍然活着的会话。
+因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent 对归档和恢复都以 `error.remoteArchiveUnsupported` **拒绝**：能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；只归档或只恢复本地都会制造一台能点却没反应的镜像。
 
 **这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空，所以残缺的布尔答案会把两种事实混在一起：断连被拒成"请更新远端 agent"，取消归档则可能只取消本地归档，远端仍归档并拒绝每一步模型步骤。归档在 `not-connected` 时照常转发，拿到真实的 `host/not-connected` 并以 `error.remoteArchiveFailed` 拒绝，同时排一条通知；取消归档则**失败关闭**，什么都不写。
 

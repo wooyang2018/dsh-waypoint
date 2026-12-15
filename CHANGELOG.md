@@ -40,6 +40,20 @@
 
 ### Changed
 
+- **Missing agent capabilities are refused instead of silently replaced or locally
+  emulated.** Catalog, command and skill reads propagate remote failures rather
+  than falling back to the local registry; missing attachment, change, queue,
+  archive-list, model-catalog, approval/question stream and file-attachment
+  capabilities return the named outdated-agent refusal or propagate to the
+  arrival path that records the event as skipped. Archive and unarchive both
+  refuse when the paired capability is absent. Required wire fields are
+  tightened too: `RemoteWorkspace.archivedSessionCount`,
+  `ListSessionsResult.archivedSessionIds`, `HostInfo.modelRouteIds`,
+  `RemoteFileStat.type` and `RemoteGitResult.timedOut` must be present, with
+  malformed responses rejected by validation. Upstream installation and
+  migration references are removed from the project documentation and metadata;
+  the upstream copyright notice stays in `LICENSE` for MIT attribution.
+
 - **Compatibility shims and historical current-state prose are removed while the DSH 0.3 line stays supported.** The retired `mirrorSessions` config key is rejected with a message naming `mirrorRemote`; `workspaceFiles.search` is part of the required host contract; plugin-record writes go through an injected writer instead of probing Session shape; and connected agents missing unconditional capabilities (`session.event-page`, `session.pending`, `subagent.control`) are refused as outdated instead of silently degrading. The remote agent now advertises `session.preset`, and current internals/usage docs describe only the present implementation.
 
 - **Two non-support decisions are now recorded as final, not pending.** Windows
@@ -3142,34 +3156,9 @@ not touch npm.
 
 ## 1.0.0
 
-The project is now maintained independently as **`dsh-waypoint`**, a fork of
-[`Golden-Pigeon/dsh-remote`](https://github.com/Golden-Pigeon/dsh-remote). The upstream attempt to
-merge these changes back was declined, so the work continues here under its own name. History and
-authorship are preserved unchanged; thanks to `@Golden-Pigeon` for the original implementation.
-
-Renaming a DSH bundle renames the identity DSH persists, so **this is not an in-place upgrade of
-`dsh-remote-local-plugin`** — the two installs coexist and neither reads the other's state:
-
-- Packages: `dsh-remote-local-plugin` → `dsh-waypoint`, `@goldenpigeon/dsh-remote-agent` →
-  `dsh-waypoint-agent`, `dsh-remote-terminal-controller` → `dsh-waypoint-terminal-controller`.
-  Workspace-only packages: `@dsh-remote/*` → `@dsh-waypoint/*`.
-- On-disk identity: `$DSH_HOME/remote` → `$DSH_HOME/waypoint`, `$DSH_HOME/remote-agent` →
-  `$DSH_HOME/waypoint-agent`, and the systemd user unit `dsh-remote-agent.service` →
-  `dsh-waypoint-agent.service`. `docs/usage/operations.md` describes the manual move for anyone switching
-  over; nothing is migrated automatically, because a half-migrated host registry is worse than an
-  empty one.
-- Transport identity: `/api/dsh-remote` → `/api/dsh-waypoint`, the agent API prefix
-  `/dsh-waypoint-agent/api/v1`, and the `x-dsh-waypoint-*` request headers. A remote host keeps
-  answering the old protocol until its agent is reinstalled; Settings offers **Reinstall** for
-  exactly that case.
-- Loader rows: `dsh-remote-local` → `dsh-waypoint`, `terminal-controller-remote` →
-  `terminal-controller-waypoint`. On its next run the installer also removes a leftover upstream
-  `dsh-remote-agent` dependency from the remote profile, so the profile holds one agent rather than
-  two. It does **not** stop an upstream `dsh-remote-agent.service` that is still running: that unit
-  belongs to the old install, and `docs/usage/operations.md` walks through disabling it — until you do, the
-  old agent keeps answering on the same remote host.
-
-Everyone else keeps their state: an install of this version starts from an empty host registry.
+`dsh-waypoint` 1.0.0 establishes the project's own package, state and transport identities under
+the MIT License. A fresh install starts from an empty host registry and uses the protocol and
+capability contract documented in `docs/internals/protocol.md`.
 
 Previously, in the 0.8.x line:
 
@@ -3248,7 +3237,7 @@ Previously, in the 0.8.x line:
   `remoteDshVersion` still supports pinning a specific remote version, and the
   Settings "Update remote DSH" action still upgrades existing hosts; no remote
   is upgraded automatically
-  ([#29](https://github.com/Golden-Pigeon/dsh-remote/pull/29)).
+  (#29).
 - Test and document DSH 0.2.2-rc.3 for the desktop client and remote runtime,
   including the Playwright suite.
 
@@ -3264,36 +3253,36 @@ Previously, in the 0.8.x line:
   fallback `$SHELL`, then `/bin/bash`); the bundled remote agent is `0.2.12`.
 - Add mirrored-terminal and install/upgrade Playwright coverage plus
   login-shell and client-bundle unit tests
-  ([#28](https://github.com/Golden-Pigeon/dsh-remote/pull/28)).
+  (#28).
 
 ## 0.8.19
 
 - Keep first-time remote provisioning running on hosts without Node or nvm.
   The nvm probe no longer aborts the bootstrap before the configured Node
   auto-install step; verified on an isolated host with no Node
-  ([#20](https://github.com/Golden-Pigeon/dsh-remote/issues/20),
-  [#24](https://github.com/Golden-Pigeon/dsh-remote/pull/24)).
+  (#20,
+  #24).
   Thanks [@Solaris136](https://github.com/Solaris136)!
 - Browse mirrored workspaces from Windows clients. Remote POSIX roots stay
   POSIX while the local anchor keeps Windows paths, so `/home/ubuntu` is no
   longer sent to the remote agent as `C:\home\ubuntu`
-  ([#21](https://github.com/Golden-Pigeon/dsh-remote/issues/21),
-  [#25](https://github.com/Golden-Pigeon/dsh-remote/pull/25)).
+  (#21,
+  #25).
   Thanks [@Solaris136](https://github.com/Solaris136)!
 - Show mirrored approvals instead of answering them unavailable before the user
   can see them. Approval requests wait until the mirror runtime exists and a
   client is showing the Session, then use the native approval UI. Replayed
   requests are deduplicated, and a two-client E2E test covers one client
   answering while the other dismisses
-  ([#22](https://github.com/Golden-Pigeon/dsh-remote/issues/22),
-  [#27](https://github.com/Golden-Pigeon/dsh-remote/pull/27)).
+  (#22,
+  #27).
   Thanks [@Solaris136](https://github.com/Solaris136)!
 - Restore gateway terminal endpoints for third-party clients when the
   terminal-controller fork replaces the stock row. The fork now exports its own
   Typert host face and routes gateway terminals for mirrored Sessions through
   the remote PTY; the bundled terminal-controller is `0.1.3`
-  ([#23](https://github.com/Golden-Pigeon/dsh-remote/issues/23),
-  [#26](https://github.com/Golden-Pigeon/dsh-remote/pull/26)).
+  (#23,
+  #26).
   Thanks [@simonsysun](https://github.com/simonsysun)!
 
 ## 0.8.18
@@ -3301,27 +3290,27 @@ Previously, in the 0.8.x line:
 - Replace the private DSH current-session field with the public
   `uiSession` current binding, so the claim focus guard does not depend on
   private workspace UI state
-  ([#19](https://github.com/Golden-Pigeon/dsh-remote/pull/19)).
+  (#19).
 - Archive remote Sessions left behind when a native draft promotion or blank
   materialization fails before its local mirror exists. The remote agent now
   exposes an archive route, filters archived Sessions from workspace/session
   lists, and ships as `0.2.11`
-  ([#19](https://github.com/Golden-Pigeon/dsh-remote/pull/19)).
+  (#19).
 - Add protocol, agent HTTP, mirror lifecycle, and client bundle coverage for the
   archive and focus-guard paths
-  ([#19](https://github.com/Golden-Pigeon/dsh-remote/pull/19)).
+  (#19).
 
 ## 0.8.17
 
 - Support DSH 0.2.2-rc.1: align the Cordis dependency line, adapt the branded
   reasoning-effort type, and test both DSH 0.2.1-rc.5 and 0.2.2-rc.1 in CI
-  ([#18](https://github.com/Golden-Pigeon/dsh-remote/pull/18)).
+  (#18).
 - Provision remote DSH 0.2.2-rc.1 by default. The updated agent was verified on
   two real remote hosts, including workspace discovery, session creation, and a
   first prompt through an isolated local profile
-  ([#18](https://github.com/Golden-Pigeon/dsh-remote/pull/18)).
+  (#18).
 - Update the Playwright harness and testkit fixtures for the current DSH package
-  line ([#18](https://github.com/Golden-Pigeon/dsh-remote/pull/18)).
+  line (#18).
 
 ## 0.8.16
 
@@ -3330,69 +3319,69 @@ Previously, in the 0.8.x line:
   the first prompt creates the remote Session and forwards the selected preset,
   model, and prompt content. Failed promotion retries reuse the same remote
   Session and never silently fall back to local execution
-  ([#17](https://github.com/Golden-Pigeon/dsh-remote/pull/17)).
+  (#17).
 - Keep workspace `+`, global New Session, local-workspace fallback, workspace
   add/delete, host-disconnected failure, and two-window claim behavior covered by
   Playwright E2E tests. Add testkit failure controls and fake directory listings
-  ([#17](https://github.com/Golden-Pigeon/dsh-remote/pull/17)).
+  (#17).
 
 ## 0.8.15
 
 - Route remote files, directories, and terminals through the remote agent's authenticated APIs
   over the existing single SSH tunnel. Remove per-operation SSH file/terminal/directory fallbacks
   and ControlMaster plumbing; older agents must be reinstalled to expose the new capabilities
-  ([#15](https://github.com/Golden-Pigeon/dsh-remote/pull/15)).
+  (#15).
 - Localize host detail/status and error messages with stable codes and parameters, and avoid
   reporting a remote workspace creation as failed while its local mirror is still settling
-  ([#15](https://github.com/Golden-Pigeon/dsh-remote/pull/15)).
+  (#15).
 - Verify the installed remote agent version during provisioning, avoid false version-mismatch
   failures while the agent process is restarting, and validate deterministic prerelease
-  packaging before release ([#15](https://github.com/Golden-Pigeon/dsh-remote/pull/15)).
+  packaging before release (#15).
 
 ## 0.8.14
 
 - Restore native model selection and remote-mirror lifecycle ownership for persisted mirrors:
   implement the façade model operations, assign Agent scopes, await teardown, and block native
   resume until persisted mirror mappings load. CI now verifies both DSH rc.2 and rc.3
-  ([#13](https://github.com/Golden-Pigeon/dsh-remote/pull/13)).
+  (#13).
 - Keep locally removed mirrored remote workspaces removed across discovery, restart, and reconnect.
   Local Sessions are archived instead of appearing under Ungrouped, remote execution and approvals
   continue, and an explicit re-add restores local history, including when the remote workspace id
-  changes ([#14](https://github.com/Golden-Pigeon/dsh-remote/pull/14)).
+  changes (#14).
 - Correct the native workspace-delete description for mirrored workspaces so it says Sessions are
   archived locally rather than moved to Ungrouped
-  ([#14](https://github.com/Golden-Pigeon/dsh-remote/pull/14)).
+  (#14).
   Thanks [@samwei12](https://github.com/samwei12)!
 
 ## 0.8.13
 
 - Detect an outdated remote DSH runtime and offer a manual, non-blocking update from Settings.
   The installer replaces the remote runtime, restarts the service, and reconnects
-  ([#12](https://github.com/Golden-Pigeon/dsh-remote/pull/12)).
+  (#12).
 - Show the retry attempt, countdown, and failing stage during reconnects, and keep transient host
   API failures from overwriting the install/connect status
-  ([#12](https://github.com/Golden-Pigeon/dsh-remote/pull/12)).
+  (#12).
 
 ## 0.8.12
 
 - Tolerate approval-stream heartbeat events and recover a mirrored turn abandoned by a remote host
   restart, so approvals keep reaching the local UI after reconnects
-  ([#1](https://github.com/Golden-Pigeon/dsh-remote/issues/1),
-  [#2](https://github.com/Golden-Pigeon/dsh-remote/issues/2),
-  [#3](https://github.com/Golden-Pigeon/dsh-remote/pull/3)).
+  (#1,
+  #2,
+  #3).
   Thanks [@XuHuaiyu](https://github.com/XuHuaiyu)!
 - Coalesce concurrent mirror creation per remote Session, preventing duplicate local rows for one
   remote Session
-  ([#4](https://github.com/Golden-Pigeon/dsh-remote/issues/4),
-  [#5](https://github.com/Golden-Pigeon/dsh-remote/pull/5)).
+  (#4,
+  #5).
   Thanks [@XuHuaiyu](https://github.com/XuHuaiyu)!
 - Mirror remote subagent Sessions as local subagent children of their mirrored parent instead of
   hiding them. A mirrored parent transcript carries the remote `subagent/catalog`, so opening one of
   its subagent conversations previously failed with `subagent/not-found`. Children keep the remote
   Session id, never attach to a Workspaces row, and are pruned only when the remote stops reporting
   them. A child whose mirror window lost its `subagent/descriptor` is skipped with a warning
-  ([#8](https://github.com/Golden-Pigeon/dsh-remote/issues/8),
-  [#9](https://github.com/Golden-Pigeon/dsh-remote/pull/9)).
+  (#8,
+  #9).
   Thanks [@NoidLiu](https://github.com/NoidLiu)!
 
 ## 0.8.11

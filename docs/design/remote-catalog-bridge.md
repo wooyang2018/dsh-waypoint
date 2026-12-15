@@ -49,10 +49,10 @@
 
 | 条件 | 行为 |
 |---|---|
-| 远端缺 `session.catalog` | 三个适配器全部委托，不报错 |
-| 远端缺 `session.command` | `execute` 委托：命令降级为普通提示词文本；`/export` 与 `/feedback` 仍在能力门禁之前被具名拒绝 |
+| 远端缺 `session.catalog` | 三个适配器全部以 `error.agentOutdated` 拒绝，不换成本地目录 |
+| 远端缺 `session.command` | `execute` 以 `error.agentOutdated` 拒绝；`/export` 仍按镜像日志归属被具名拒绝 |
 | `mirrorRemoteCatalog: false` | 目录与执行全部委托；已落地镜像上的 `/export` 与 `/feedback` 仍被拒绝 |
-| 目录请求被丢弃或超时 | 返回原本的本地答案并记一条警告；菜单绝不会变成错误 |
+| 目录请求被丢弃或超时 | 原样传播失败且不写缓存；菜单不会换成本地目录 |
 | 执行超时 | 草稿按成功消费；结果随后经镜像日志抵达（远端继续跑） |
 | 草稿的远端预设未知 | 远端答 `agent-preset/not-found`；本地委托 |
 | 向不接受附件的命令发送附件 | 用 DSH 自己的文本快速失败，草稿保留 |

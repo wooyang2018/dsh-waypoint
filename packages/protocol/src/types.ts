@@ -198,9 +198,9 @@ export type AgentCapability =
    * Its own capability rather than part of `file.search`, because the two answer
    * different questions from different providers: search is the file panel's
    * bounded walk over a workspace root, while a reference query is the Host's
-   * `fileReferences` provider answering a prefix. An agent that predates this
-   * route keeps the local menu — wrong, but visibly wrong on this machine — which
-   * is why a client must be able to see the absence before asking.
+   * `fileReferences` provider answering a prefix. A mirrored Session without
+   * this capability is refused; the local menu would list files from the wrong
+   * machine.
    */
   | 'file.references'
   | 'directory.list'
@@ -232,8 +232,8 @@ export type AgentCapability =
    * What makes a mirrored Session's `/` menu show the composition the remote
    * Session actually runs. The catalogs are per-Session answers — the remote
    * reads its own scoped layers, which the local side cannot reproduce — so a
-   * client without this capability keeps its local answer rather than showing
-   * an empty menu, which is why the two are distinguishable.
+   * connected agent without this capability is refused rather than served this
+   * machine's catalog.
    */
   | 'session.catalog'
   /**
@@ -242,8 +242,8 @@ export type AgentCapability =
    * Advertised separately from `session.catalog` because the two fail
    * differently: a menu that lists commands it cannot run is still readable,
    * while a command forwarded to an agent that never implemented the route
-   * would fail after the user had committed to it. A client without this
-   * capability delegates execution locally instead.
+   * would fail after the user had committed to it. A mirrored Session without
+   * this capability is refused instead of executing locally.
    */
   | 'session.command'
   /**
@@ -251,9 +251,8 @@ export type AgentCapability =
    *
    * A goal is durable Session state owned by the process that runs the
    * conversation; a local append drives this side's banner and continuation while
-   * the remote knows nothing. A client without this capability keeps today's
-   * local behaviour, which is wrong but at least identical to the previous
-   * release instead of half-forwarded.
+   * the remote knows nothing. A mirrored Session without this capability is
+   * refused rather than written locally.
    */
   | 'session.goals'
   /**
@@ -261,22 +260,19 @@ export type AgentCapability =
    * goal its own goal service currently holds for the Session.
    *
    * Its own capability, not a silent sibling of `session.goals`, because the two
-   * fail in opposite directions. `session.goals` gates a *write*: without it the
-   * pre-fix behaviour is to write locally, which is wrong but is what the
-   * previous release did. A reconciliation *read* has no such fallback — the
-   * whole point of asking the host is that this side's answer is not trusted —
-   * so an agent that predates `get` (its request guard rejects the operation as
-   * `request/invalid`) must make reconciliation say out loud that it could not
-   * reach an authority, rather than quietly re-reading the frozen projection and
-   * reporting everything is fine.
+   * fail in opposite directions. `session.goals` gates a write; reconciliation
+   * has no local fallback at all, because the whole point of asking the host is
+   * that this side's answer is not trusted. An agent without `get` must make
+   * reconciliation say it could not reach an authority rather than re-reading
+   * the frozen projection and reporting everything fine.
    */
   | 'session.goal-read'
   /**
    * The agent serves `/sessions/:id/jobs`, projecting its own job registry.
    *
    * Separate from `session.goals` because the two fail differently: a roster is a
-   * read, so without it a mirrored Session shows an empty list rather than
-   * breaking a write. A client without this capability delegates locally.
+   * read. A mirrored Session without this capability is refused rather than
+   * reporting this machine's empty list.
    */
   | 'session.jobs'
   /**
@@ -297,9 +293,9 @@ export type AgentCapability =
    * process that runs the conversation, so a mirror that reads them from its own
    * log is reading a copy it may never have written.
    *
-   * A client without this capability falls back to the replayed projections, which
-   * is what the mirror did before this route existed: correct offline, empty when
-   * nothing was ever replayed, and never written locally.
+   * A connected agent without this capability is refused; a disconnected host
+   * falls back to the replayed projections, which is the last queue the host
+   * committed to its log.
    */
   | 'session.pending'
   /**
@@ -307,9 +303,8 @@ export type AgentCapability =
    *
    * The write half of `session.pending`: the item id is the host's own, so the
    * edit, the removal and the steer all have to land there. Its own capability
-   * because the failure modes differ — a client without it must not offer the
-   * queue actions at all, whereas a missing pending read only makes the dock
-   * stale.
+   * because the failure modes differ — without this capability a queue edit is
+   * refused, while a missing pending read is also refused by name.
    */
   | 'session.queue'
   /**
@@ -408,9 +403,9 @@ export interface HostInfo {
    * The local plugin compares this against the list it published: a host whose
    * overlay did not take effect (an older `dsh web`, a hand-edited profile)
    * reports a different set, which is what a missing provider looks like before
-   * a prompt fails. Absent on agents that predate the field.
+   * a prompt fails.
    */
-  readonly modelRouteIds?: readonly string[]
+  readonly modelRouteIds: readonly string[]
 }
 
 /** Closed approval outcomes understood by the remote and local approval seams. */
@@ -556,13 +551,8 @@ export interface RemoteWorkspace {
    * carries the difference.
    */
   readonly sessionIds: readonly string[]
-  /**
-   * How many of this workspace's sessions the host has archived.
-   *
-   * Absent on an agent that predates the field, which is why a client must
-   * render the count as "not reported" rather than as zero.
-   */
-  readonly archivedSessionCount?: number
+  /** How many of this workspace's sessions the host has archived. */
+  readonly archivedSessionCount: number
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -690,10 +680,9 @@ export interface ListSessionsResult {
    *
    * `sessions` above leaves archived sessions out — that is what keeps them out
    * of the sidebar — but a mirror that already holds one needs to know it is
-   * archived rather than gone, because the host will reject its next prompt. Sent
-   * only by an agent advertising `session.archive-list`; absent otherwise.
+   * archived rather than gone, because the host will reject its next prompt.
    */
-  readonly archivedSessionIds?: readonly string[]
+  readonly archivedSessionIds: readonly string[]
 }
 
 /**

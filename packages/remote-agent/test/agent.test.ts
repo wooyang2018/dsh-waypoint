@@ -146,6 +146,7 @@ describe('projection', () => {
       path: '/srv/project',
       title: 'project',
       sessionIds: ['s1'],
+      archivedSessionCount: 0,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-02T00:00:00.000Z',
     })
@@ -154,17 +155,11 @@ describe('projection', () => {
       path: '/srv/project',
       title: 'project',
       sessionIds: ['s1'],
+      archivedSessionCount: 0,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-02T00:00:00.000Z',
     })
-    assert.equal(findWorkspaceId([{
-      id: 'w1',
-      path: '/srv/project',
-      title: 'project',
-      sessionIds: ['s1'],
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-02T00:00:00.000Z',
-    }], 's1'), 'w1')
+    assert.equal(findWorkspaceId([{ id: 'w1', sessionIds: ['s1'] }], 's1'), 'w1')
 
     const summary = projectSession({
       header: { id: 's1', createdAt: 1, cwd: '/srv/project' },

@@ -138,7 +138,8 @@ type StubDefault = { provider?: unknown; model?: unknown } | 'throws'
  */
 async function catalogOf(
   providers: readonly StubProvider[],
-  defaultSelection: StubDefault,
+  defaultSelection: StubDefault | undefined,
+  options: { readonly withoutLlm?: boolean } = {},
 ): Promise<Awaited<ReturnType<RemoteAgentService['modelCatalog']>>> {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-model-catalog-'))
   tempDirs.push(dir)
@@ -161,7 +162,7 @@ async function catalogOf(
     on() { return () => {} },
     off() {},
     get(key: string) {
-      if (key === 'llm') return llm
+      if (key === 'llm') return options.withoutLlm === true ? undefined : llm
       if (key !== 'agentDefaultModel') return undefined
       return {
         currentSelection() {
@@ -210,5 +211,12 @@ describe('remote model catalog through the service', () => {
   it('still answers when the default-model service throws', async () => {
     const catalog = await catalogOf(providers, 'throws')
     assert.deepEqual(catalog.default, { provider: 'deepseek-official', model: 'deepseek-flash' })
+  })
+
+  it('refuses a host that composes no llm registry instead of reporting an empty catalog', async () => {
+    await assert.rejects(
+      () => catalogOf(providers, undefined, { withoutLlm: true }),
+      (error: { code?: unknown }) => error.code === 'agent/not-ready',
+    )
   })
 })

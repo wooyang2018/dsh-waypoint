@@ -43,6 +43,7 @@ import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
+import { outdatedAgent } from './namespace-policy.ts'
 
 /**
  * Commands that must not run for a materialized mirror: they act on the Session
@@ -110,15 +111,13 @@ interface CacheEntry<T> {
  * `onFetched` runs after the store, because the command path announces a change from
  * it and a listener that reads the cache must not see the previous entry.
  *
- * Cancellation is the *caller's*, never the flight's. The first caller's `signal` used
- * to own the shared fetch, so the menu closing rejected every joiner with it — and a
- * joiner whose own signal was still live would see the caller's cancellation as its
- * own failure, take the local fallback, and show a locally-derived menu for a mirror
- * whose answer was arriving a moment later. The flight therefore runs to completion
- * (its result is cached for whoever asks next), and each caller races its own signal
- * against that shared promise. That is also what makes the command path correct: it
- * passes no signal at all, and a flight nothing can cancel has to be allowed to
- * finish rather than be abandoned by an unrelated caller.
+ * Cancellation is the *caller's*, never the flight's. The first caller's `signal`
+ * owns only its own wait: the flight runs to completion (its result is cached
+ * for whoever asks next), and each caller races its own signal against that
+ * shared promise. That is also what makes the command path correct: it passes
+ * no signal at all, and a flight nothing can cancel has to be allowed to finish
+ * rather than be abandoned by an unrelated caller. A failed flight is reported
+ * to the caller and is never replaced with a local answer.
  *
  * @param options - the entry's cache and flights, its key, how to fetch it, and the
  *   caller's own cancellation.
@@ -283,11 +282,10 @@ export function installRemoteCatalog(
       /**
        * Answer the `/` menu from the remote composition when this is a mirror.
        *
-       * A failed remote read falls back to the local answer rather than
-       * surfacing an error: a menu is a discovery surface, and an unreachable
-       * host should leave the user with the entries they already had instead of
-       * a popup. The failure is logged once per call site, which is enough to
-       * diagnose it without turning every keystroke into a warning.
+       * A failed remote read is reported, not replaced with this machine's
+       * catalog: a local menu under a remote Session lists commands the remote
+       * cannot execute. The TTL cache and single-flight table still deduplicate
+       * a burst of keystrokes, and a failure is not cached.
        */
       list: async (agent: unknown) => {
         const sessionId = sessionIdOf(agent)
@@ -296,10 +294,9 @@ export function installRemoteCatalog(
           : addressOf(sessionId, 'session.catalog')
         if (address === undefined || sessionId === undefined) return originalList(agent)
         const key = cacheKey(address)
-        try {
-          // The cache holds `commandCatalog`'s whole result while `list` promises the
-          // command array, so both the hit and the fetch are unwrapped here.
-          const result = await readThroughCatalogCache({
+        // The cache holds `commandCatalog`'s whole result while `list` promises the
+        // command array, so both the hit and the fetch are unwrapped here.
+        const result = await readThroughCatalogCache({
             cache: catalogCache,
             flights: commandFlights,
             key,
@@ -318,17 +315,8 @@ export function installRemoteCatalog(
               }
               lastSignature.set(key, signature)
             },
-          })
-          return result.commands
-        } catch (error) {
-          // Reaching here means the host advertised `session.catalog` and the
-          // call still failed, because `addressOf` already filtered unsupported
-          // hosts out. That makes this a real fault, not a negotiated absence, so
-          // it is reported at a level an operator will actually see: at `debug`
-          // the only symptom was an empty `/` menu with nothing in the log.
-          ctx.logger.warn('dsh-waypoint: remote command catalog unavailable: %s', String(error))
-          return originalList(agent)
-        }
+        })
+        return result.commands
       },
 
       /**
@@ -446,21 +434,13 @@ export function installRemoteCatalog(
           ? undefined
           : addressOf(sessionId, 'session.catalog')
         if (address === undefined) return originalSkillList(request, signal)
-        try {
-          return await readThroughCatalogCache({
-            cache: skillCache,
-            flights: skillFlights,
-            key: cacheKey(address),
-            fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal),
-            signal,
-          })
-        } catch (error) {
-          // Same reasoning as the command catalog above: a host that lacks
-          // `session.catalog` never reaches this block, so a failure here is a
-          // real one and a silent fallback would hide it behind an empty menu.
-          ctx.logger.warn('dsh-waypoint: remote skill catalog unavailable: %s', String(error))
-          return originalSkillList(request, signal)
-        }
+        return await readThroughCatalogCache({
+          cache: skillCache,
+          flights: skillFlights,
+          key: cacheKey(address),
+          fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal),
+          signal,
+        })
       },
     } as unknown as Record<string, unknown>))
   }
@@ -537,11 +517,7 @@ async function commandAttachments(
     }
     if (record.type !== 'file' || typeof record.receiptId !== 'string') continue
     if (!hosts.supportsAgent(hostId, 'session.file-attachment')) {
-      throw new LocalError(
-        'agent/unavailable',
-        'the remote agent cannot accept a file attachment; reinstall it',
-        { retryable: false, ui: { key: 'error.agentOutdated' } },
-      )
+      throw outdatedAgent('command file attachment', hostId)
     }
     const staged = resolveStagedFile(ctx, agent, record.receiptId)
     parts.push({

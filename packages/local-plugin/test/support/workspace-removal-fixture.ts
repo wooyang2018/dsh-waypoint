@@ -162,6 +162,7 @@ export async function removalFixture(
     path: '/srv/project',
     title: 'project',
     sessionIds: ['remote-session'],
+    archivedSessionCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   }
@@ -242,7 +243,10 @@ export async function removalFixture(
    * keep the plugin from touching the remote at all, because a remote archived
    * without a way back cannot run a model step.
    */
-  const capabilities = new Set<string>(['session.archive', 'session.unarchive', 'question.follow', 'question.answer'])
+  const capabilities = new Set<string>([
+    'session.archive', 'session.unarchive',
+    'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
+  ])
   /** When set, a remote unarchive fails so the fail-closed path is observable. */
   let failUnarchive: Error | undefined
   /** When set, a remote archive fails so the fail-open path is observable. */
@@ -374,6 +378,14 @@ export async function removalFixture(
       archiveTarget(hostId)
       if (failUnarchive !== undefined) throw failUnarchive
       remoteUnarchived.push({ hostId, sessionId })
+    },
+    async modelCatalog() {
+      return {
+        default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+        routableProviders: ['deepseek-official'],
+        groups: [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'flash' }] }],
+        failures: [],
+      }
     },
     /**
      * Rename one workspace registration, as the host that owns it would.

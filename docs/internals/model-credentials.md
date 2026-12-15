@@ -26,7 +26,7 @@
 
 两个细节是刻意的。overlay 是 **JSON**，它是 YAML 1.2 的子集、因此是一份合法的 patch 列表：手拼 YAML 就得转义 provider 显示名（常常带空格、中文和 `·`）、模型描述和任意 `headers`，而第一个漏掉的 case 会悄悄弄坏一个 provider，而不是响亮地失败。它以 **base64** 传到主机，所以运维写的文本里没有一个字节会被读成 shell 语法。
 
-远端通过 `HostInfo.modelRouteIds` 报告实际生效了什么，那是从它活着的 `llm` 注册表读的，不是从它启动时拿到的 overlay 读的。`#compareModelRoutes` 把那份报告与已公布的 overlay 点名的 id 比较，所以一次被拒绝或被忽略的 `--patch` 会表现为一组不同的 id，而不是表现为之后某次提示失败。报告缺失或为空意味着"这个 agent 不报告路由"，永远不强制重装——这正是让更老的 agent 继续能用的原因。已认证的远端 Web UI 保有自己的模型选择器——被代理主机的 `--patch` overlay 替换它的 provider 列表，和替换镜像会话用的那一份完全一样。
+远端通过 `HostInfo.modelRouteIds` 报告实际生效了什么，那是从它活着的 `llm` 注册表读的，不是从它启动时拿到的 overlay 读的。`#compareModelRoutes` 把那份报告与已公布的 overlay 点名的 id 比较，所以一次被拒绝或被忽略的 `--patch` 会表现为一组不同的 id，而不是表现为之后某次提示失败。字段是必需的，缺少报告的响应在健康文档校验处被拒绝；合法的空数组表示当前没有可发布的路由可比较。已认证的远端 Web UI 保有自己的模型选择器——被代理主机的 `--patch` overlay 替换它的 provider 列表，和替换镜像会话用的那一份完全一样。
 
 两条边界由这个形状直接推出。没有 `apiKeyEnv` 的 provider（OAuth 或云端元数据认证）没有本地 key 可转发，会被跳过并留一条诊断，而不是给它编一个。而因为 patch 层整行替换，一个被代理的主机不再提供在远端自己配置的 provider；`mirrorLocalProviders: false` 恢复旧行为，`mirrorProviderIds` 收窄集合。
 

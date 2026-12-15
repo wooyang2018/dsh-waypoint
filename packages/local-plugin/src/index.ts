@@ -92,7 +92,6 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     changesCache,
     sessionId,
     target,
-    message => ctx.logger.warn(message),
   ))
   const terminals = new RemoteTerminals(ctx, service, mirrors)
   ctx.effect(

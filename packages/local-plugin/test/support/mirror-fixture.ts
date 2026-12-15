@@ -249,10 +249,9 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   'health', 'host.info', 'session.list', 'session.snapshot', 'session.event-page', 'session.follow',
   'session.prompt', 'session.cancel', 'session.archive', 'session.rename', 'file.read',
   'llm.catalog', 'session.file-attachment', 'attachment.read',
-  // The question bridge is optional, so the mirror only starts its stream
-  // behind this check; a fixture that answered `false` would silently skip the
-  // code those tests exist to guard.
-  'question.follow', 'question.answer',
+  // Both stream bridges require their advertised capability; a fixture that
+  // answered `false` would refuse every sync pass this suite depends on.
+  'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
   'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
   // The start route admits a forwarded file's bytes. A fixture without it would
   // make every start carrying a file answer "the host predates this route"
@@ -396,6 +395,7 @@ type WorkspaceChoice = Pick<RemoteWorkspace, 'workspaceId' | 'path' | 'title'>
 /** What {@link workspaceRecord} fills in for a workspace no case asked about. */
 const WORKSPACE_RECORD: Omit<RemoteWorkspace, keyof WorkspaceChoice> = {
   sessionIds: [],
+  archivedSessionCount: 0,
   createdAt: '2026-10-25T09:00:00.000Z',
   updatedAt: '2026-10-25T09:00:00.000Z',
 }
@@ -958,6 +958,7 @@ export function harness(
     // unattributed one. Unfiltered, every Session would look attributable.
     sessions: async (_hostId: string, workspaceId?: string) => ({
       sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
+      archivedSessionIds: [],
     }),
     snapshot: async (_hostId: string, sessionId: string): Promise<SessionSnapshot> => {
       if (failSnapshot !== undefined) throw failSnapshot

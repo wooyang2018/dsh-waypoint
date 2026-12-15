@@ -137,8 +137,14 @@ async function fixture() {
   const hosts = {
     list: () => [host],
     state: () => ({ protocolVersion: 1, hosts: [host] }),
-    workspaces: async () => [{ workspaceId: 'remote-workspace', path: '/srv/project', title: 'project' }],
-    sessions: async () => ({ sessions: remoteSessions }),
+    workspaces: async () => [{
+      workspaceId: 'remote-workspace', path: '/srv/project', title: 'project', sessionIds: [],
+      archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }],
+    sessions: async () => ({ sessions: remoteSessions, archivedSessionIds: [] }),
+    supportsAgent: () => true,
+    hostInfoFor: () => ({ agentVersion: '1.5.1', capabilities: ['question.follow', 'question.answer'] }),
     snapshot: async (_hostId: string, sessionId: string) => ({
       hostId: host.id,
       sessionId,

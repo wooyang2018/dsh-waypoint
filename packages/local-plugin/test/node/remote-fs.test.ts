@@ -401,35 +401,31 @@ describe('remote filesystem routing', () => {
     restore()
   })
 
-  it('reports a directory as a directory even when an old agent omits the type', async () => {
-    // An agent older than the `type` field answers a stat with no type at all.
-    // Answering `file` for a directory is not a harmless default: callers branch
-    // on it (a mount, a preview, a `.gitattributes` probe), so a directory that
-    // looks like a file sends them down the read path and fails there with a
-    // misleading code. A listing succeeds for exactly a directory, so it settles
-    // the question the stat left open.
+  it('refuses a stat that omits the required type', async () => {
     const service = fakeFs()
     const hosts = fakeHosts('x', Buffer.from('x'), new Set(), 'none')
     const restore = install(service, hosts)
     try {
-      const info = await service.stat(await service.resolve('src', { cwd: ANCHOR }))
-      assert.equal(info?.type, 'directory')
+      await assert.rejects(async () => {
+        const target = await service.resolve('src', { cwd: ANCHOR })
+        await service.stat(target)
+      }, (error: any) => error.code === 'FS_IO_ERROR')
     } finally {
       restore()
     }
   })
 
-  it('keeps `file` for an old agent whose path does not list as a directory', async () => {
-    // The other half: a listing that fails is not evidence of a directory, and
-    // the historical answer has to survive so a real file is still readable.
+  it('does not guess a file when the stat omits the type', async () => {
     const service = fakeFs()
     // `'none'` reports no type *and* refuses a listing, the way an old agent
     // refuses to list a regular file.
     const hosts = fakeHosts('x', Buffer.from('x'), new Set(), 'none', true)
     const restore = install(service, hosts)
     try {
-      const info = await service.stat(await service.resolve('src/main.ts', { cwd: ANCHOR }))
-      assert.equal(info?.type, 'file')
+      await assert.rejects(async () => {
+        const target = await service.resolve('src/main.ts', { cwd: ANCHOR })
+        await service.stat(target)
+      }, (error: any) => error.code === 'FS_IO_ERROR')
     } finally {
       restore()
     }

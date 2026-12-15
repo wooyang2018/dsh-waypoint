@@ -99,9 +99,9 @@ describe('archiving a mirror reaches the remote first', () => {
     // live on the host — the same divergence, just spelled as "supported".
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
-    f.setCapabilities(['session.archive'])
     try {
       await f.service.start()
+      f.setCapabilities(['session.archive'])
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
 
       await assert.rejects(

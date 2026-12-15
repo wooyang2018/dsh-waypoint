@@ -489,7 +489,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
               : workspace.mirror === 'removed'
                 ? t('settings.workspaceStateRemoved')
                 : t('settings.workspaceStatePending')
-            const archived = workspace.archivedSessionCount ?? 0
+            const archived = workspace.archivedSessionCount
             // A row that is simply in sync needs no chip: the
             // dot says "nothing to do" and keeps the path
             // column wide. Only an exception earns words.

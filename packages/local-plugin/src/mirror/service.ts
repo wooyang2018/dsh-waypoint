@@ -3069,8 +3069,9 @@ export class RemoteMirrorService {
    * The live answer, and the one a dock mutation is checked against: the
    * projection is a replay of what the host already wrote, while this is the queue
    * as the host reads it now. `undefined` leaves the caller on
-   * {@link queuedInput}, and there are three ways to get there: no read yet, a
-   * draft, and — deliberately — a **disconnected host**.
+   * {@link queuedInput}, and there are two ways to get there: no read yet and —
+   * deliberately — a **disconnected host**. A connected agent without the
+   * `session.pending` route is refused, not mistaken for an offline one.
    *
    * That last one is not an oversight. `runtime.pending` is the last answer the
    * host gave, and nothing on this side can tell how old it is: a queue the host
@@ -3086,6 +3087,9 @@ export class RemoteMirrorService {
    */
   pendingQueues(runtime: MirrorRuntime): MirrorQueues | undefined {
     if (this.#hostPhase(runtime.record.hostId) !== 'connected') return undefined
+    if (!this.#roster.supportsAgent(runtime.record.hostId, 'session.pending')) {
+      throw outdatedAgent('pending queue read', runtime.record.hostId, runtime.record.localSessionId)
+    }
     const pending = runtime.pending
     if (pending === undefined) return undefined
     return { 'next-turn': pending.queue['next-turn'], 'next-step': pending.queue['next-step'] }
@@ -3935,6 +3939,7 @@ export class RemoteMirrorService {
     await mkdir(record.anchor, { recursive: true })
     const localId = `session-${randomUUID()}`
     const preset = requestedPreset ?? this.#defaultAgentPreset()
+    const options = await this.#blankSelection(host.id)
     const { session } = await this.#createSession(localId as SessionId, {
       cwd: record.anchor,
       ...preset === undefined ? {} : { agentPreset: preset },
@@ -3945,7 +3950,6 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#log.debug('dsh-waypoint: blank session flush failed: %s', String(error))
     }
-    const options = await this.#blankSelection(host.id)
     const pending = {
       hostId: host.id,
       localSessionId: localId,
@@ -4799,12 +4803,7 @@ export class RemoteMirrorService {
       byId.set(workspace.workspaceId, { workspace: local, anchor: this.#anchorFor(local) })
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
-    // An archive set is only present when the agent advertises
-    // `session.archive-list`; a host without it must leave the previous flags alone
-    // rather than have every mirror read as "not archived".
-    if (all.archivedSessionIds !== undefined) {
-      await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
-    }
+    await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     const failed: string[] = []
@@ -8892,17 +8891,9 @@ export class RemoteMirrorService {
    */
   async #blankSelection(hostId: string): Promise<MirrorModelSelection> {
     const local = this.#defaultSelection()
-    let catalogDefault: MirrorModelSelection | undefined
-    let routable: readonly string[] = []
-    try {
-      const catalog = await this.#hosts.modelCatalog(hostId)
-      catalogDefault = toMirrorSelection(catalog.default)
-      routable = catalog.routableProviders
-    } catch (error) {
-      // An unreachable host, or an agent too old to serve the catalog route. The
-      // draft still has to open, so this is a note rather than a refusal.
-      this.#log.debug('dsh-waypoint: could not read the host model catalog for %s: %s', hostId, String(error))
-    }
+    const catalog = await this.#hosts.modelCatalog(hostId)
+    const catalogDefault = toMirrorSelection(catalog.default)
+    const routable = catalog.routableProviders
     // The local default is a candidate, not an answer. It names the route *this*
     // profile would use, and a remote host need not serve it: `deepseek-official`
     // is this repository's fleet, and a host whose only credential is a
@@ -8910,9 +8901,7 @@ export class RemoteMirrorService {
     // the first prompt of a new conversation die on `selectModel`, which never
     // answered — the draft's prompt was then swallowed with no error anywhere.
     //
-    // So a locally-named provider is used only when the host can actually route
-    // it (or when the catalog could not be read, where the local answer is the
-    // only one there is).
+    // So a locally-named provider is used only when the host can actually route it.
     if (local !== undefined && (routable.length === 0 || routable.includes(local.provider))) return local
     if (catalogDefault !== undefined) return catalogDefault
     return local !== undefined ? local : UNSTATED_SELECTION

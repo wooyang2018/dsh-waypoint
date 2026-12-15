@@ -19,6 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PromptContentPart, RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
+import { isOutdatedAgent, outdatedAgent } from '../remote/namespace-policy.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -182,10 +183,7 @@ export async function forwardFilePart(
   forwarded: Set<string>,
 ): Promise<PromptContentPart | undefined> {
   if (!hosts.supportsAgent(hostId, 'session.file-attachment')) {
-    throw new LocalError('agent/unavailable', 'the remote agent cannot forward file attachments', {
-      retryable: false,
-      ui: { key: 'error.mirrorAttachmentUnsupported' },
-    })
+    throw outdatedAgent('file attachment', hostId)
   }
   const data = await readAllBytes(
     store.readFileStream(part.attachment),
@@ -260,9 +258,10 @@ export async function seedAttachments(
  * local store first. Which events are worth looking at is decided by
  * {@link ATTACHMENT_BEARING_EVENTS}, not by a list of types hard-coded here.
  *
- * Never throws — an unreachable host or a pruned object degrades that one
- * attachment, and losing a whole event over it would be worse than a blank
- * image.
+ * A missing route is refused by name and propagates, so the arrival path
+ * records the event as skipped rather than showing a permanent hole. Other
+ * per-object failures (for example a pruned object) are reported and the
+ * transcript keeps the event with its metadata.
  * @param ctx - context, for the logger.
  * @param hosts - hosts service that fetches the bytes.
  * @param hostId - host owning the referenced bytes.
@@ -294,6 +293,10 @@ async function syncEventAttachments(
         attachmentId,
       })
     } catch (error) {
+      // A missing route is not a degraded object: continuing would make the
+      // transcript show an event whose bytes can never arrive. Let the named
+      // refusal reach the arrival path, which records the event as skipped.
+      if (isOutdatedAgent(error)) throw error
       ctx.logger.warn(
         'dsh-waypoint: could not sync attachment %s from %s: %s',
         attachmentId,

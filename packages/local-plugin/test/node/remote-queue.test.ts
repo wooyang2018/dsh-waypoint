@@ -195,12 +195,16 @@ describe('the queue a mirrored Session shows', () => {
   it('refuses a connected host that does not advertise session.pending', async () => {
     const view = await mountedRunning()
     try {
-      view.test.setCapabilities(['health', 'host.info', 'session.list', 'session.snapshot', 'session.follow', 'session.prompt', 'session.cancel'])
+      view.test.setCapabilities([
+        'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+        'session.prompt', 'session.cancel', 'approval.follow', 'approval.answer',
+      ])
       view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('ignored-1', 'the host would have said this')))
       await view.poll([...HISTORY, ...OPEN])
-      assert.ok(view.test.debugLines.some(line => /pending queue read.*predates this route/u.test(line)),
-        'the missing capability is reported at debug by the best-effort poll read')
-      assert.equal(view.agent.inbox.nextTurn.length, 0, 'an unadvertised route is not guessed at')
+      assert.throws(
+        () => view.agent.inbox.nextTurn,
+        (error: any) => error.code === 'mirror/unsupported' && error.ui?.key === 'error.agentOutdated',
+      )
     } finally {
       await view.dispose()
     }

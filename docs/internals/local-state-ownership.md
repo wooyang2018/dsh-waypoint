@@ -298,7 +298,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 | 缓存 | 位置 | 过期后的答案 | 放大还是缩小 | 处置 |
 |---|---|---|---|---|
-| `remoteArchived` | `mirrors.json` 的 `MirrorRecord` | 远端已归档的会话被显示成可写，提示在本地放行、到远端才被 `ArchivedSessionGate` 拒 | **放大** | 保留，但收紧到最小：只在 agent 真的报了归档集合（`session.archive-list`）时才写，agent 不报就一个标志都不动。这样"过期"只能是"上一次远端说的"，而不是"本机的猜测" |
+| `remoteArchived` | `mirrors.json` 的 `MirrorRecord` | 远端已归档的会话被显示成可写，提示在本地放行、到远端才被 `ArchivedSessionGate` 拒 | **放大** | 保留，但只在连接中的 agent 报告归档集合（协议必需的 `archivedSessionIds`）时写；缺少它时 `sessions()` 拒绝，既不沿用旧标志也不猜测 |
 | `permission/preset`、`sandbox/mode`、`approval/policy` | 重放事件（本机不写） | 不适用：没有本地副本 | — | 已按 §4.2 消掉；切换走主机自己的 `/permission <preset>` |
 | `pendingSelection` | `MirrorRuntime` | 选择器退回主机已记录的那个模型 | 缩小 | 保留。只活在一次往返里，回显或失败即清 |
 | `RemoteChangesCache` | `remote/workspace-changes.ts` | 变更卡重新问远端，或短暂显示空卡 | 缩小 | 保留（上限 256 条 LRU）。它缓存的是"远端某轮改了什么"，过期只会少一张卡，不会让一个被拒的操作看起来成功 |

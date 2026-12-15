@@ -256,30 +256,14 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 这些场景大多在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。**条数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.scenario.json | wc -l` 才是权威。需要人按步骤确认的检查都列在[人工验收清单](docs/contributing/open-items.md#验收覆盖的缺口)，各自写明手工步骤和为什么没有自动化。
 
-## 与上游的关系
-
-`dsh-waypoint` 起始于 [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote) 的 fork。以下改动曾回馈上游，被拒绝，之后作为一个独立项目以自己的名字继续。两者都是 MIT 许可，原作者在 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中保留署名，而仓库历史——包含每一个上游提交——原样保留。
-
-因为改名同时改变了 DSH 持久化的身份，两者是**互不读取**的独立安装：
-
-| | 上游 `dsh-remote` | 本项目 |
-|---|---|---|
-| Bundle | `dsh-remote-local-plugin` | `dsh-waypoint` |
-| 远端 agent | `@goldenpigeon/dsh-remote-agent` | `dsh-waypoint-agent` |
-| 主机注册表 | `$DSH_HOME/remote` | `$DSH_HOME/waypoint` |
-| Agent 状态（远端） | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
-
-不会自动迁移任何东西。切换时先移除旧 bundle（`dsh plugin --profile <p> remove dsh-remote-local-plugin`），避免出现两个设置分区，然后按
-[docs/usage/operations.md](docs/usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
-
 ## 文档
 
-`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出四个入口（安装 / 改代码 / 排障 / 从上游迁移），并按读者分成四个目录。下面这份列表逐一列出所有页面。
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），并按读者分成四个目录。下面这份列表逐一列出所有页面。
 
 **`docs/usage/` 上手与运维**
 
 - [快速上手](docs/usage/getting-started.md)——装插件、加主机、建工作区、发第一条提示
-- [运维指南](docs/usage/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程、从上游 bundle 迁移，以及故障排查表
+- [运维指南](docs/usage/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程，以及故障排查表
 - [配置参考](docs/usage/configuration.md)——本地插件与远端 agent 的每一个键，含默认值、作用与何时改
 - [安全](docs/usage/security.md)——威胁模型、凭据落点、主机密钥与加固清单
 

@@ -19,6 +19,7 @@ import type { HostsApi } from './api.ts'
 import { fill } from './fill.ts'
 import type { Translate } from './locale.ts'
 import { ChevronIcon } from './panel-icons.tsx'
+import { localizedError } from './errors.ts'
 
 /** How many model ids a collapsed provider group lists before "show all". */
 const MODEL_CHIP_LIMIT = 12
@@ -38,6 +39,7 @@ export function ModelSection({ api, t, host, connected, cache }: {
   readonly cache: Map<string, ModelCatalogResult>
 }): JSX.Element | null {
   const [catalog, setCatalog] = useState<ModelCatalogResult | undefined>(() => cache.get(host.id))
+  const [error, setError] = useState<string | undefined>()
   const [open, setOpen] = useState(false)
   const [all, setAll] = useState<Record<string, boolean | undefined>>({})
   const loading = useRef(false)
@@ -54,15 +56,25 @@ export function ModelSection({ api, t, host, connected, cache }: {
         const fetched = await api.modelCatalog(host.id)
         cache.set(host.id, fetched)
         if (mounted.current) setCatalog(fetched)
-      } catch {
-        // A host without the catalogue route stays silent rather than showing a
-        // permanent error on the Settings page; the band simply does not appear.
+      } catch (failure) {
+        if (mounted.current) {
+          setError(localizedError(t, failure, t('error.agentUnavailable')))
+        }
       } finally {
         loading.current = false
       }
     })()
   }, [api, cache, catalog, connected, host.id])
-  if (catalog === undefined) return null
+  if (catalog === undefined) {
+    return error === undefined
+      ? null
+      : (
+        <section className="dshwp-group">
+          <div className="dshwp-group-head"><h4 className="dshwp-group-title">{t('settings.groupModels')}</h4></div>
+          <div className="dshwp-group-body"><p className="dshwp-empty" role="alert">{error}</p></div>
+        </section>
+      )
+  }
   const total = catalog.groups.reduce((count, group) => count + group.models.length, 0)
   return (
     <section className="dshwp-group">

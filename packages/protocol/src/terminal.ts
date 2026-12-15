@@ -32,8 +32,8 @@ export interface RemoteTerminalInfo {
    * without a code looks like, so the closing reason rides here instead of in a
    * fourth `state` value: `RemoteTerminalFrame` structurally mirrors the Host's
    * own `TerminalFrame`, and a state the Host's union does not know would be an
-   * invented value in a foreign type. Optional in both directions — an agent
-   * that predates it sends none, and a client that predates it ignores one.
+   * invented value in a foreign type. Optional because a terminal that ended on
+   * its own has no closing reason to report.
    */
   readonly reason?: 'closed' | 'idle'
 }

@@ -419,33 +419,10 @@ on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json 
 that need a person are listed in [the human-only list](docs/contributing/open-items.md#验收覆盖的缺口),
 each with its manual steps and why no automation exists.
 
-## Relationship to upstream
-
-`dsh-waypoint` started as a fork of [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote).
-The changes below were offered back upstream, the offer was declined, and the work continues here as
-an independent project under its own name. Both are MIT licensed, the original authors keep their
-attribution in [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and the
-repository history — including every upstream commit — is preserved unchanged.
-
-Because the rename also changes the identity DSH persists, the two are **separate installs** and
-neither reads the other's state:
-
-| | Upstream `dsh-remote` | This project |
-|---|---|---|
-| Bundle | `dsh-remote-local-plugin` | `dsh-waypoint` |
-| Remote agent | `@goldenpigeon/dsh-remote-agent` | `dsh-waypoint-agent` |
-| Host registry | `$DSH_HOME/remote` | `$DSH_HOME/waypoint` |
-| Agent state (remote) | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
-
-Nothing is migrated automatically. If you are switching over, remove the old bundle
-(`dsh plugin --profile <p> remove dsh-remote-local-plugin`) so two Settings sections cannot appear,
-then follow [docs/usage/operations.md](docs/usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来)
-for moving the host registry and cleaning up the old `dsh-remote-agent.service` on the remote host.
-
 ## Documentation
 
 The pages under `docs/` are written in Chinese; [docs/README.md](docs/README.md) is their index, with a
-one-line summary per page, four entry points (install, change code, troubleshoot, migrate), and the same
+one-line summary per page, three entry points (install, change code, troubleshoot), and the same
 four-directory split used here. This list names every page so the repository needs only one place to
 look.
 
@@ -454,8 +431,7 @@ look.
 - [Getting started](docs/usage/getting-started.md) — install the plugin, add a host, create a workspace, send
   the first prompt
 - [Operations guide](docs/usage/operations.md) — the operator's steps: add a host, add a workspace, use a
-  mirrored Session, preview a dev server, update, clear a stale process, migrate from the upstream
-  bundle, and the troubleshooting table
+  mirrored Session, preview a dev server, update, clear a stale process, and the troubleshooting table
 - [Configuration reference](docs/usage/configuration.md) — every local plugin and remote agent key with its
   default, what it does, and when to change it
 - [Security](docs/usage/security.md) — the threat model, where credentials land, host keys, and the hardening

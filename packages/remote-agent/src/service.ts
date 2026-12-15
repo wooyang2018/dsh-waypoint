@@ -468,8 +468,8 @@ export class RemoteAgentService {
    * session-scoped writers (goals, jobs, Team, working directory). Each is
    * advertised only when the service exists: claiming one this Host cannot serve
    * turns a missing plugin into a failure the user meets *after* committing to an
-   * action, while a client that can read the capability keeps its local
-   * behaviour instead. `session.fork` joins them for a narrower reason: the route
+   * action, while a client that can read the capability can refuse it. `session.fork`
+   * joins them for a narrower reason: the route
    * is always here, but the cut is this Host's own controller method, and a
    * composition without it must not invite a fork the mirror would then fail.
    *
@@ -478,12 +478,12 @@ export class RemoteAgentService {
    * profile, and asking per query would cost a round trip on every keystroke. A
    * host without a provider therefore looks exactly like a host whose project is
    * empty — the accepted cost of not probing (see the design document's
-   * tradeoffs). A client that sees a failure falls back to its own list and logs
-   * the host, so a wrong answer stays visible rather than silent.
+   * tradeoffs). A mirrored Session whose reference query fails receives that
+   * failure; it is not replaced with a local list.
    *
-   * The rest are separated for a smaller reason: an agent that lacks one
-   * degrades to a local behaviour or refuses the action, never silently drops
-   * it. That is why the archive set is advertised beside `GET /sessions` (a
+   * The rest are separated for a smaller reason: a client that can read a missing
+   * capability refuses the action rather than falling back to local behaviour.
+   * That is why the archive set is advertised beside `GET /sessions` (a
    * mirror that cannot tell an archived Session from a deleted one sends a
    * prompt the host rejects with nothing the user can act on), and why
    * `session.rename` and the three workspace registration verbs stand alone.
@@ -576,7 +576,10 @@ export class RemoteAgentService {
         'directory.list',
         'git.exec',
         'workspace.changes',
-        'llm.catalog',
+        // Only a profile that composes an LLM registry can answer a catalog;
+        // advertising it unconditionally would make the client accept an empty
+        // answer instead of refusing the missing service.
+        ...this.ctx.get('llm') === undefined ? [] : ['llm.catalog' as const],
         // Advertised only when this host can actually allocate a PTY. The route
         // exists either way, and `spawnPty` refuses with a named
         // `terminal/error` when the binding is missing — but a capability is a
@@ -593,10 +596,9 @@ export class RemoteAgentService {
         ...this.catalog.available ? ['session.catalog' as const] : [],
         ...this.catalog.available ? ['session.command' as const] : [],
         ...this.#goalsService() === undefined ? [] : ['session.goals' as const],
-        // The read half of the same route, advertised separately because it
-        // fails in the opposite direction: a missing write capability falls back
-        // to writing locally, while a missing read has no honest fallback at all
-        // — reconciliation must say it could not reach an authority.
+        // The read half of the same route, advertised separately because each
+        // verb can be composed without the other. Reconciliation must say it
+        // could not reach an authority rather than guess from the projection.
         ...this.#goalsService() === undefined ? [] : ['session.goal-read' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         // Separate from `session.jobs`: `list`/`follow` need only the roster, while
@@ -702,7 +704,7 @@ export class RemoteAgentService {
    * started with: the point is to tell the caller what actually took effect, so
    * a rejected or ignored overlay shows up as a different set instead of as a
    * prompt failing later. A host without the `llm` service reports an empty
-   * list, which the caller treats as "not reported".
+   * list; the client compares only against what this profile published.
    */
   #modelRouteIds(): readonly string[] {
     try {
@@ -725,15 +727,7 @@ export class RemoteAgentService {
     const archived = this.#archivedSessionIds()
     const workspaces = this.ctx.workspaceRegistry.list()
     return {
-      workspaces: projectWorkspaces(workspaces.map(workspace => {
-        const projected = toWorkspaceLike(workspace)
-        const visible = projected.sessionIds.filter(id => !archived.has(id))
-        // Two facts from one read: the grouping surface gets the unarchived
-        // account, and the difference is reported rather than dropped. Archiving
-        // never touches the durable account, so `sessionIds` keeps the slot and
-        // the subtraction is exact.
-        return { ...projected, sessionIds: visible, archivedSessionCount: projected.sessionIds.length - visible.length }
-      })),
+      workspaces: projectWorkspaces(workspaces.map(workspace => toWorkspaceLike(workspace, archived))),
     }
   }
 
@@ -809,8 +803,9 @@ export class RemoteAgentService {
    */
   async createWorkspace(request: CreateWorkspaceRequest): Promise<RemoteWorkspace> {
     const path = await prepareWorkspacePath(request.path)
+    const archived = this.#archivedSessionIds()
     const workspace = await this.ctx.workspaceRegistry.create(path, request.title)
-    return projectWorkspaces([workspace as never])[0]!
+    return projectWorkspaces([toWorkspaceLike(workspace as never, archived)])[0]!
   }
 
   /**
@@ -1968,7 +1963,10 @@ export class RemoteAgentService {
     // `wanted` says — and a caller that needs more asks again from the cursor.
     const bounded = Math.min(wanted, pageSize)
     const workspaceId = findWorkspaceId(
-      this.ctx.workspaceRegistry.list().map(toWorkspaceLike),
+      this.ctx.workspaceRegistry.list().map(workspace => ({
+        id: String(workspace.id),
+        sessionIds: workspace.sessionIds.map(String),
+      })),
       sessionId,
     )
 
@@ -2280,7 +2278,7 @@ export class RemoteAgentService {
         reasoning?: { efforts: readonly { id: string; name: string; description?: string }[]; defaultEffort?: string }
       }>
     } | undefined
-    const fallback = (): ModelCatalogResult => ({
+    const empty = (): ModelCatalogResult => ({
       default: { ...FALLBACK_CATALOG_DEFAULT },
       routableProviders: [],
       groups: [],
@@ -2288,8 +2286,10 @@ export class RemoteAgentService {
     })
     try {
       if (llm === undefined) {
-        this.ctx.logger.warn('dsh-waypoint-agent: llm registry unavailable; reporting an empty model catalog')
-        return fallback()
+        throw new RemoteProtocolError({
+          code: 'agent/not-ready',
+          message: 'this host composes no llm registry, so it has no model catalog',
+        })
       }
       const providers = llm.listProviders()
       const groups: RemoteModelGroup[] = []
@@ -2333,7 +2333,7 @@ export class RemoteAgentService {
           })
         }
       }
-      if (groups.length === 0) return { ...fallback(), failures }
+      if (groups.length === 0) return { ...empty(), failures }
       const defaultSelection = this.#defaultSelectionForCatalog(groups)
       return {
         default: defaultSelection,
@@ -2343,7 +2343,7 @@ export class RemoteAgentService {
       }
     } catch (error) {
       this.ctx.logger.warn('dsh-waypoint-agent: model catalog failed: %s', String(error))
-      return fallback()
+      throw error
     }
   }
 
@@ -3596,12 +3596,19 @@ async function* singleChunk(data: Uint8Array): AsyncIterable<Uint8Array> {
   yield data
 }
 
-function toWorkspaceLike(workspace: Workspace): WorkspaceLike {
+function toWorkspaceLike(workspace: Workspace, archived: ReadonlySet<string>): WorkspaceLike {
+  const sessionIds = workspace.sessionIds.map(String)
+  const visible = sessionIds.filter(id => !archived.has(id))
   return {
     id: String(workspace.id),
     path: workspace.path,
     title: workspace.title,
-    sessionIds: workspace.sessionIds.map(String),
+    // Two facts from one read: the grouping surface gets the unarchived
+    // account, and the difference is reported rather than dropped. Archiving
+    // never touches the durable account, so `sessionIds` keeps the slot and
+    // the subtraction is exact.
+    sessionIds: visible,
+    archivedSessionCount: sessionIds.length - visible.length,
     createdAt: workspace.createdAt,
     updatedAt: workspace.updatedAt,
   }

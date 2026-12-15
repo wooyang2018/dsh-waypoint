@@ -71,6 +71,7 @@ describe('manual reconciliation', () => {
       path: '/srv/other',
       title: 'other',
       sessionIds: ['remote-session-2'],
+      archivedSessionCount: 0,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
@@ -254,11 +255,11 @@ describe('one broken workspace does not stop the pass', () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     const a: RemoteWorkspace = {
-      workspaceId: 'remote-a', path: '/srv/a', title: 'a', sessionIds: ['session-a'],
+      workspaceId: 'remote-a', path: '/srv/a', title: 'a', sessionIds: ['session-a'], archivedSessionCount: 0,
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     }
     const b: RemoteWorkspace = {
-      workspaceId: 'remote-b', path: '/srv/b', title: 'b', sessionIds: ['session-b'],
+      workspaceId: 'remote-b', path: '/srv/b', title: 'b', sessionIds: ['session-b'], archivedSessionCount: 0,
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     }
     f.setWorkspaces([])

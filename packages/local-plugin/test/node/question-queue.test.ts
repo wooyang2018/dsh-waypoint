@@ -208,7 +208,7 @@ describe('mirrored question bridge', () => {
 
   it('never starts a question stream for an agent without the capability', async () => {
     const f = await removalFixture()
-    f.setCapabilities(['session.archive', 'session.unarchive'])
+    f.setCapabilities(['session.archive', 'session.unarchive', 'approval.follow', 'approval.answer'])
     let entered = 0
     const off = f.ctx.on('user-questions/request' as never, (() => {
       entered++
@@ -216,17 +216,15 @@ describe('mirrored question bridge', () => {
     }) as never, { global: true } as never)
     try {
       await f.service.start()
-      const localId = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(localId)
-      f.service.reportVisibleSession(localId)
-      await f.requestQuestion(f.host.id, {
-        id: 'ignored-question',
-        sessionId: 'remote-session',
-        questions: [{ id: 'q1', question: 'Nobody listens?' }],
-      })
-      await new Promise(done => setTimeout(done, 50))
-      // With no stream the request never arrives, which is the pre-fix
-      // behaviour every host without the field keeps.
+      await assert.rejects(
+        () => f.service.syncHostNow(f.host.id),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
+          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.agentOutdated')
+          return true
+        },
+      )
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
       assert.equal(entered, 0)
       assert.deepEqual(f.questionOutcomes, [])
     } finally {

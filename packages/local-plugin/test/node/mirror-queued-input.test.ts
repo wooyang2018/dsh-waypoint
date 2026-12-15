@@ -180,9 +180,13 @@ describe('the splices a remote host wrote', () => {
     provideInboxProjection(test)
     test.setRemote([parent])
     test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY], false, 3))
-    test.setCapabilities(['health', 'host.info', 'session.list', 'session.snapshot', 'session.follow', 'session.prompt', 'session.cancel'])
     await test.service.start()
     try {
+      test.setCapabilities([
+        'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+        'session.prompt', 'session.cancel', 'approval.follow', 'approval.answer',
+        'question.follow', 'question.answer',
+      ])
       const record = Object.values((await test.state()).sessions)
         .find(candidate => candidate.remoteSessionId === parent.sessionId)
       assert.ok(record !== undefined)

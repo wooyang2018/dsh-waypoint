@@ -45,6 +45,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { MAX_ATTACHMENT_READ_BYTES, RemoteProtocolError } from '@dsh-waypoint/protocol'
 import { resolveDshHome } from '../config.ts'
 import { LocalError } from '../errors.ts'
+import { outdatedAgent } from './namespace-policy.ts'
 import type { RemoteHostsService } from '../service.ts'
 
 /** `sha256:<64 lowercase hex>`, the only id shape a durable reference carries. */
@@ -186,17 +187,16 @@ async function exists(path: string): Promise<boolean> {
  * there in any case: the store is content-addressed, so identical bytes land on
  * the identical object and the identical reference.
  *
- * A host without `attachment.read` answers `unsupported` rather than throwing —
- * the caller then renders what the reference alone allows, which for a file is
- * the whole card and for an image is a placeholder.
+ * A host without `attachment.read` is refused with the named outdated-agent
+ * error. Rendering only the metadata would permanently lose an image whose
+ * loader does not retry, so the capability is part of the serving contract.
  *
  * The pull deliberately reads through the raw agent client instead of a host
- * service forward. This is a best-effort prefetch whose failures degrade to
- * `missing`, and the reporting forward would have stamped `error.agentError`
- * onto the host card before that decision was made: a healthy host showing a
- * red line about an attachment the user never asked for. The changed-files
- * prefetch in `remote/workspace-changes.ts` takes the same route for the same
- * reason.
+ * service forward. Object-level failures stay object outcomes (a pruned object
+ * is `missing`) instead of being stamped onto the host card as an
+ * `error.agentError`. A missing capability is a different fact and is refused
+ * by name. The changed-files prefetch in `remote/workspace-changes.ts` takes
+ * the same route.
  *
  * @param ctx - a logger and the local store by name; see {@link AttachmentLogContext}.
  * @param hosts - host service owning the tunnel.
@@ -234,12 +234,7 @@ export async function syncRemoteAttachment(
   const root = attachmentRoot(store)
   if (kind === 'image' && await exists(imageObjectPath(root, digest))) return { kind: 'present' }
   if (!hosts.supportsAgent(hostId, 'attachment.read')) {
-    ctx.logger.debug(
-      'dsh-waypoint: %s advertises no attachment.read; leaving %s to the transcript',
-      hostId,
-      ref.attachmentId,
-    )
-    return { kind: 'unsupported' }
+    throw outdatedAgent('attachment sync', hostId)
   }
   // The host also refuses this, before it reads anything. Checking here as well is
   // not redundant: this side decodes the whole payload into one `Buffer` before it
@@ -304,7 +299,14 @@ export async function syncRemoteAttachment(
   // A file goes through the store's own verbatim writer so the alias path, the
   // sanitized leaf name, and the object file all match what a local upload
   // produces. Same bytes in, same content address out.
-  if (store === undefined) return { kind: 'unsupported' }
+  // `attachmentRoot` above already proved the store exists; `file` needs its
+  // writer to publish the alias beside the content-addressed object.
+  if (store === undefined) {
+    throw new LocalError('mirror/attachments-unavailable', 'the local attachment store cannot publish a remote file', {
+      retryable: false,
+      ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
+    })
+  }
   const name = typeof ref.name === 'string' ? ref.name : undefined
   await store.saveFile({ data, ...name === undefined ? {} : { name } })
   return { kind: 'published', bytes: data.byteLength }

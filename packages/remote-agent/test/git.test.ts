@@ -138,15 +138,14 @@ describe('remote git bridge', () => {
     assert.equal(result.timedOut, true)
   })
 
-  it('leaves an ordinary signal exit unflagged', async () => {
-    // The field is optional and only ever present when this bridge killed the
-    // child itself; a command Git terminated for its own reasons must not carry
-    // it, or every aborted subprocess would read as a timeout.
+  it('reports false when the command ended without this bridge killing it', async () => {
+    // The field is required on the wire: `false` says this bridge did not time
+    // the child out, so a normal exit and a signal exit stay distinguishable.
     const result = await runGit({ gitCommand: 'git' }, {
       cwd: CWD,
       args: ['rev-parse', '--verify', 'refs/heads/definitely-not-a-branch'],
     })
-    assert.equal(result.timedOut, undefined)
+    assert.equal(result.timedOut, false)
   })
 
   it('reports git/unavailable for a missing executable', async () => {

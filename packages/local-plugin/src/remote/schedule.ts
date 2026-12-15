@@ -403,9 +403,15 @@ export class RemoteScheduleRouter {
   #parseForWrite(id: string): { hostId: string; taskId: string } {
     const parsed = this.#requireRemoteId(id)
     if (!this.supportsManagement(parsed.hostId)) {
-      throw new LocalError('host/not-connected', `host ${parsed.hostId} cannot answer for its Schedule tasks`, {
-        retryable: false,
-      })
+      const host = this.#hosts.list().find(item => item.id === parsed.hostId)
+      if (host?.phase === 'connected') {
+        throw new LocalError(
+          'mirror/unsupported',
+          `host ${parsed.hostId} does not advertise Schedule management, so it has no registry to edit`,
+          { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+        )
+      }
+      throw new LocalError('host/not-connected', `host ${parsed.hostId} is not connected`)
     }
     return parsed
   }
@@ -420,5 +426,3 @@ export class RemoteScheduleRouter {
     return entry!
   }
 }
-
-
