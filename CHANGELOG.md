@@ -29,6 +29,22 @@
 
 ### Fixed
 
+- **A Schedule task can no longer be routed out of its mirrored workspace on
+  Windows.** `relativeBelowAnchor` in `remote/schedule.ts` resolves and
+  POSIX-normalizes both paths before testing containment, replacing the
+  `..\\`-vs-`..\` string check that let `path.win32.relative` output escape the
+  anchor and map a task's `cwd` to a directory outside the remote root.
+
+- **A compaction backfill that fails mid-append no longer leaves half a card.**
+  The already-appended prefix stays mapped and accounted for (record watermark
+  and a proved range ending before the failed seq), and the checkpoint is
+  dropped instead of being placed over a partial span.
+
+- **A mirrored Session mounted over an open turn reports `running` immediately.**
+  The seed does not pass through `#appendEvent`, so `#mountRuntime` now reads the
+  local `turnBoundary` projection once; a seeded open turn no longer shows idle
+  (or lets `whenIdle()` resolve) until the next poll.
+
 - **A compaction checkpoint whose replace span lies outside the mirror window
   is rebuilt as a card.** `#projectEvent` now backfills the missing span through
   `event-page` under the projection lock, bounded by `mirrorMaxEvents`, before

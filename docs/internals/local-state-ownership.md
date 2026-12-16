@@ -130,7 +130,7 @@
 
 ### 2.3 运行时表
 
-`MirrorRuntime` 的 32 个字段全部只活在进程内，丢失即等价于「这个镜像重来一次」。按冲突风险排序：
+`MirrorRuntime` 的字段全部只活在进程内，丢失即等价于「这个镜像重来一次」。它们在 `packages/local-plugin/src/mirror/types.ts` 里按身份、跟随生命周期、位置与重放、流式助手、待定与队列、卡片去重、收敛与终态分组声明；下表按冲突风险排序：
 
 | 表 | 作用 | 丢失/错位的后果 |
 |---|---|---|
@@ -232,7 +232,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 | `plan` | `plan/mode` | 宽容 |
 | `turnOutline` | `turn/start` 之后第一条 `source.kind === 'user'` 的消息 | 预览空白，不报错 |
 | `actionCards` | `tool/call` + `tool/result` + `agent/inbox/spliced` + `source.kind === 'action-cards'` 的消息 | `queued` 计数与 `pendingStatus` 偏移 |
-| `worktree` | `plugin:worktree/created`（只认 `ignorable: true` 的记录） | 空；该记录必须由 `eventRole` 归为远端 bookkeeping，并在 seed 与实时路径都保留 `ignorable`（见 §2.1） |
+| `worktree` | `plugin:worktree/created`（只认 `ignorable: true` 的记录） | 窗口内可重放（重放与 seed 都已保留远端插件记录，见 §2.1）；窗口外照例丢掉 |
 
 关于 `permissions` 还有一条容易漏的，而且它比「宽容」更严重：门面是用 `ctx.agents.enter(agent)` 注册的，而 `enter` **不**发出 `agent/created`（只有 `register` 会 `announce`；`dsh-agent` 的 `enter` 只把条目放进 `store`，`agent/disposed` 也只在 `announced` 之后才发）。因此 DSH 里所有「创建时 pin 一次」的逻辑（`permission-presets` 的 `pinInitialPermission`，挂在 `ctx.on('agent/created', …)` 上）不会在镜像上运行。按写者唯一，这是**对的**：那一 pin 会往本地日志写伪造的 `permission/preset`，跳过它等于尊重公理。
 
@@ -248,7 +248,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 | 事实 | 顺序 | 本地写点 |
 |---|---|---|
-| 模型选择 | **只转发** | `installSelection`：已物化的镜像不写本地；草稿写在空白会话自己的日志里，物化时转发一次 |
+| 模型选择 | **只转发** | `installSelection`：已物化的镜像不写本地；草稿记在 `PendingBlankSession.selection` 字段上，物化时转发一次 |
 | 沙箱模式与权限预设 | **只转发** | 切换走 `setPermissionPresetOnHost`，把主机的 `/permission <preset>` 命令转发过去；本地 `sandbox/mode` 追加不转发 |
 | 审批策略 | 转发，本地不写 | `installMirroredApprovalPolicy` 直接返回 `undefined` |
 | 重命名 | **远端先**（刻意反向） | 远端成功后由重放的 `session/title` 更新本地 |

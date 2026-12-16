@@ -120,7 +120,7 @@
 
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
-- **草稿**还没有远端会话，所以选择记在草稿记录上（`PendingBlankSession.selection`），**物化时**转发一次，且在第一条提示之前——`#applyDraftSelection` 与「草稿标题」用同一个时机、同一种失败上报。
+- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前——与「草稿标题」用同一个时机、同一种失败上报。
 - **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
 
 被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
@@ -128,7 +128,7 @@
 图片、模型选择与沙箱模式各自也有本地事件 → 远端调用的路径，而**这三条都不转发本地事件本身**，理由各不相同：
 
 - `sandbox/mode` 不转发。把任意本地追加推给主机会让这台机器最后一次重放到的值盖掉另一台客户端刚切的值。切换本身走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
-- `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`——那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。
+- `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`，让选择器在草稿物化交接完成前显示当前选择。
 
 每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
@@ -461,7 +461,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。镜像会话把选择发往 `POST /sessions/:id/model`（`#forwardSelection` → `RemoteHostsService.selectModel`），重放的 `model/selection` 更新这边。它列在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手。
 
-**转发只有一处，而且不随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在草稿记录上，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
+**转发只有一处，而且不再随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在 `PendingBlankSession.selection` 字段上（不写日志），由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
 
 ### 缺口四：`approval.setPolicy` 已转发
 
