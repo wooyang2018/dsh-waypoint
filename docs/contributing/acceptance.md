@@ -148,7 +148,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
 | `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；真实点击经 `ui.popup` 打开本机改写地址 `127.x.y.z:<port>/deep/path` 的页面并读到 `WP-LINK-OK` 正文，同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径；再点同一链接一次，弹窗地址不变（`sameAsPrevious`）且转发数仍是一。Web 载体以占位窗口投递，桌面壳的外部交给 `ui.open-web-ui` 证明 |
-| `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorRemote: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
+| `blank-promotion` | `ui` | 在工作区行上点 **新建会话** 建的空白会话是**本地**的：远端会话数不变，对话窗格切到新空白；在空白的 composer 里发第一条提示后，远端会话数加一，远端日志里出现那条 `user/message`。场景跑在自己的 `/tmp/waypoint-blank` 一次性 home 上（模型凭据从远端复制到该 home），`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
 | `new-session-global` | `ui` | 侧栏**全局** New session 落到镜像工作区上，并且保持远端惰性——远端什么都不建 |
@@ -157,7 +157,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-slash-menu` | `ui` | 镜像会话里的 `/` 菜单是**主机的**目录，不是这台机器的 |
 | `session-question-card` | `ui` | 让模型用 `ask_user_question` 问一个带两个选项的问题（`session.prompt` + `session.await` 等 `tool/call`）、在 `[data-question-key]` 卡片上选第一个选项并提交，断言远端日志里关闭那次调用的 `tool/result`——`session.snapshot` 的 `questionAnswered` 数的是「`tool/call` 里名字是 `ask_user_question`、其 `toolCallId` 在 `tool/result` 里出现」的对数，所以它不会被别的工具结果冒充 |
 | `session-approval-card` | `ui` | 先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示、等卡片、点允许，最后断言远端日志里有 `approval/asked` 与 `approval/decided`。DSH 0.3 的 workspace-write 不再对工作区内写文件询问，所以提示必须是越沙箱的那一种；`mirrorRemote: false` 下审批流改为在镜像挂载时附着（见 [session-adapters.md](../internals/session-adapters.md) §7），之前它只在目录同步里被打开，草稿路径永远收不到卡片 |
-| `session-model-refused-ui` | `ui` | 走人的那条路：打开镜像会话的模型菜单、选一个主机服务不了的模型、读那句话。它是 `ui.text` 的 `includePortals` 第一个真实用例（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补——后者证明路由拒绝并不记下，这一条证明**选择器**里那半能渲染 |
+| `session-model-refused-ui` | `ui` | 走人的那条路：先取远端目录并用 `host.model-source` 把主机切到本地代理（目录换成本地注入的 `acceptance-local` provider），在旧目录行仍可选时从真实选择器点旧 provider/model；远端拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。它是 `ui.text` 的 `includePortals` 真实用例之一（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补。场景跑在自己的 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 与 `ACCEPTANCE_LOCAL_MODEL_KEY`，本地宿主 profile 由 `requires.localModelConfig` 注入目录；不发起模型调用 |
 | `session-feedback-ui` | `ui` | 在镜像会话里经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交；portal 里的成功 toast 出现后，`session.snapshot.types` 从**远端**持久日志读到 `feedback/record`，所以消息确实写在了宿主机而不是本地投影。这条不需要判定检查 |
 
 ## 写一个场景
@@ -188,7 +188,8 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 - `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。这里没有 `python3` 这个键，也不该有人加回来：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
-- `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
+- `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。需要真实模型调用的场景还要先把远端凭据与 provider 配置复制进这个 home。
+- `requires.localModelConfig` 把本地 provider profiles 注入驱动的一次性 profile 的 `llm-pi-ai` 行，只用于让模型来源切换场景的 proxy 目录不同于主机的旧目录；它不传给插件。
 - `steps` 就是运行：`verb`、可选 `args`、可选 `expect`。
 - `expectError`（在一步上）声明**这一步必须失败**。`{ code: "…" }` 比较错误自己的码，`{ message: "…" }` 是消息子串，`{}` 只要求「抛了」。四个方向都断言：对得上 → 通过；对不上 → 失败；**该抛而没抛 → 失败**；同一段里再写 `expect` → 场景校验直接拒绝（抛出的步骤没有观测可比）。用它来表达一次**被拒绝**的操作——例如 `session.model` 指一个远端路由不了的 `provider/model`。不要用它来表达环境故障：那是 `requires` 或 `environment-invalid` 的事。
 - `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。

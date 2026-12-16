@@ -597,7 +597,13 @@ const host = driver === 'agent'
   ? undefined
   : driver === 'desktop'
     ? await startDesktop({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
-    : await startHost({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
+    : await startHost({
+        target,
+        pluginSpec: artifactSnapshot,
+        pluginConfig: requirements.pluginConfig,
+        ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
+        addHost,
+      })
 // A resolver, not the page: `session.restart-host` replaces the driver's page, and
 // a facade holding the old one fails every later call against a closed target.
 const api = host === undefined ? undefined : await hostApi(() => host.page)

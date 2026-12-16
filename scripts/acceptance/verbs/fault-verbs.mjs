@@ -754,4 +754,31 @@ export const FAULT_VERBS = {
     )
     return { holderPid: pid, lockPath: field(output, 'lockpath') }
   },
+
+  /**
+   * Switch the host's model source through the plugin's own host API.
+   *
+   * This is the supported way a provider catalog changes without editing the
+   * host: the plugin rewrites the remote process environment and provider
+   * overlay, restarts it, and starts the next connection with another catalog.
+   * The client-facing model picker can still be showing the rows from before,
+   * which is the real refusal path its UI has to render.
+   */
+  'host.model-source': async context => {
+    const api = requireApi(context)
+    const source = String(context.args.source ?? '')
+    if (source !== 'proxy' && source !== 'direct') {
+      throw new Error('host.model-source needs args.source to be "proxy" or "direct"')
+    }
+    const view = await api.call('host/model-source', { hostId: api.hostId, source })
+    const applied = String(view.modelSource ?? '') === source
+    exact(
+      context.checks,
+      `${context.step}.core.model-source`,
+      `the host model source is ${source}`,
+      applied,
+      `${String(view.modelSource ?? '<missing>')}`,
+    )
+    return { modelSource: String(view.modelSource ?? ''), connected: String(view.phase ?? '') === 'connected' }
+  },
 }

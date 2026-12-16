@@ -1,14 +1,31 @@
 {
   "id": "session-model-refused-ui",
-  "title": "The model picker opens on a mirrored Session, which the directory wrapper used to prevent",
+  "title": "A model picker showing the pre-switch catalog refuses a stale row with the localized sentence and records nothing",
   "requires": {
     "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,
+    "localModelConfig": {
+      "acceptance-local": {
+        "displayName": "Acceptance Local",
+        "apiKeyEnv": "ACCEPTANCE_LOCAL_MODEL_KEY",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:1/v1",
+        "models": [
+          {
+            "id": "acceptance-local-model",
+            "name": "Acceptance Local Model"
+          }
+        ]
+      }
+    },
     "pluginConfig": {
       "mirrorRemote": false,
-      "autoProvision": true
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-model-refused-home2/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-model-refused-home2/global",
+      "remoteStart": "nohup"
     }
   },
   "steps": [
@@ -50,14 +67,6 @@
       }
     },
     {
-      "verb": "model.catalog",
-      "expect": {
-        "modelCount": {
-          "min": 1
-        }
-      }
-    },
-    {
       "verb": "session.prompt",
       "args": {
         "text": "Model picker baseline: reply with the single word ok"
@@ -76,6 +85,40 @@
       },
       "expect": {
         "found": true
+      }
+    },
+    {
+      "verb": "model.catalog",
+      "expect": {
+        "modelCount": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200,
+        "recordSelection": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "host.model-source",
+      "args": {
+        "source": "proxy"
+      },
+      "expect": {
+        "modelSource": "proxy"
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "connected": true
       }
     },
     {
@@ -171,7 +214,8 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": "[role=\"menuitemradio\"]"
+        "selector": "[role=\"menuitemradio\"][aria-checked=\"false\"]",
+        "index": -1
       },
       "expect": {
         "clicked": true
@@ -180,11 +224,38 @@
     {
       "verb": "ui.text",
       "args": {
-        "contains": "选择模型",
-        "timeoutMs": 10000,
+        "anyOf": [
+          "远端没有采用这次模型选择",
+          "The remote host did not adopt this model choice"
+        ],
+        "includePortals": true,
+        "timeoutMs": 15000,
         "limit": 8000
       },
-      "expect": {}
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "mirror/model-selection-failed",
+        "includePortals": true,
+        "timeoutMs": 5000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "selectionUnchanged": true
+      }
     }
   ]
 }

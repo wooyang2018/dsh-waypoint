@@ -324,6 +324,10 @@ export function patchYaml(sshConfigPath, extra) {
  * @property {string} target SSH destination under test.
  * @property {string} [pluginSpec] Tarball or registry spec; defaults to the built tarball.
  * @property {Record<string, unknown>} [pluginConfig] Extra plugin config keys.
+ * @property {Record<string, unknown>} [localModelConfig] Provider profiles to
+ *   compose into the throwaway local DSH profile's `llm-pi-ai` row. This is
+ *   test setup, not plugin config: it gives the proxy path a local catalog that
+ *   differs from the remote host's own catalog.
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
  * @property {boolean} [addHost] Add and connect the host (default true).
  * @property {'web' | 'desktop'} [carrier] Which host renders the page (default `web`).
@@ -373,7 +377,13 @@ export async function startHost(options) {
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-approval@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
-  writeFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n`)
+  const localProviders = options.localModelConfig === undefined
+    ? ''
+    : `- id: llm-pi-ai\n  config:\n    providers: ${JSON.stringify(options.localModelConfig)}\n`
+  writeFileSync(
+    join(home, 'profiles', 'web', 'cordis.patch.yml'),
+    `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n${localProviders}`,
+  )
   mkdirSync(join(home, 'waypoint'), { recursive: true })
 
   const logPath = join(home, 'host.log')

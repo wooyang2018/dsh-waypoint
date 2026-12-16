@@ -395,6 +395,9 @@ export async function readAgentState(destination, options = {}) {
  *   installs; a scenario names it only to pin an older one, and `false` opts out
  *   for a run that measures provisioning itself.
  * @property {Record<string, unknown>} [pluginConfig] Plugin settings the scenario needs.
+ * @property {Record<string, unknown>} [localModelConfig] Local provider profiles
+ *   seeded into the throwaway `ui` host's `llm-pi-ai` row for a model-source
+ *   switch test; not sent to the plugin.
  */
 
 /**

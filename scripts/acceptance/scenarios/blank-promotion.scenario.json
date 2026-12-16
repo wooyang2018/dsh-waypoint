@@ -7,7 +7,11 @@
     "driver": "ui",
     "model": true,
     "pluginConfig": {
-      "mirrorRemote": false
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-blank/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-blank/global",
+      "remoteStart": "nohup"
     }
   },
   "steps": [
@@ -91,6 +95,13 @@
       }
     },
     {
+      "verb": "ui.conversation-session",
+      "args": {
+        "record": true
+      },
+      "expect": {}
+    },
+    {
       "verb": "ui.hover",
       "args": {
         "role": "treeitem",
@@ -124,29 +135,22 @@
       }
     },
     {
+      "verb": "ui.conversation-session",
+      "args": {
+        "changed": true,
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "changed": true
+      }
+    },
+    {
       "verb": "session.list",
       "args": {
         "compare": true
       },
       "expect": {
         "unchanged": true
-      }
-    },
-    {
-      "verb": "ui.selected",
-      "args": {
-        "record": true,
-        "composerOmits": "Say the single word"
-      },
-      "expect": {}
-    },
-    {
-      "verb": "mirror.lookup",
-      "args": {
-        "blank": true
-      },
-      "expect": {
-        "mirrored": true
       }
     },
     {
@@ -157,6 +161,16 @@
       },
       "expect": {
         "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
       }
     },
     {

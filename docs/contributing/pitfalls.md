@@ -577,7 +577,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 代价不止于此：**它换来的仍然是一条假通过。** 那条断言要证明的是「归档失败时那一行仍在列表里」，而侧栏行在失败时没有任何视觉变化，所以「仍在」只能靠「没有变化」来读——`acceptance.md` 已把这种写法列为假通过。注入只让这条假通过更容易触发，不会让它变成证明。
 
-**结局（2026-12-13）：注入没做，缺口被一条真实故障合上了，而结论推翻了一半。** 前半句仍然成立——注入不该做；但「先要有能证明缺席的读」不是全部答案：`ui.count` 的 `stableFor` 确实补上了那个读，可真正缺的是**一个会真实发生的失败**。归档失败不需要伪造：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，**主机不在就是失败**，而用户遇到的正是这一种。`host.disconnect` / `host.connect`（`scripts/acceptance/verbs/fault-verbs.mjs`）把主机放下再拉起，`Ctrl+Alt+A` 于是得到一个真实的 `host/not-connected`，那条 toast 是产品自己排的。所以判据要改成两条：**真实故障优先**，其次是**能证明缺席的读**；两者都在时，注入既没有必要也没有价值。`session-model-refused-ui` 是在同一个思路下写出来的，但它走不通（断连会把可选项一起拿走），已删除——见 `acceptance.md` 那一条。
+**结局（2026-12-13）：注入没做，缺口被一条真实故障合上了，而结论推翻了一半。** 前半句仍然成立——注入不该做；但「先要有能证明缺席的读」不是全部答案：`ui.count` 的 `stableFor` 确实补上了那个读，可真正缺的是**一个会真实发生的失败**。归档失败不需要伪造：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，**主机不在就是失败**，而用户遇到的正是这一种。`host.disconnect` / `host.connect`（`scripts/acceptance/verbs/fault-verbs.mjs`）把主机放下再拉起，`Ctrl+Alt+A` 于是得到一个真实的 `host/not-connected`，那条 toast 是产品自己排的。所以判据要改成两条：**真实故障优先**，其次是**能证明缺席的读**；两者都在时，注入既没有必要也没有价值。`session-model-refused-ui` 起初也想靠断连制造拒绝，但断连会把可选项一起拿走；它现在改为在模型目录被 `host.model-source` 换掉后点旧目录里的行，见 `acceptance.md` 的场景表。
 
 **这条注入的代价还多了一项，是这次才知道的：它会让「两个事实被压成一个」的缺陷继续隐形。** 断连时 `canArchiveRemote()` 读的是被断连清空的 `hostInfo`，于是「主机连不上」被答成「agent 不支持归档」：归档被拒成了「请更新远端 agent」且不排通知，取消归档更糟——它把同一个 `false` 当成「这台 agent 不会恢复」，于是**只取消本地归档**，远端仍归档、仍拒绝每一步模型步骤。一个只会返回「失败」的注入永远走不到这个分叉，因为它不区分失败的种类。修法是把答案做成三态（`ArchiveSupport = 'ok' | 'not-connected' | 'unsupported'`），而仿真主机也必须跟着诚实：`supportsAgent` 在断连时答 `false`，`hostInfoFor` 答 `undefined`。
 

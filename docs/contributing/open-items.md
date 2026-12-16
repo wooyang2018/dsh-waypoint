@@ -3,7 +3,7 @@
 这一页收两类东西，它们的共同点是**都不该写进机制页**：机制页描述的是当前实现，而这里的每一行都会变。
 
 - **§待办** —— 本仓库改得动、但还没做的。这些行**会被认领、会被删掉**。
-- **§验收覆盖的缺口** —— 一个行为**没法被机器证明**，或者今天没有被任何场景证明。这一类不会「做完」，只会**被覆盖**或**被判定为不可闭合**。
+- **§验收覆盖的缺口** —— 一个行为**没法被机器证明**，或者今天没有被任何场景证明。这一类不会「做完」，只会**被覆盖**、归入人工验收，或作为外部约束移到 [architecture.md](../internals/architecture.md#4-被架构决定的边界)。
 
 它们与另外两类不同，那两类在这一页之外：真正改不动的约束在 [architecture.md](../internals/architecture.md#4-被架构决定的边界)，评估后选择不做的是 [§5](../internals/architecture.md#5-刻意不做的决定)。四者后续动作不同——边界只能写下来，决定有理由就够了，待办会被关闭，而覆盖缺口要么变成一条能跑的场景，要么永远留在人工验收清单上。
 
@@ -47,10 +47,11 @@
 | 远端 DSH 能重启且主机恢复 | 已覆盖 | `host-restart-recovery` |
 | 空白会话是惰性的：第一条提示之前没有远端会话 | 已覆盖 | `session-lazy` |
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
-| 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见下面的缺口 |
+| 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖 | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection` |
+| 被远端拒绝的模型选择在镜像会话的选择器里显示本地化提示且不记录 | **已覆盖，`native3` 上实测通过** | `session-model-refused-ui`：先取远端目录，再用 `host.model-source` 把主机切到本地代理（目录变成只含注入的 `acceptance-local` provider），在旧目录仍显示时点一个旧的 provider/model 行；主机拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。场景跑在 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 和 `ACCEPTANCE_LOCAL_MODEL_KEY`（仅用于目录，不发起调用）。触发器文案不动由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由，见下面的缺口 |
+| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由，见 [pitfalls.md](pitfalls.md#为测试加一条让这条路由失败的注入) |
 | 断连时的取消归档失败关闭 | 已覆盖（服务层） | `session-archive-remote-first` 的 `keeps a disconnected host’s Session archived`；UI 那一半没有单独场景，因为它是同一条快捷键的反向动作 |
 | 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3`。修复前同一场景停在 `eventCount: 3`、`attachmentParts: 0`；根因与两处修复见 [pitfalls.md](pitfalls.md#一个只被本地一侧证伪过的缺陷根因在选错了模型而不在转发) |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
@@ -61,9 +62,9 @@
 | 连点两次工作区的「新建会话」仍保持远端创建惰性 | 已覆盖 | `new-session-twice`：连点两次之后 `session.list { compare: true }` 仍答 `unchanged` |
 | 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
 | 审批到达本地 UI 且决定回到远端 | 已覆盖 | `session-approval-card`：先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示（DSH 0.3 的 workspace-write 不再对工作区内写文件询问）、等卡片、点允许、断言远端日志有 `approval/asked` 与 `approval/decided`。`mirrorRemote: false` 下审批流现在在镜像挂载时附着；之前只在目录同步里打开，草稿路径永远收不到卡片 |
-| 提问到达本地卡片 | 已覆盖 | `session-question-card`：让模型用 `ask_user_question` 问一个带两个选项的问题、在卡片上选第一个选项并提交、断言远端日志里那条 `tool/result` 关闭了这次提问（`session.snapshot` 的 `questionAnswered`）。两条流在镜像挂载时一起附着，`packages/local-plugin/test/node/approval-queue.test.ts` 用 `mirrorRemote: false` 的 fixture 各钉一例 |
+| 提问到达本地卡片 | 已覆盖 | `session-question-card`：让模型用 `ask_user_question` 问一个带两个选项的问题、在卡片上选第一个选项并提交、断言远端日志里那条 `tool/result` 关闭了这次提问（`session.snapshot` 的 `questionAnswered`）。两条流在镜像挂载时一起附着，`packages/local-plugin/test/node/approval-queue.test.ts` 用 `mirrorRemote: false` 的 fixture 各钉一例。模型端点偶尔 `ECONNRESET`，重试一次即可，这不改变场景本身要证明的事实 |
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入、切到第 1 行时 `ui.selected` 断言选中换了且输入框为空，切回来草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。它不声明 provider 门禁——`needsProvider` 随 `22101a1` 一起删除了；本机 `environment-invalid` 来自环境认证这一层 |
+| 镜像工作区里创建的原生空白在第一次提示时被提拔 | **已覆盖，`native3` 上实测通过** | `blank-promotion`：在工作区行上点「新建会话」、断言远端列表不动、等对话窗格切到新空白、在它的 composer 发第一条提示；远端会话数加一，远端日志出现那条 `user/message`。场景跑在自己的 `/tmp/waypoint-blank` 一次性 home 上，`requires.model` 付那次真实调用 |
 | 点转写里的远端 dev-server 链接 | 已覆盖 | `link-forward-click`：真实点击那个 `target="_blank"` 锚点，`ui.popup` 观测到本机 `127.x.y.z:<port>/deep/path` 的窗口与 `WP-LINK-OK` 正文，随后 `state.view` 确认端口已发布；同一链接再点一次，地址与转发数都不变。Web 载体用占位窗口投递 |
 | 在镜像会话里提交会话反馈 | 已覆盖 | `session-feedback-ui`：经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交，等 portal 里的成功 toast，再以 `session.snapshot.types` 从远端的持久日志读到 `feedback/record` |
 
@@ -169,34 +170,6 @@
 
 1. 打开一个已实体化的镜像会话，在转写里打开一个**连续**子会话，向它发送一条消息；确认它收到并开始新的一轮。
 2. 在该子会话运行时点停止/中断；确认远端子会话的当前轮次结束，而父会话不受影响。
-
-### 机器做不到、但值得记着的边界
-
-以下每条**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。
-
-- **审批到达本地卡片并把决定送回远端。** **已由 `session-approval-card` 在真机上覆盖**：先查 `session.approval` 在能力清单里（DSH 把审批服务注册成 `approval`，而本仓库曾有九处代码查 `userApproval`，`ctx.get` 对没注册的名字答 `undefined`，于是策略永远设不上、`session.approval` 从不被广告、`installMirroredApprovalPolicy` 静默返回空 disposer——**已经改完**），再设 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示（workspace-write 不对工作区内写文件询问，所以写文件那条提示在 0.3 上不再触发审批），等卡片、点允许，断言远端日志有 `approval/asked` 与 `approval/decided`。它还带出一条产品修复：`mirrorRemote: false` 下没有目录同步，审批流和提问流只作为 `#syncHost` 的副作用被打开，于是草稿路径永远收不到卡片；现在镜像挂载时也附着（`#ensureHostStreams`，`packages/local-plugin/src/mirror/service.ts`），`packages/local-plugin/test/node/approval-queue.test.ts` 用两条流各一例钉住。
-
-- **提问到达本地卡片。** **已由 `session-question-card` 在真机上覆盖。** 同一条挂载修复让提问桥和审批流一起受益（`#ensureHostStreams`），此前试过的八种假设里「本地流未连」正是解释：`ask_user_question` 被调用、`tool/result` 永远是 0、页面无卡片、主机日志无 warning。场景让模型问一个带两个选项的问题，在卡片上选第一个选项并提交，再数远端日志里关闭那次调用的 `tool/result`（`session.snapshot` 的 `questionAnswered`）。一条提醒：这一轮里模型端点偶尔 `ECONNRESET`，重试一次即可；这不改变场景本身要证明的事实。
-
-- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景）。它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷，也不再是门禁**：当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉，**同一次提交把 `needsProvider` 那道门也一起删了**。所以这一条现在是「等一台能真的答一轮的主机」，与第一条同类。
-
-- **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
-
-- **一次被远端拒绝的模型选择**——**服务层已覆盖，UI 那一半判定为不可闭合。** 正向的一半由 `session-model-first-turn` 与 `model-catalog` 覆盖；拒绝那一半由 `model-selection-refused` 覆盖（`session.model` 指一个远端路由不了的 `provider/model`，步骤声明 `expectError: { code: … }`）。**不可闭合的是「拒绝之后用户在选择器里看到那句话」**：一条合法场景要让选择器**列出**那一行、又让远端在选中时**拒绝**它——列出要求该 `provider/model` 出现在主机 `llm.listProviders()` 里，而 `session/model-unavailable` 只在它**不在**那份列表里时才产生。两者互斥。
-
-  **两条绕过的路都试过并失败。** 断开主机后点选择器：断连时远端目录是空的，客户端渲染自己的空态，根本没有可点的行——**断连把可选项一起拿走了**。让主机广告一个它随后拒绝的模型：那是篡改主机。
-
-  覆盖分两层，两层都记下来是为了下次不必重试：**服务层**由 `model-selection-refused` 覆盖；**文案层**（被拒的选择在用户的语言里说出来、触发器不动）由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖。
-
-  `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过，因为它解决的是「portal 里的句子读不到」这个真实缺陷，而且它**现在有了合法场景**：`session-archive-refused` 读的那句「远端会话没能归档」就是一个 portal 里的 toast，`session-model-refused-ui` 读的是模型菜单里那句。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/verbs/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，因为一个从没被执行过的 skip 与一个假的通过没有区别。
-
-- **归档失败时那一行留在列表里**——**已覆盖，由 `session-archive-refused` 证明**，而且用的是一次真实故障。它原先被记成「判定为不可达」，理由是「远端 `archive` 返回错误而连接仍然活着」这一半走不到；那个论证只对了一半——它证明的是**那一种**失败不可达，而不是归档不会失败。真正会失败的是连接：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，主机不在就是 `host/not-connected`，而用户会遇到的正是这一种。
-
-  所以场景断的是**连接**，不是路由：把主机放下、按 `Ctrl+Alt+A`、断言 toast 里那句话与那一行**都没有变**，`host.connect` 之后同一个动作成功。前后两半缺一不可：只有拒绝那半，证明不了被拒的是连接而不是这个动作本身；只有成功那半，`session-archive` 已经覆盖了。
-
-  **`fault.fail-route` 仍然不做，而它现在连「替代品」都不需要了。** 它要在远端 agent 里开一个「某条路由必定失败」的开关，读法只有两种：加一条谁都不用的诊断路由，或让它读一个只有测试会写、生产二进制里为测试存在的文件。两者都是为测试改产品，而且换来的是一条关于产品**产生不出来**的状态的断言。断连不同：它是真实可达性故障。
-
-  这条路顺带修出两个真实缺陷，两个都读作「什么都没发生」：断连时 `canArchiveRemote()` 读的是被断连清空的 `hostInfo`，于是归档被拒成 `error.remoteArchiveUnsupported`（「请更新远端 agent」）且**不排通知**；取消归档更糟——同一个 `false` 被当成「agent 不支持」，于是**只取消本地归档**，远端仍归档着、仍拒绝每一步模型调用。现在两者都按 `host/not-connected` 处理：归档照常转发并带着「请检查远端连接后重试」拒绝，取消归档**失败关闭**、什么都不写。
 
 ## 这张表和别处的关系
 

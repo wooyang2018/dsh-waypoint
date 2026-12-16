@@ -94,8 +94,10 @@ function target(context, args) {
     // the step that created it already knows.
     return page.locator(`[data-row-key="session:${id}"]`).first()
   }
+  const index = typeof args.index === 'number' ? args.index : 0
+  const pick = (/** @type {import('@playwright/test').Locator} */ locator) => index === -1 ? locator.last() : locator.nth(index)
   const selector = args.selector
-  if (typeof selector === 'string' && selector !== '') return page.locator(selector).first()
+  if (typeof selector === 'string' && selector !== '') return pick(page.locator(selector))
   const role = args.role
   if (typeof role !== 'string' || role === '') throw new Error('a ui verb needs args.role or args.selector')
   const names = isNameList(args.name) ? args.name : typeof args.name === 'string' ? [args.name] : []
@@ -105,7 +107,7 @@ function target(context, args) {
   const name = names.length === 0
     ? undefined
     : names.length === 1 ? names[0] : new RegExp(names.map(escapeRegExp).join('|'), 'u')
-  return page.getByRole(/** @type {any} */ (role), name === undefined ? {} : { name }).first()
+  return pick(page.getByRole(/** @type {any} */ (role), name === undefined ? {} : { name }))
 }
 
 /**
@@ -815,6 +817,48 @@ export const UI_VERBS = {
     }
 
     return { selected: read.selected, selectedKey: read.selected[0] ?? '', composer: read.composer }
+  },
+
+  /**
+   * Read, record, or wait for the Session the conversation pane is showing.
+   *
+   * The sidebar's selected row is not a reliable identity for a blank draft:
+   * a draft has no row, so the previous row can stay selected while the
+   * conversation pane has already moved to the draft. DSH exposes the pane's
+   * Session id on `[data-conversation-session]`; using it lets a scenario wait
+   * for the navigation instead of typing into the composer of the old Session.
+   */
+  'ui.conversation-session': async context => {
+    if (context.page === undefined) throw new Error('ui.conversation-session needs the ui driver')
+    const page = context.page
+    const read = async () => String(
+      await page.getAttribute('[data-conversation-session]', 'data-conversation-session').catch(() => '')
+      ?? '',
+    )
+    const before = typeof context.scratch.conversationSession === 'string'
+      ? context.scratch.conversationSession
+      : ''
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    let current = await read()
+    if (context.args.changed === true) {
+      while (Date.now() < deadline && (current === '' || current === before)) {
+        await new Promise(done => setTimeout(done, 250))
+        current = await read()
+      }
+    }
+    if (context.args.record === true) context.scratch.conversationSession = current
+    const changed = before !== '' && current !== '' && current !== before
+    if (context.args.changed === true) {
+      exact(
+        context.checks,
+        `${context.step}.core.changed`,
+        'the conversation pane now shows a different Session',
+        changed,
+        current === '' ? 'no conversation session' : `${before || '<none>'} -> ${current}`,
+      )
+    }
+    return { sessionId: current, changed }
   },
 
   'ui.attr': async context => {

@@ -725,6 +725,11 @@ export const CORE_VERBS = {
     }
     const events = Array.isArray(snapshot.events) ? snapshot.events : []
     const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+    const selectionSeq = lastEventSeq(events, 'model/selection')
+    const recordedSelectionSeq = typeof context.scratch.selectionSeq === 'number'
+      ? context.scratch.selectionSeq
+      : undefined
+    if (context.args.recordSelection === true) context.scratch.selectionSeq = selectionSeq
     exact(context.checks, `${context.step}.core.readable`, 'the snapshot call returned', true, `${String(events.length)} event(s)`)
     return {
       eventCount: events.length,
@@ -741,7 +746,10 @@ export const CORE_VERBS = {
       // same replay the sidebar does — no extra route, no plugin-side state.
       title: lastEventData(events, 'session/title', 'title'),
       model: lastEventData(events, 'model/selection', 'model'),
-      selectionSeq: lastEventSeq(events, 'model/selection'),
+      selectionSeq,
+      ...recordedSelectionSeq === undefined
+        ? {}
+        : { selectionUnchanged: selectionSeq === recordedSelectionSeq },
       // The permission state, as the host's own log records it.
       //
       // A preset switch writes three durable keys, and a scenario has to be able to

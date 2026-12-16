@@ -2,7 +2,7 @@
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
     "attachment-roundtrip.scenario.json": "7496f707d636e8bcbf9130fb1e8119a9244a9aed6404d89a1498112d0728e109",
-    "blank-promotion.scenario.json": "489b09e85e75042850cdca11ce7e1d49d8a7f6329f8a09437356ddaaefca7978",
+    "blank-promotion.scenario.json": "e8b595842b2d193b083046ff36b2a97bf395a3bf9368ef5ca7b496e076ed210a",
     "desktop-carriers.scenario.json": "7484cdf3335eaca5f80e0c74333748f43d1704cc1548ecfd45cf69dcdd471296",
     "draft-isolation.scenario.json": "e7bf9b684d5ff2e18f27fee861ff4ede2b44a7f687bd4752383997e2e6da74c9",
     "env-certify.scenario.json": "540dd5b7a70cad1ac91b7358f8714eb5571ddc3f1a16d7d35b655aaf18316a55",
@@ -35,7 +35,7 @@
     "session-id-copy.scenario.json": "ad97d26172056bc1282fad4e9772b22408570e2ad51195b994eb2131c40a61eb",
     "session-lazy.scenario.json": "ff2d80d8d1dfc29bc149fac6c9a5d69286f85fea7a31d07f20913da4bc76d083",
     "session-model-first-turn.scenario.json": "d7f54caaf54f11c37a9bcb3d44d59ac8d660af82885557626e368cececb82770",
-    "session-model-refused-ui.scenario.json": "d511bbadc12232dbaa759c6cf86419b82e9e7539e0619e6d84414657756df1f0",
+    "session-model-refused-ui.scenario.json": "4ef163512bce72cc6f10bb6267a232296e58a36b7bbdf52abfd6b4396002259a",
     "session-multiturn.scenario.json": "101104365f88a51ecafd1ff8a5fa29cf36db6e5c4ee9a0b582cb555276dd3a86",
     "session-prompt.scenario.json": "7e0a196fb7573c440a5ca041ab9b326a2854e38047035e2e72b10b00f067856a",
     "session-question-card.scenario.json": "8eb2f9aa84cf12d6ee0e7dc835cc3c4c8446da17896fef0e786e6ce05e1d6738",
