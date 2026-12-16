@@ -8,7 +8,7 @@
  * printed after `pnpm config set` reports a decision that is already on disk.
  *
  * One entry is deliberately not the argument: `@deepseek-ai/cordis` is pinned to
- * `4.2.0`, the line the supported DSH releases use. Cordis is not versioned with
+ * `4.2.1`, the line the supported DSH releases use. Cordis is not versioned with
  * DSH, so pinning it to the target would be wrong for every target.
  *
  * Bump versions in place when moving the committed baseline; use this script to
@@ -64,7 +64,7 @@ visit(installed)
 if (names.size === 0) throw new Error('Install the frozen workspace before selecting a compatibility target')
 
 const overrides = Object.fromEntries([...names].sort().map(name => [name, version]))
-overrides['@deepseek-ai/cordis'] = '4.2.0'
+overrides['@deepseek-ai/cordis'] = '4.2.1'
 
 /**
  * The overrides currently committed, so the rewrite can be reported.

@@ -29,9 +29,9 @@
 
 | 组件 | 版本 |
 |---|---|
-| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)（已测试） |
+| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.3**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)（已测试） |
 | 插件 | [**2.1.0**](https://www.npmjs.com/package/dsh-waypoint) |
-| 远端 DSH 运行时 | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)（已测试；新装默认跟随本地 DSH 版本） |
+| 远端 DSH 运行时 | [**0.3.0-rc.3**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)（已测试；新装默认跟随本地 DSH 版本） |
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
 | 远端系统 | Linux 或 macOS |
 
@@ -197,7 +197,7 @@ node scripts/dev/install-local.mjs --profile web
     remoteDshHome: ~/.dsh
     # pnpm 与 @deepseek-ai/dsh 装进这个前缀；留空则问 `npm prefix -g`。
     remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.3.0-rc.2  # 固定远端 DSH 版本；省略则跟随本地 DSH 版本
+    # remoteDshVersion: 0.3.0-rc.3  # 固定远端 DSH 版本；省略则跟随本地 DSH 版本
     remotePnpmVersion: 11.21.0
     # 远端可见的 npm/DSH 下载代理。留空表示读取远端登录 shell。
     remoteInstallProxy: ''

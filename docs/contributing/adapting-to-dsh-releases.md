@@ -46,7 +46,7 @@ workspace 碰到的每一个包都必须在新版本上存在，否则安装会�
 node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 ```
 
-有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里是 `4.2.0`，对着一个 `>=4.2.0 <4.3.0` 的 peer——这一线动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.20.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的，以 lockfile 为准。
+有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里是 `4.2.1`，对着一个 `>=4.2.0 <4.3.0` 的 peer——DSH 的运行时依赖动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.20.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的，以 lockfile 为准。
 
 ## 3. 确认被打补丁的方法清单仍然成立
 
@@ -99,7 +99,7 @@ zh: '其会话将显示在“未分组”下。'
 
 DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
 
-支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.2。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
+支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.3。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
 
 ## 5. 挪动目标
 

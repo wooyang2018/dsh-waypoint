@@ -31,9 +31,9 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 
 | Component | Version |
 |---|---|
-| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested) |
+| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.3**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) (tested) |
 | Plugin | [**2.1.0**](https://www.npmjs.com/package/dsh-waypoint) |
-| Remote DSH runtime | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested; new installs follow the local DSH version) |
+| Remote DSH runtime | [**0.3.0-rc.3**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) (tested; new installs follow the local DSH version) |
 | Remote Node.js | [**22.19+**](https://nodejs.org/en/download) (one-click nvm + latest LTS install from the host card) |
 | Remote OS | Linux or macOS |
 
@@ -322,7 +322,7 @@ The common settings, as a profile override:
     remoteDshHome: ~/.dsh
     # npm globals (pnpm and @deepseek-ai/dsh) go into this prefix; empty asks `npm prefix -g`.
     remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.3.0-rc.2  # pin a remote DSH version; omit to follow the local DSH version
+    # remoteDshVersion: 0.3.0-rc.3  # pin a remote DSH version; omit to follow the local DSH version
     remotePnpmVersion: 11.21.0
     # Remote-visible proxy for npm and DSH downloads. Empty means inspect the remote login shell.
     remoteInstallProxy: ''

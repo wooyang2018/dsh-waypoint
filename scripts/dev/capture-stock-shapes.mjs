@@ -31,7 +31,7 @@ import { pathToFileURL } from 'node:url'
 import { isMain } from '../lib/entry.mjs'
 
 /** The DSH release whose shapes are being captured; keep in step with `.github/workflows/ci.yml`. */
-const DEFAULT_VERSION = '0.3.0-rc.2'
+const DEFAULT_VERSION = '0.3.0-rc.3'
 
 /**
  * The services this plugin replaces methods on, and the module that exports each.

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { repoRoot } from '../../lib/paths.mjs'
+import { checkVersions } from '../../lib/dsh-version.mjs'
 
 const CLI = join(repoRoot, 'scripts', 'release', 'adapt', 'adapt-dsh.mjs')
 
@@ -41,7 +42,9 @@ describe('adapt-dsh CLI', () => {
   })
 
   it('does not bump onto the version the tree already pins', () => {
-    const result = run(['bump', '0.3.0-rc.2', '--dry-run', '--json'])
+    const current = checkVersions().target
+    assert.ok(current !== undefined)
+    const result = run(['bump', current, '--dry-run', '--json'])
     assert.equal(result.status, 1)
     const document = JSON.parse(result.stdout)
     assert.ok(document.items.some(/** @param {{ detail: string }} item */ item => item.detail.includes('already on')))

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The tested DSH baseline moves to `0.3.0-rc.3`.** The CI target, installation
+  defaults, support statements and lockfile follow rc.3, and the Cordis
+  dependency pin moves to `4.2.1` to match the runtime. Waypoint's protocol and
+  its supported DSH range are unchanged.
+
 ## 2.1.0
 
 ### Added
