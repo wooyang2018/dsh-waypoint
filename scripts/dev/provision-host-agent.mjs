@@ -19,7 +19,7 @@
  * The agent tarball is read from `packages/local-plugin/assets/`, which
  * `pnpm build` writes, so the uploaded package is the one this checkout built.
  *
- * @module scripts/test/provision-host-agent
+ * @module scripts/dev/provision-host-agent
  */
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'

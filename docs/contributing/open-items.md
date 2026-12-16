@@ -28,7 +28,7 @@
 
 ## 验收覆盖的缺口
 
-假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 早就找到过两个所有假件都放过的缺陷。所以下面每一行都是「今天**没有**机器证据」的行为。
+假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了；本仓库曾用一个已移除的手工 Forge harness 当场找到两个所有假件都放过的缺陷。所以下面每一行都是「今天**没有**机器证据」的行为。
 
 判断标准很窄：不是「麻烦」，而是**这一轮已经把能试的路径都试过并失败**。它回答的是「为什么这个行为还没进套件」，不是「谁该去做」。
 
@@ -188,7 +188,7 @@
 
   覆盖分两层，两层都记下来是为了下次不必重试：**服务层**由 `model-selection-refused` 覆盖；**文案层**（被拒的选择在用户的语言里说出来、触发器不动）由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖。
 
-  `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过，因为它解决的是「portal 里的句子读不到」这个真实缺陷，而且它**现在有了合法场景**：`session-archive-refused` 读的那句「远端会话没能归档」就是一个 portal 里的 toast，`session-model-refused-ui` 读的是模型菜单里那句。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，因为一个从没被执行过的 skip 与一个假的通过没有区别。
+  `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过，因为它解决的是「portal 里的句子读不到」这个真实缺陷，而且它**现在有了合法场景**：`session-archive-refused` 读的那句「远端会话没能归档」就是一个 portal 里的 toast，`session-model-refused-ui` 读的是模型菜单里那句。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/verbs/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，因为一个从没被执行过的 skip 与一个假的通过没有区别。
 
 - **归档失败时那一行留在列表里**——**已覆盖，由 `session-archive-refused` 证明**，而且用的是一次真实故障。它原先被记成「判定为不可达」，理由是「远端 `archive` 返回错误而连接仍然活着」这一半走不到；那个论证只对了一半——它证明的是**那一种**失败不可达，而不是归档不会失败。真正会失败的是连接：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，主机不在就是 `host/not-connected`，而用户会遇到的正是这一种。
 

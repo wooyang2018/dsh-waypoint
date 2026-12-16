@@ -23,9 +23,9 @@
  */
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /** Directories under `test/` that hold test cases. Everything else is support data. */
 const WORLDS = ['node', 'client']
@@ -266,7 +266,7 @@ export function simpleModeProblems(root) {
   return problems
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const problems = testProjectProblems()
   if (problems.length > 0) {
     console.error(`Every test file must live in ${WORLDS.map(world => `test/${world}/`).join(' or ')}:`)

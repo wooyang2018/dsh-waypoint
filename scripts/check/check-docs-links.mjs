@@ -15,8 +15,9 @@
  *   agrees with what a reader's browser does rather than with a looser guess.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
-import { repoRoot } from '../lib/paths.mjs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { posix, repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /** Root documents scanned for links. `AGENTS.md` is here even though no README links to it. */
 const ROOT_DOCUMENTS = [
@@ -135,16 +136,6 @@ export function slugOf(heading) {
     .replace(/[^\p{L}\p{N} _-]/gu, '')
     .trim()
     .replace(/ /gu, '-')
-}
-
-/**
- * A path as the repository spells it in links: forward slashes on every platform.
- *
- * @param {string} path Absolute or relative path.
- * @returns {string} The same path with `/` separators.
- */
-function posix(path) {
-  return path.split(sep).join('/')
 }
 
 /**
@@ -409,7 +400,7 @@ export function describeProblem(problem) {
   return `${problem.file}:${String(problem.line)} → ${problem.target} (${problem.reason})`
 }
 
-if (process.argv[1] !== undefined && process.argv[1].endsWith('check-docs-links.mjs')) {
+if (isMain(import.meta.url)) {
   const { files, references, problems } = checkDocumentation()
   if (problems.length > 0) {
     console.error(`Documentation has ${String(problems.length)} broken reference(s):`)

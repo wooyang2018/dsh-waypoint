@@ -33,3 +33,13 @@ export const repoRoot = resolve(import.meta.dirname, '..', '..')
 export function readManifest(directory) {
   return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
 }
+
+/**
+ * A path as the repository spells it in links: forward slashes on every platform.
+ *
+ * @param {string} path Absolute or relative path, in either separator style.
+ * @returns {string} The same path with `/` separators.
+ */
+export function posix(path) {
+  return path.replaceAll('\\', '/')
+}

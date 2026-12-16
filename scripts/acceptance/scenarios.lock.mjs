@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /** Where the scenarios live and where their hashes are recorded. */
 const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
@@ -72,7 +73,7 @@ export function writeLock() {
   return files
 }
 
-if (process.argv[1] !== undefined && /scenarios\.lock\.mjs$/u.test(process.argv[1])) {
+if (isMain(import.meta.url)) {
   if (process.argv.includes('--update')) {
     const files = writeLock()
     process.stdout.write(`scenarios.lock: wrote ${String(Object.keys(files).length)} hash(es)\n`)

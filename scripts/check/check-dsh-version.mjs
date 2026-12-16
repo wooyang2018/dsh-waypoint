@@ -20,7 +20,6 @@
  *
  * @module scripts/check/check-dsh-version
  */
-import { pathToFileURL } from 'node:url'
 
 import {
   CI_WORKFLOW,
@@ -35,6 +34,7 @@ import {
   posix,
   readTarget,
 } from '../lib/dsh-version.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 export {
   CI_WORKFLOW,
@@ -53,7 +53,7 @@ export {
 /** The reasons recorded for the exemptions, for the CLI's own verbose output and its tests. */
 export const EXEMPT_REASONS = EXEMPT
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const { target, checked, problems } = checkVersions()
   if (problems.length > 0) {
     console.error(`DSH version is ${target ?? '<unknown>'} but ${String(problems.length)} place(s) disagree:`)

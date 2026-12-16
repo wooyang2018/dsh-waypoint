@@ -22,6 +22,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 const PROTOCOL_DIR = join(repoRoot, 'packages', 'protocol')
 const PROTOCOL_SRC = join(PROTOCOL_DIR, 'src')
@@ -245,7 +246,7 @@ export function documentedCounts() {
   }
 }
 
-if (process.argv[1]?.endsWith('protocol-surface.mjs') === true) {
+if (isMain(import.meta.url)) {
   const surface = protocolSurface()
   const claimed = documentedCounts()
   /**

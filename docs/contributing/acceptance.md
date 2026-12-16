@@ -197,7 +197,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
   两条假通过被堵在这里：**声明了 `expectError` 却正常返回**的步骤记成失败（否则「它不再拒绝了」这个缺陷会以「什么都没比较」通过），而**没有 `expectError` 的步骤抛错**仍然和从前一样记成场景失败并中止。写在 `code` 上的是本侧分类，光有它分不出「主机拒绝了这个模型」与「传输断了」，所以断言拒绝要连同 `remoteCode` 一起写。
 - `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。**能写成精确断言就别用 `judged`**，理由见下一节。
 
-verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
+verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
 
 ### 断言「用户看得见」的那几个 verb
 
@@ -212,13 +212,13 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 | `ui.keyboard` | 逐字键入（可带回车） | 终端：xterm 只转发真实按键，`fill` 写进它的缓冲区而 PTY 永远收不到，症状读起来像「远端 shell 坏了」 |
 | `remote.write` | 在主机上写一个 fixture 文件 | 断言远端文件面板真的在读**远端**磁盘，而不是本地锚点 |
 
-**要在提示上断言，数 `promptCount`，不是 `userMessageCount`。** 后者数每一条 `user/message` 事件，而 DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6；`promptCount` 按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒），这才是「发了两条提示」的意思。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。两个字段都来自 `session.snapshot`，定义与理由在 [`verbs.mjs`](../../scripts/acceptance/verbs.mjs) 的 `countPrompts`。
+**要在提示上断言，数 `promptCount`，不是 `userMessageCount`。** 后者数每一条 `user/message` 事件，而 DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6；`promptCount` 按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒），这才是「发了两条提示」的意思。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。两个字段都来自 `session.snapshot`，定义与理由在 [`session-events.mjs`](../../scripts/acceptance/session-events.mjs) 的 `countPrompts`。
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
 ### 写 `ui` 场景时最容易读错的三件事
 
-每一件当初都表现为「控件不存在」，而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一节，只有这两个地方：
+每一件当初都表现为「控件不存在」，而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/verbs/ui-verbs.mjs` 和这一节，只有这两个地方：
 
 - **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
 - **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。

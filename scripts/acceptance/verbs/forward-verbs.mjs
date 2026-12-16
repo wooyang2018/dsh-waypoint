@@ -17,11 +17,11 @@
  * - republishing is idempotent, so a click that lands twice cannot spawn a second
  *   tunnel and leave the first one orphaned.
  *
- * @module scripts/acceptance/forward-verbs
+ * @module scripts/acceptance/verbs/forward-verbs
  */
 import { connect } from 'node:net'
-import { exact } from './checks.mjs'
-import { sshRun } from './env.mjs'
+import { exact } from '../checks.mjs'
+import { sshRun } from '../env.mjs'
 import { field, requireApi } from './verb-context.mjs'
 
 /**

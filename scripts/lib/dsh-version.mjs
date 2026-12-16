@@ -2,7 +2,7 @@
  * Where the tested DSH release is written, and how to move those pins together.
  *
  * The gate (`scripts/check/check-dsh-version.mjs`) and the adaptation tool
- * (`scripts/release/adapt-dsh.mjs`) must agree about every place a DSH version
+ * (`scripts/release/adapt/adapt-dsh.mjs`) must agree about every place a DSH version
  * is written. This module owns the site table, the comparison against CI's
  * `DSH_TARGET`, and the in-place rewrite used by a baseline bump. A rewrite
  * changes only the version text inside a matched shape; formatting, prose and
@@ -13,7 +13,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { repoRoot } from './paths.mjs'
+import { posix, repoRoot } from './paths.mjs'
+
+export { posix }
 
 /**
  * Any semver version, prerelease included.
@@ -71,7 +73,7 @@ export const LITERAL_SITES = [
     patterns: [/DEFAULT_VERSION = '([^']+)'/u],
   },
   {
-    file: join('scripts', 'test', 'provision-host-agent.mjs'),
+    file: join('scripts', 'dev', 'provision-host-agent.mjs'),
     what: 'the version the host-provisioning helper installs by default',
     patterns: [/WP_PROVISION_DSH \?\? '([^']+)'/u],
   },
@@ -158,16 +160,6 @@ export const EXEMPT = {
  * @property {string} found What the site holds now.
  * @property {string} reason What a reader should do about it.
  */
-
-/**
- * Normalise a site path for display.
- *
- * @param {string} path Path as declared (possibly Windows-separated).
- * @returns {string} The same path with forward slashes.
- */
-export function posix(path) {
-  return path.replaceAll('\\', '/')
-}
 
 /**
  * Read the tested release from the CI workflow.

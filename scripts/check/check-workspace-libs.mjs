@@ -13,8 +13,8 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /**
  * Recursively collect the newest modification time under `dir`.
@@ -201,7 +201,7 @@ export function workspaceLibProblems(options = {}) {
   return problems
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const problems = workspaceLibProblems()
   if (problems.length > 0) {
     process.stderr.write('Workspace builds are out of date:\n')

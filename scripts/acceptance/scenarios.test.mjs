@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { MARKER_NAMES } from './checks.mjs'
 import { scenarioDrift } from './scenarios.lock.mjs'
-import { VERBS } from './verbs.mjs'
+import { VERBS } from './verbs/verbs.mjs'
 
 const SCENARIO_DIR = resolve(import.meta.dirname, 'scenarios')
 

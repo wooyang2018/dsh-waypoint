@@ -28,6 +28,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { isMain } from '../lib/entry.mjs'
 
 /** The DSH release whose shapes are being captured; keep in step with `.github/workflows/ci.yml`. */
 const DEFAULT_VERSION = '0.3.0-rc.2'
@@ -241,7 +242,7 @@ export function render(captured, required, version = DEFAULT_VERSION) {
   return lines.join('\n')
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const version = process.argv[2] ?? DEFAULT_VERSION
   const captured = await capture(version)
   for (const entry of captured) {

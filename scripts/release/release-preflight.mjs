@@ -27,6 +27,7 @@ import { npmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { classifyViewFailure } from '../lib/registry.mjs'
 import { changelogBounds, changelogHeadings } from './release-notes.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /**
  * One check: a label, and a thunk that returns an error string or null.
@@ -301,7 +302,7 @@ check('the registry does not already have this version', () => {
   })
 })
 
-if (process.argv[1]?.endsWith('release-preflight.mjs') === true) {
+if (isMain(import.meta.url)) {
   let failures = 0
   for (const { label, run } of CHECKS) {
     const problem = run()

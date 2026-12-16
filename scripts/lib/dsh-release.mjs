@@ -1,7 +1,7 @@
 /**
  * Pure decisions for adapting the repository to a new DSH release.
  *
- * The CLI in `scripts/release/adapt-dsh.mjs` orchestrates network, temporary
+ * The CLI in `scripts/release/adapt/adapt-dsh.mjs` orchestrates network, temporary
  * profiles and writes; everything here is computable from text so it can be
  * tested without a registry or a real host. The functions deliberately do not
  * guess at policy: a mismatch in a copy string, a support range or a stock

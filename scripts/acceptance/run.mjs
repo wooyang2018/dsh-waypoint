@@ -29,6 +29,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { parseArgs, stringArg } from '../lib/args.mjs'
 import { BuildPreparationError, prepareAcceptanceArtifact } from './build.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally, thrownError } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
@@ -37,7 +38,7 @@ import { certify, probe, readAgentState } from './env.mjs'
 import { archiveFreshnessProblems, bundledAgentIn, inspectPluginTarball } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
-import { VERBS } from './verbs.mjs'
+import { VERBS } from './verbs/verbs.mjs'
 
 /**
  * @typedef {import('./checks.mjs').Check} Check
@@ -126,41 +127,6 @@ const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
  * @property {{ status: string, problems: string[], warnings: string[] }} environment
  * @property {string[]} evidence
  */
-
-/**
- * Read `--flag value` pairs.
- *
- * @param {readonly string[]} argv Arguments after the script name.
- * @returns {Record<string, string | boolean>} Parsed flags.
- */
-function parseArgs(argv) {
-  /** @type {Record<string, string | boolean>} */
-  const parsed = {}
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index]
-    if (token === undefined || !token.startsWith('--')) continue
-    const name = token.slice(2)
-    const next = argv[index + 1]
-    if (next === undefined || next.startsWith('--')) {
-      parsed[name] = true
-      continue
-    }
-    parsed[name] = next
-    index += 1
-  }
-  return parsed
-}
-
-/**
- * @param {Record<string, string | boolean>} args
- * @param {string} name
- * @param {string} fallback
- * @returns {string}
- */
-function stringArg(args, name, fallback) {
-  const value = args[name]
-  return typeof value === 'string' ? value : fallback
-}
 
 const args = parseArgs(process.argv.slice(2))
 if (args.help === true) {

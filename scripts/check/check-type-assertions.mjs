@@ -26,11 +26,12 @@
  * into a red build in a file outside their write scope. Add a package here when
  * its own allowlist entries are reviewed.
  */
-import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
+import { isMain } from '../lib/entry.mjs'
 import { repoRoot } from '../lib/paths.mjs'
+import { sourceFiles } from '../lib/source-files.mjs'
 
 /** Directories whose files carry the protocol surface, relative to the repository. */
 const WATCHED = [
@@ -121,38 +122,6 @@ export function assertionLines(source) {
 }
 
 /**
- * Every `*.ts` file under one directory, as repository-relative slash paths.
- *
- * @param {string} directory Absolute directory.
- * @param {string} root Absolute repository root, for `relative`.
- * @returns {string[]} Repository-relative paths.
- */
-function sourceFiles(directory, root) {
-  /** @type {string[]} */
-  const found = []
-  /** @type {string[]} */
-  const stack = [directory]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (current === undefined) continue
-    /** @type {import('node:fs').Dirent[]} */
-    let entries
-    try {
-      entries = readdirSync(current, { withFileTypes: true })
-    } catch {
-      // A fixture tree does not have to carry every watched directory.
-      continue
-    }
-    for (const entry of entries) {
-      const full = join(current, entry.name)
-      if (entry.isDirectory()) stack.push(full)
-      else if (entry.name.endsWith('.ts')) found.push(relative(root, full).split(sep).join('/'))
-    }
-  }
-  return found
-}
-
-/**
  * The problems this check reports, as sentences.
  *
  * One problem per file, not per occurrence: a file that acquires a second cast
@@ -192,7 +161,7 @@ export function assertionProblems(root = repoRoot, allowed = ALLOWED) {
   return problems
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const problems = assertionProblems()
   if (problems.length > 0) {
     console.error('A widened type assertion is a permission, one file at a time:')
