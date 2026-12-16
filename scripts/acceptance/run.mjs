@@ -410,6 +410,11 @@ if (tarball.inspected) {
 // passed can be read back and answered for, and a checkout with no packed plugin
 // says so instead of comparing nothing. It is a `skipped` check rather than a
 // pass in that case: "no artifact" is not "the artifact matches".
+//
+// When a provisioning run replaces the deployed package on connect, the claim
+// this check makes is about the package that run installed; `deferredAgentBuild`
+// moves the comparison to the post-run probe below instead of reporting a skip.
+let deferredAgentBuild = false
 if (agentVersion === false) {
   skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', 'the scenario declares agentVersion: false')
 } else if (!bundledAgent.ok) {
@@ -418,20 +423,13 @@ if (agentVersion === false) {
   && facts.agentPackageVersion !== bundledAgent.version) {
   // A run that provisions on connect replaces this package before it measures
   // anything, so whatever is there now is not what the run reads — `certify()`
-  // already downgrades the same fact to a warning for this reason, and reporting it
-  // as a failure here made the two disagree about one host.
+  // already downgrades the same fact to a warning for this reason.
   //
   // The empty case is the one a throwaway remote home starts in, and an older
   // build is what a second run against the same home finds. Both are the state this
-  // run is about to replace; what the check exists to catch — measuring a host that
-  // kept a different build — is caught after the run, by `run.identity-stable`
-  // reading the package this run installed.
-  skipped(
-    checks,
-    'package.agent-build',
-    'the host carries the agent build the plugin archive installs',
-    `${facts.agentPackageVersion || '<none>'} is replaced on connect (autoProvision); ${bundledAgent.version} is what this run installs`,
-  )
+  // run is about to replace; the comparison is made against the package this run
+  // installed once the run has provisioned it, not dropped.
+  deferredAgentBuild = true
 } else {
   exact(
     checks,
@@ -603,6 +601,7 @@ const host = driver === 'agent'
         pluginConfig: requirements.pluginConfig,
         ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
         addHost,
+        fixtureModel: requirements.scriptedModel === true,
       })
 // A resolver, not the page: `session.restart-host` replaces the driver's page, and
 // a facade holding the old one fails every later call against a closed target.
@@ -676,6 +675,9 @@ async function runSteps() {
         requirements,
         checks: checks$,
         ...remoteHome === '' ? {} : { remoteHome },
+        // A step whose subject was provisioned by the driver's connect re-reads
+        // the host rather than comparing against the pre-run probe.
+        reprobe: () => probe(target, { profile, ...remoteHome === '' ? {} : { remoteHome } }),
         args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
@@ -807,6 +809,15 @@ if (requirements.fault === true) {
   }
 }
 const afterFacts = await probe(target, { profile, remoteHome })
+if (deferredAgentBuild) {
+  exact(
+    checks,
+    'package.agent-build',
+    'the host carries the agent build the plugin archive installs',
+    afterFacts.agentPackageVersion !== '' && afterFacts.agentPackageVersion === bundledAgent.version,
+    `${facts.agentPackageVersion || '<none>'} -> ${afterFacts.agentPackageVersion || '<none>'} after provisioning vs ${bundledAgent.version}`,
+  )
+}
 // One process per `DSH_HOME`, counted against the process that home actually has
 // now. The old rule compared the host's *total* before and after, which was wrong
 // in the one case a scenario provisions for the first time: a throwaway home that

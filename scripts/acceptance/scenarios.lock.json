@@ -27,6 +27,7 @@
     "session-approval-card.scenario.json": "15b3cc60adfcf9923880f25f23565c96f837886f98eb63291ec2246ea5c7e099",
     "session-archive-refused.scenario.json": "3189a6ef3238829f27085000697111b9b15f55f6c70cce625aa560b64185ce64",
     "session-archive.scenario.json": "2e861c2ca9832ece5f0cf1d5190037076d52553ca39d29521021b83817843ef3",
+    "session-continuation.scenario.json": "05f803692907211b2fbdbcd705cbe68755fd893937c299e1058221907ab806ae",
     "session-create.scenario.json": "19cc9fda8ee1f2e2845cfe155f84c387f217581f81028befafdb35e2848ba625",
     "session-feedback-ui.scenario.json": "b7e45bd72ffcb075c1ad8ca337c01b5119d1702f7fc3bb760ee57b75fbb0af76",
     "session-fork.scenario.json": "03a4702f15d1abb63c585e8c48d973d9fcfda9e230b7633248e4e04b0bba0697",

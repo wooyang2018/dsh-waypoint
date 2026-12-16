@@ -39,11 +39,12 @@
  *
  * @module scripts/acceptance/verbs/verbs
  */
-import { exact, skipped } from '../checks.mjs'
+import { exact } from '../checks.mjs'
 import { readAgentState, sshRun } from '../env.mjs'
 import { FAULT_VERBS } from './fault-verbs.mjs'
 import { FORWARD_VERBS } from './forward-verbs.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
+import { MODEL_FIXTURE_VERBS } from './model-fixture-verbs.mjs'
 import {
   agentRoute,
   pollRemote,
@@ -55,8 +56,10 @@ import {
 } from './verb-context.mjs'
 import {
   countAttachments,
+  countContinuations,
   countPrompts,
   countQuestionResults,
+  continuationSummary,
   isRecord,
   lastEventData,
   lastEventSeq,
@@ -110,6 +113,9 @@ import {
  * @property {string} outDir Where a ui verb writes its screenshots.
  * @property {string} [remoteHome] The isolated remote home this run talks to, when
  *   the scenario declares one. Absent means the operator's own `~/.dsh`.
+ * @property {(() => Promise<EnvFacts>) | undefined} [reprobe] A fresh SSH probe
+ *   of the host under test. Present under the drivers that own a connected host;
+ *   used by a step that must read state changed by provisioning.
  */
 
 /**
@@ -179,30 +185,29 @@ export const CORE_VERBS = {
     // documents the comparison rather than making it — a scenario that reaches
     // here has already passed the gate.
     //
-    // A run that provisions on connect replaces this package before measuring
-    // anything, so whatever is there now — nothing, for the throwaway home a
-    // scenario declares; the previous run's build, for the second run against that
-    // home — is not what this run reads. Comparing it against the archive would
-    // fail the step for having done what the scenario declared, and `certify()`
-    // already downgrades the same fact to a warning for this reason. What the
-    // check is for — measuring a host that kept a different build — is caught
-    // after the run by `run.identity-stable`, which reads the installed package.
+    // A run that provisions on connect replaces this package before this step
+    // runs, so the pre-run probe is not what the host holds any more — nothing,
+    // for the throwaway home a scenario declares; the previous run's build, for
+    // the second run against that home. The claim is about the deployed build, so
+    // read the package again now that the driver has connected and provisioned
+    // it, instead of skipping the comparison. `certify()` still downgrades the
+    // stale pre-run fact to a warning for the same reason.
     const wanted = context.requirements.agentVersion
-    if (wanted !== undefined && facts.agentPackageVersion !== wanted
-      && context.requirements.pluginConfig?.autoProvision === true) {
-      skipped(
-        context.checks,
-        `${context.step}.core.agent-build`,
-        'the host carries the agent build this checkout packed',
-        `${facts.agentPackageVersion || '<none>'} is replaced on connect (autoProvision); ${wanted} is what this run installs`,
-      )
-    } else if (wanted !== undefined) {
+    const reprobe = context.reprobe
+    let deployed = facts.agentPackageVersion
+    const provisioned = wanted !== undefined && deployed !== wanted
+      && context.requirements.pluginConfig?.autoProvision === true
+      && reprobe !== undefined
+    if (provisioned && reprobe !== undefined) deployed = (await reprobe()).agentPackageVersion
+    if (wanted !== undefined) {
       exact(
         context.checks,
         `${context.step}.core.agent-build`,
         'the host carries the agent build this checkout packed',
-        facts.agentPackageVersion !== '' && facts.agentPackageVersion === wanted,
-        `${facts.agentPackageVersion || '<none>'} vs ${wanted}`,
+        deployed !== '' && deployed === wanted,
+        provisioned
+          ? `${facts.agentPackageVersion || '<none>'} -> ${deployed || '<none>'} after provisioning (autoProvision) vs ${wanted}`
+          : `${deployed || '<none>'} vs ${wanted}`,
       )
     }
     return {
@@ -215,7 +220,7 @@ export const CORE_VERBS = {
       python: facts.python,
       profileClean: facts.deepseekModules === 0 && !facts.npmLockfile,
       processCount: processes,
-      agentPackageVersion: facts.agentPackageVersion,
+      agentPackageVersion: deployed,
       systemdBus: facts.systemdBus,
       tmpFreeGb: facts.tmpFreeGb,
     }
@@ -711,13 +716,23 @@ export const CORE_VERBS = {
     for (;;) {
       snapshot = await api.snapshot(sessionId, limit)
       const seen = Array.isArray(snapshot.events) ? snapshot.events : []
+      const summary = /** @type {Record<string, number | string | null>} */ ({ ...continuationSummary(seen) })
       const holds = Object.entries(until).every(([key, value]) => {
         if (key === 'promptCount') return countPrompts(seen) === value
         if (key === 'eventCount') return seen.length === value
+        if (key === 'continuationCount') return countContinuations(seen) === value
+        const known = key in summary && typeof summary[key] === 'number' && typeof value === 'number'
         if (typeof value === 'object' && value !== null && 'min' in value) {
-          const field = key === 'promptCount' ? countPrompts(seen) : seen.length
+          const field = key === 'promptCount'
+            ? countPrompts(seen)
+            : key === 'continuationCount'
+              ? countContinuations(seen)
+              : key in summary && typeof summary[key] === 'number'
+                ? summary[key]
+                : seen.length
           return field >= Number(/** @type {{ min: number }} */ (value).min)
         }
+        if (known) return summary[key] === value
         return true
       })
       if (holds || Date.now() >= deadline) break
@@ -725,6 +740,7 @@ export const CORE_VERBS = {
     }
     const events = Array.isArray(snapshot.events) ? snapshot.events : []
     const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+    const continuation = continuationSummary(events)
     const selectionSeq = lastEventSeq(events, 'model/selection')
     const recordedSelectionSeq = typeof context.scratch.selectionSeq === 'number'
       ? context.scratch.selectionSeq
@@ -783,6 +799,16 @@ export const CORE_VERBS = {
       // is `user` for those and `system` for an injected reminder, and a message
       // with no `source` is treated as the user's (the shape older agents write).
       promptCount: countPrompts(events),
+      // A continuation is an empty `retry` user message: it must neither add to
+      // `promptCount` nor be mistaken for a typed prompt. The turn and attempt
+      // counts are what separate a continuation from an ordinary new turn.
+      continuationCount: continuation.continuationCount,
+      turnStartCount: continuation.turnStartCount,
+      turnEndCount: continuation.turnEndCount,
+      assistantAttemptCount: continuation.assistantAttemptCount,
+      assistantMessageCount: continuation.assistantMessageCount,
+      lastTurnEndKind: continuation.lastTurnEndKind,
+      lastTurnEndError: continuation.lastTurnEndError,
       // The goal facts a scenario can check without folding anything itself.
       //
       // `goalRounds` counts the automatic continuation messages, the ones whose
@@ -1200,6 +1226,8 @@ export const VERBS = {
   ...FORWARD_VERBS,
   // The recovery half: faults a unit test cannot schedule.
   ...FAULT_VERBS,
+  // The model half: a scripted model endpoint on the remote loopback.
+  ...MODEL_FIXTURE_VERBS,
 }
 
 /**
@@ -1233,7 +1261,7 @@ export function assertNoVerbCollisions(parts, merged) {
   )
 }
 
-assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS], VERBS)
+assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS, MODEL_FIXTURE_VERBS], VERBS)
 
 /**
  * Which registry owns which verb prefixes.
@@ -1257,4 +1285,5 @@ export const VERB_OWNERSHIP = {
   ui: ['ui'],
   forward: ['forward', 'remote'],
   fault: ['fault', 'host'],
+  model: ['model'],
 }

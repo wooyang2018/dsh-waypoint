@@ -99,6 +99,8 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 `scripts/acceptance/drivers/host.mjs` 是 `host`/`ui` 的启动路径：一个一次性 `DSH_HOME`、刚打好的插件、临时 SSH 配置里的一个 `Host` 块（这样一张主机截图不会带上操作者全部别名），以及 `autoProvision: false` / `copyModelKey: false`，远端因此从不被碰。
 
+声明 `requires.scriptedModel` 的场景例外：`model-fixture-verbs.mjs` 在远端 loopback 起一个脚本化的 Messages 端点，驱动把宿主继承的 `DEEPSEEK_API_KEY` 换成非机密占位值（`fixtureModelEnv`），场景再用 `pluginConfig.copyModelKey: true` 与 `remoteModelBaseUrl` 把远端指向它。它不花真实模型调用，因此不需要 `--allow-model`。
+
 **driver 既不安装也不对账，所以它不能假设 agent 有某个能力。** 走能力门控控件的场景（`settings-workspaces` 重命名并移除远端注册）于是用 `agent.info` 断言它用到的那几项：旧 agent 以那条检查失败，而不是一个莫名其妙的点击超时。能力名只住在场景文件里，改动因此必须出现在 `scenarios.lock.json` 的 diff 里。
 
 版本那一半不靠场景自觉：`certify()` 在任何一步之前比对主机上的 agent 包与这次要装的插件归档，不一致就是 `environment-invalid`（[认证检查什么](#认证检查什么)；四处判据各自的来历在 [pitfalls.md](pitfalls.md#一条写了两遍而没人执行的规矩)），所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击。也正因如此，driver 刻意**不**开 `autoProvision: true`：另一个 DSH 客户端管着同一台主机时，那次对账会把远端重启、把这一趟的隧道带走（[pitfalls.md](pitfalls.md#另一个-dsh-客户端会在故障场景里抢同一台主机)记的正是这种抢主机）。要一台当前的 agent，就先按受支持的入口部署它——见 [development.md](development.md#把本地构建装进-profile)，不是手工放一个包。
@@ -159,6 +161,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-approval-card` | `ui` | 先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示、等卡片、点允许，最后断言远端日志里有 `approval/asked` 与 `approval/decided`。DSH 0.3 的 workspace-write 不再对工作区内写文件询问，所以提示必须是越沙箱的那一种；`mirrorRemote: false` 下审批流改为在镜像挂载时附着（见 [session-adapters.md](../internals/session-adapters.md) §7），之前它只在目录同步里被打开，草稿路径永远收不到卡片 |
 | `session-model-refused-ui` | `ui` | 走人的那条路：先取远端目录并用 `host.model-source` 把主机切到本地代理（目录换成本地注入的 `acceptance-local` provider），在旧目录行仍可选时从真实选择器点旧 provider/model；远端拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。它是 `ui.text` 的 `includePortals` 真实用例之一（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补。场景跑在自己的 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 与 `ACCEPTANCE_LOCAL_MODEL_KEY`，本地宿主 profile 由 `requires.localModelConfig` 注入目录；不发起模型调用 |
 | `session-feedback-ui` | `ui` | 在镜像会话里经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交；portal 里的成功 toast 出现后，`session.snapshot.types` 从**远端**持久日志读到 `feedback/record`，所以消息确实写在了宿主机而不是本地投影。这条不需要判定检查 |
+| `session-continuation` | `ui` | 镜像会话里点输入框的 **继续生成** 让远端续上：脚本化模型端点让第一轮以 `STREAM_CLOSED` 失败并留下可续状态，真 UI 等按钮出现并点击；远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到带着原始提示的第二次主请求（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里。不花真实模型调用，也不需要 `--allow-model` |
 
 ## 写一个场景
 
@@ -186,7 +189,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 }
 ```
 
-- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。这里没有 `python3` 这个键，也不该有人加回来：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`scriptedModel`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒；而 `scriptedModel: true` 表示对话打在脚本化模型端点上，不花真实调用。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。这里没有 `python3` 这个键，也不该有人加回来：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。需要真实模型调用的场景还要先把远端凭据与 provider 配置复制进这个 home。
 - `requires.localModelConfig` 把本地 provider profiles 注入驱动的一次性 profile 的 `llm-pi-ai` 行，只用于让模型来源切换场景的 proxy 目录不同于主机的旧目录；它不传给插件。
@@ -198,7 +201,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
   两条假通过被堵在这里：**声明了 `expectError` 却正常返回**的步骤记成失败（否则「它不再拒绝了」这个缺陷会以「什么都没比较」通过），而**没有 `expectError` 的步骤抛错**仍然和从前一样记成场景失败并中止。写在 `code` 上的是本侧分类，光有它分不出「主机拒绝了这个模型」与「传输断了」，所以断言拒绝要连同 `remoteCode` 一起写。
 - `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。**能写成精确断言就别用 `judged`**，理由见下一节。
 
-verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
+verb 住在五个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）、`fault-verbs.mjs`（故意重启或杀掉远端）与 `model-fixture-verbs.mjs`（远端 loopback 上的脚本化模型端点与请求计数）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
 
 ### 断言「用户看得见」的那几个 verb
 
@@ -305,11 +308,11 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 
 ### 每次运行都跑的检查
 
-有**五项检查不写在任何场景里**：它们是运行本身的性质，不是某个场景的断言。前三项在步骤之前跑，后两项在之后；前两项不需要主机，所以连 `agent` 驱动的运行也会跑它们。
+有**五项检查不写在任何场景里**：它们是运行本身的性质，不是某个场景的断言。前三项在步骤之前跑，后两项在之后；前两项不需要主机，所以连 `agent` 驱动的运行也会跑它们。`package.agent-build` 的唯一例外是声明了 `autoProvision` 且预检发现包会被替换：那时它在运行结束后对着这次装好的包判，而不是跳过。
 
 - **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。
 - **`package.fresh-archive`** —— 归档比全部工作区源码新，各包 `lib/` 不陈旧，且归档里的 agent 就是 `packages/local-plugin/assets/` 当前构建的那一个。`run.mjs` 默认先构建再检查；用 `--no-build` 或 `--plugin-spec` 跳过构建时，这一项仍会判出陈旧或混用的归档。
-- **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。checkout 没跑过 `pnpm build` 时它是 `skipped` 而不是 `pass`，因为「没有产物」不是「产物一致」。同一条比较在 `env-certify` 里还有一份 `env.certify` 步的 `core.agent-build`，所以那台主机能不能用，一次 `--scenario env-certify` 就答完了。
+- **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。checkout 没跑过 `pnpm build` 时它是 `skipped` 而不是 `pass`，因为「没有产物」不是「产物一致」。声明 `autoProvision: true` 且预检读到的包不是本构建时，预检那一份正是这次连接要替换掉的：这一项不报 `skipped`，而是等场景跑完后比对这次实际装好的包（`<before> -> <installed> after provisioning`）；`env.certify` 步的 `core.agent-build` 同样在步骤执行时重读已部署的包，所以那台主机能不能用，一次 `--scenario env-certify` 就答完了。
 - **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
   **但故障有两种，只有一种要声明 `requires.fault`。** 重启或停掉远端进程会改变 agent 的 pid，那是 `host-restart-*` 与 `session-fork`；而 `host.disconnect` / `host.connect` 只动**本机这次运行自己的隧道**，远端进程与它的状态文件都不变，这一条于是仍然有效——`session-archive-refused` 就靠它证明断连那次归档确实没打到远端。给断连场景也挂上 `requires.fault`，等于关掉了这一条在它失败时最该抓的那个东西。
 - **`run.process-hygiene`** —— 这次运行没在**它自己的** `DSH_HOME` 上多留一个 `dsh web`。声明了 `remoteDshHome` 的场景按那个 home 计数（首次部署从一个进程变成两个是该有的，不是泄漏）；没声明的仍按主机总数前后比较。这条现在是**兜底**，不是唯一防线：agent 自己启动时会读 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误拒绝启动（`describeLiveSquatter` in `packages/remote-agent/src/state.ts`）。所以走到这一步还能在同一 home 上数出第二个，说明它是在那道闸看见之前起的——或者闸被绕过了。

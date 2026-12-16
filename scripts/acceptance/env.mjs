@@ -383,6 +383,8 @@ export async function readAgentState(destination, options = {}) {
  *   states when it needs the machine to itself.
  * @property {'agent' | 'host' | 'ui' | 'desktop'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
+ * @property {boolean} [scriptedModel] The scenario talks to its own scripted
+ *   model endpoint instead of a real provider, so no `--allow-model` gate applies.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
  * @property {boolean} [noHost] Boot the driver's host **without registering the SSH

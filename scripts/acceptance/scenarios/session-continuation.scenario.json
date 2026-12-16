@@ -1,0 +1,279 @@
+{
+  "id": "session-continuation",
+  "title": "Clicking the composer's Continue on a mirrored Session sends an empty retry that reaches the remote model with its history and shows the answer",
+  "requires": {
+    "dshVersion": "0.3.0-rc.2",
+    "agent": false,
+    "driver": "ui",
+    "scriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-continuation/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-continuation/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true,
+      "credentialProxy": false,
+      "remoteModelBaseUrl": "http://127.0.0.1:27901"
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "model.start-scripted",
+      "args": {
+        "port": 27901,
+        "anchor": "Reply with the word WP-ORIGINAL-PROMPT",
+        "partial": "WP-PARTIAL-ONLY",
+        "title": "Continuation title",
+        "reply": "WP-CONTINUED-42"
+      },
+      "expect": {
+        "ready": true,
+        "pid": {
+          "min": 1
+        },
+        "port": 27901
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-continuation"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-continuation"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-continuation"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the word WP-ORIGINAL-PROMPT only."
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "assistant/attempt",
+          "turn/end"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200,
+        "until": {
+          "turnEndCount": 1
+        },
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "promptCount": 1,
+        "continuationCount": 0,
+        "turnStartCount": 1,
+        "turnEndCount": 1,
+        "assistantAttemptCount": 1,
+        "assistantMessageCount": 0,
+        "lastTurnEndKind": "error",
+        "lastTurnEndError": "STREAM_CLOSED"
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "mainWithAnchor": 1,
+        "unknownRequests": 0
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-continuation",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-continuation"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "继续生成",
+          "Continue generating"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "continuation-button"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "继续生成",
+          "Continue generating"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-CONTINUED-42",
+        "timeoutMs": 90000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200,
+        "until": {
+          "turnEndCount": 2
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "promptCount": 1,
+        "continuationCount": 1,
+        "turnStartCount": 2,
+        "turnEndCount": 2,
+        "assistantAttemptCount": 1,
+        "assistantMessageCount": 1,
+        "lastTurnEndKind": "completed",
+        "lastTurnEndError": null
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "mainWithAnchor": 2,
+        "titleRequests": {
+          "min": 1
+        },
+        "unknownRequests": 0
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "button",
+        "name": [
+          "继续生成",
+          "Continue generating"
+        ],
+        "timeoutMs": 3000
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-continuation"
+      }
+    },
+    {
+      "verb": "model.stop-scripted",
+      "expect": {
+        "stopped": true
+      }
+    }
+  ]
+}

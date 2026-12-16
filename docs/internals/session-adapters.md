@@ -492,7 +492,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 | 缺口 | 单元层（`test/node/`） | 这一层证明什么 | 用户可见的那一半 |
 |---|---|---|---|
-| 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **未覆盖**：镜像会话里按「继续」真的让远端续上，需要一次真主机轮次 |
+| 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **已覆盖**：`session-continuation` 在真主机、真 UI 里让第一轮以 `STREAM_CLOSED` 失败，真实点击输入框的 **继续生成** 后，远端日志出现空内容 `retry` 消息，脚本化模型端点收到带着原始提示的第二次主请求，`WP-CONTINUED-42` 显示在镜像转写里。它证明 DSH 0.3.0-rc.2 的续写链路，不证明真实大模型的语义连贯性 |
 | 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；`mirror-replay-duplicate.test.ts` 的 `is pinned at mount, because a seed announces no events of its own` | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle`（seed 不产生事件，所以前者的监听器对它从不运行） | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |

@@ -47,6 +47,71 @@ export function countPrompts(events) {
 }
 
 /**
+ * Count the empty retry prompts a continuation sends.
+ *
+ * DSH records a continuation as a `user/message` whose `source.kind` is `retry`
+ * and whose `content` is an empty array: nothing was typed, so it must not
+ * count as a human prompt, and a non-empty retry message is a different event.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {number} How many empty continuation requests the log holds.
+ */
+export function countContinuations(events) {
+  return events.filter((event) => {
+    if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
+    const data = event.data
+    if (!isRecord(data) || !Array.isArray(data.content) || data.content.length !== 0) return false
+    const source = isRecord(data.source) ? data.source : undefined
+    return isRecord(source) && String(source.kind ?? '') === 'retry'
+  }).length
+}
+
+/**
+ * Fold the turn, attempt, message and continuation facts a real-host
+ * acceptance scenario asserts about one Session log.
+ *
+ * `lastTurnEndError` is read from an error `turn/end` only when its `reason`
+ * carries a structured `error.code`; any other ending yields `null`.
+ *
+ * @param {readonly unknown[]} events Snapshot events, oldest first.
+ * @returns {{ turnStartCount: number, turnEndCount: number, assistantAttemptCount: number, assistantMessageCount: number, continuationCount: number, lastTurnEndKind: string | null, lastTurnEndError: string | null }}
+ */
+export function continuationSummary(events) {
+  let turnStartCount = 0
+  let turnEndCount = 0
+  let assistantAttemptCount = 0
+  let assistantMessageCount = 0
+  let lastTurnEndKind = null
+  let lastTurnEndError = null
+  for (const event of events) {
+    if (!isRecord(event)) continue
+    const type = String(event.type ?? '')
+    if (type === 'turn/start') turnStartCount += 1
+    else if (type === 'assistant/attempt') assistantAttemptCount += 1
+    else if (type === 'assistant/message') assistantMessageCount += 1
+    else if (type === 'turn/end') {
+      turnEndCount += 1
+      const data = isRecord(event.data) ? event.data : {}
+      const reason = isRecord(data.reason) ? data.reason : {}
+      lastTurnEndKind = typeof reason.kind === 'string' ? reason.kind : null
+      const error = isRecord(reason.error) ? reason.error : undefined
+      lastTurnEndError = lastTurnEndKind === 'error' && error !== undefined && typeof error.code === 'string'
+        ? error.code
+        : null
+    }
+  }
+  return {
+    turnStartCount,
+    turnEndCount,
+    assistantAttemptCount,
+    assistantMessageCount,
+    continuationCount: countContinuations(events),
+    lastTurnEndKind,
+    lastTurnEndError,
+  }
+}
+
+/**
  * How many `tool/result` events close a call the remote logged as
  * `ask_user_question`.
  *

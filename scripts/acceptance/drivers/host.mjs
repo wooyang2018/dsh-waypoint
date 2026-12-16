@@ -298,6 +298,20 @@ export function patchYaml(sshConfigPath, extra) {
 }
 
 /**
+ * The provider environment a started host inherits.
+ *
+ * A scripted-model run must never copy the operator's real key into the remote
+ * service, so the placeholder replaces any inherited DEEPSEEK_API_KEY. Every
+ * other run leaves the inherited environment untouched.
+ *
+ * @param {boolean} fixtureModel
+ * @returns {Record<string, string>}
+ */
+export function fixtureModelEnv(fixtureModel) {
+  return fixtureModel ? { DEEPSEEK_API_KEY: 'wp-acceptance-scripted-key' } : {}
+}
+
+/**
  * What a started host exposes to a scenario.
  *
  * @typedef {object} StartedHost
@@ -328,6 +342,8 @@ export function patchYaml(sshConfigPath, extra) {
  *   compose into the throwaway local DSH profile's `llm-pi-ai` row. This is
  *   test setup, not plugin config: it gives the proxy path a local catalog that
  *   differs from the remote host's own catalog.
+ * @property {boolean} [fixtureModel] Replace any inherited provider key with a
+ *   non-secret placeholder, so `copyModelKey` can only copy the placeholder.
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
  * @property {boolean} [addHost] Add and connect the host (default true).
  * @property {'web' | 'desktop'} [carrier] Which host renders the page (default `web`).
@@ -388,13 +404,15 @@ export async function startHost(options) {
 
   const logPath = join(home, 'host.log')
   const logStream = createWriteStream(logPath)
+  /** @type {Record<string, string>} */
+  const modelEnv = fixtureModelEnv(options.fixtureModel === true)
   const startChild = () => {
     const spawned = spawn(
       launch.command,
       [...launch.prefixArgs, '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'],
       {
         cwd: home,
-        env: { ...process.env, ...launch.env, DSH_HOME: home },
+        env: { ...process.env, ...launch.env, ...modelEnv, DSH_HOME: home },
         stdio: ['ignore', 'pipe', 'pipe'],
         // Windows rejects `detached` for a piped child and uses taskkill /T.
         detached: process.platform !== 'win32',
