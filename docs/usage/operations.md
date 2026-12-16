@@ -346,7 +346,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 远端 systemd：`journalctl --user -u dsh-waypoint-agent -f`。
 - 远端 nohup：`$DSH_HOME/waypoint-agent/web.log`。
 - 本地主机注册表：`$DSH_HOME/waypoint/hosts.json`（含令牌；不要粘贴）。
-- 本地镜像映射：`$DSH_HOME/waypoint/mirrors.json`（含本地与远端会话 id）。
+- 本地镜像映射：`$DSH_HOME/waypoint/mirrors.json`（含本地与远端会话 id）。版本与当前构建不同的记录在启动时被原样移入 `$DSH_HOME/waypoint/discarded/<时间>-<后缀>/`，并随同归档 `mirror-windows.json`；本地会话身份重新从远端生成，归档不可被插件读回。损坏的映射不会被移走，而是保留原文件并暂停镜像直到人工处理（见[本地状态归属](../internals/local-state-ownership.md)）。
 - 本地重放表：`$DSH_HOME/waypoint/mirror-windows.json`（每个镜像会话一张 `[remoteSeq, localSeq]` 表；是提示性的，删掉安全——它只缩短一次 fork 或一次压缩在重启之后能证明的区间）。
 - 本地 agent 工具开关：`$DSH_HOME/waypoint/preferences.json`。
 - 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。

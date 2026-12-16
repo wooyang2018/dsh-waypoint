@@ -426,6 +426,8 @@ export function harness(
 ) {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-waypoint-mirror-subagents-'))
   tempDirs.push(stateDir)
+  /** Isolated DSH home: pruning reads persisted Session directories here, never the developer's own. */
+  const dshHome = join(stateDir, 'dsh-home')
 
   const ctx = new Context()
   const sessions = new Map<string, FakeSession>()
@@ -773,18 +775,37 @@ export function harness(
     },
   } as never)
 
-  const workspaces = new Map<string, { id: string; anchor: string; title: string; attachSession(id: string): Promise<void> }>()
+  interface FixtureWorkspace {
+    readonly id: string
+    readonly path: string
+    readonly title: string
+    readonly sessionIds: string[]
+    attachSession(id: string): Promise<void>
+  }
+  const workspaces = new Map<string, FixtureWorkspace>()
   const registry = {
     get: (id: string) => workspaces.get(id),
+    list: () => [...workspaces.values()],
     async create(anchor: string, title: string) {
-      const existing = [...workspaces.values()].find(workspace => workspace.anchor === anchor)
+      const existing = [...workspaces.values()].find(workspace => workspace.path === anchor)
       if (existing !== undefined) return existing
       workspaceSeq += 1
-      const workspace = { id: `workspace-${workspaceSeq}`, anchor, title, attachSession: async (id: string) => { attached.push(id) } }
+      const workspace: FixtureWorkspace = {
+        id: `workspace-${workspaceSeq}`,
+        path: anchor,
+        title,
+        sessionIds: [],
+        attachSession: async (id: string) => {
+          attached.push(id)
+          if (!workspace.sessionIds.includes(id)) workspace.sessionIds.push(id)
+        },
+      }
       workspaces.set(workspace.id, workspace)
       return workspace
     },
-    async delete() {},
+    async delete(id: string) {
+      return workspaces.delete(id)
+    },
     async archiveSession(id: string) {
       archived.push(id)
       recordArchived(archivedSessionIds, id)
@@ -809,7 +830,7 @@ export function harness(
    * @param anchor - local anchor directory for that workspace.
    */
   function adoptWorkspace(id: string, anchor: string): void {
-    workspaces.set(id, { id, anchor, title: id, attachSession: async () => {} })
+    workspaces.set(id, { id, path: anchor, title: id, sessionIds: [], attachSession: async () => {} })
   }
 
   const agents = {
@@ -1484,8 +1505,8 @@ export function harness(
       (session as unknown as FakeSession).appendRecord(type, data as RecordedEvent['data'])
     },
   }
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter)
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
 
   return {
     service,
@@ -1499,6 +1520,7 @@ export function harness(
     remoteCreates,
     prompts,
     stateDir,
+    dshHome,
     sessions,
     /** Sessions the mirror announced, in order — the half `enter` alone does not do. */
     announced,
@@ -1647,6 +1669,11 @@ export function harness(
     /** Stop delaying `promptSession`. */
     releasePromptSession() { promptSessionGate = undefined; promptSessionEntered = undefined },
     adoptWorkspace,
+    registry,
+    /** Put a workspace row straight into the local registry, as a pre-existing DSH row would be. */
+    seedWorkspace(id: string, path: string, sessionIds: string[] = []): void {
+      workspaces.set(id, { id, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {} })
+    },
     /**
      * Replace the fake remote host/workspace catalog with several of each.
      *

@@ -73,22 +73,63 @@ describe('mirror record store', () => {
   it('reports a missing record and a known version differently from damaged input', async () => {
     const dir = await stateDir()
     const store = new MirrorRecordStore({ stateDir: dir })
-    const missing = await store.load(() => ({ ok: true }))
+    const parseCurrent = (raw: unknown): Readonly<Record<string, unknown>> | undefined => {
+      const doc = raw as { version?: unknown }
+      return doc.version === 1 ? {} : undefined
+    }
+    const missing = await store.load(parseCurrent, 1)
     assert.equal(missing.kind, undefined)
     assert.equal(missing.records, undefined)
 
     await writeFile(store.recordPath, '{"version":99,"sessions":{}}')
-    const wrong = await store.load(raw => {
-      const doc = raw as { version?: number }
-      return doc.version === 1 ? {} : undefined
-    })
+    const wrong = await store.load(parseCurrent, 1)
     assert.equal(wrong.kind, 'version')
     assert.equal(wrong.version, 99)
 
+    await writeFile(store.recordPath, '{"version":1,"sessions":[]}')
+    const current = await store.load(parseCurrent, 1)
+    assert.equal(current.kind, undefined, 'an empty shape object still parses as the current version')
+
+    await writeFile(store.recordPath, '{"version":1}')
+    const currentBroken = await store.load(raw => (raw as { sessions?: unknown }).sessions === undefined ? undefined : {}, 1)
+    assert.equal(currentBroken.kind, 'damaged', 'a current-version document with a broken shape is damage, not a version discard')
+
+    await writeFile(store.recordPath, '{"version":"soon","sessions":{}}')
+    const stringVersion = await store.load(parseCurrent, 1)
+    assert.equal(stringVersion.kind, 'damaged')
+
     await writeFile(store.recordPath, '{')
-    const damaged = await store.load(() => ({}))
+    const damaged = await store.load(parseCurrent, 1)
     assert.equal(damaged.kind, 'damaged')
     assert.ok(damaged.failure instanceof Error)
   })
-})
 
+  it('archives the record and its companion bytes without deriving paths from their content', async () => {
+    const dir = await stateDir()
+    const store = new MirrorRecordStore({ stateDir: dir })
+    const original = '{"version":"../../../escape","marker":1}\n'
+    const companion = join(dir, 'mirror-windows.json')
+    await writeFile(store.recordPath, original)
+    await writeFile(companion, '{"version":1,"windows":{"old":[[0,1]]}}\n')
+
+    const archiveDir = await store.discardRecord([companion])
+    assert.ok(archiveDir.startsWith(join(dir, 'discarded')))
+    assert.equal(await readFile(join(archiveDir, 'mirrors.json'), 'utf8'), original)
+    assert.equal(await readFile(join(archiveDir, 'mirror-windows.json'), 'utf8'), '{"version":1,"windows":{"old":[[0,1]]}}\n')
+    await assert.rejects(readFile(store.recordPath, 'utf8'))
+    await assert.rejects(readFile(companion, 'utf8'))
+
+    await writeFile(store.recordPath, original)
+    const next = await store.discardRecord([companion])
+    assert.notEqual(next, archiveDir, 'a second discard never overwrites the previous archive')
+    assert.equal(await readFile(join(archiveDir, 'mirrors.json'), 'utf8'), original)
+  })
+
+  it('ignores a companion that does not exist', async () => {
+    const dir = await stateDir()
+    const store = new MirrorRecordStore({ stateDir: dir })
+    await writeFile(store.recordPath, '{"version":0,"sessions":{}}\n')
+    const archiveDir = await store.discardRecord([join(dir, 'missing-sidecar.json')])
+    assert.equal(await readFile(join(archiveDir, 'mirrors.json'), 'utf8'), '{"version":0,"sessions":{}}\n')
+  })
+})
