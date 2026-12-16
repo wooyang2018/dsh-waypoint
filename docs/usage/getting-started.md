@@ -9,7 +9,7 @@
 | 1 | [装插件](#1-装插件) | 设置里多出 **Settings → Remote development** | [operations.md](operations.md) 的故障排查表 |
 | 2 | [加一台主机](#2-加一台主机) | 主机行变成 **Connected**，展开有隧道行 | [operations.md](operations.md) 的故障排查表 |
 | 3 | [建一个工作区](#3-建一个工作区) | 侧栏出现 `<主机> · <标题>` 行，并打开一个镜像会话 | [workspaces.md](../internals/workspaces.md) |
-| 4 | [发第一条提示](#4-发第一条提示) | 远端执行这一轮，本地转录实时跟上 | [model-credentials.md](../internals/model-credentials.md) |
+| 4 | [发第一条提示](#4-发第一条提示) | 远端执行这一轮，本地转录实时跟上 | [operations.md](operations.md#7-模型的凭据落点) |
 | 5 | [看文件与终端](#5-看文件与终端) | 文件树是远端那份，终端 `pwd` 落在远端路径 | [files-and-terminals.md](../internals/files-and-terminals.md) |
 
 前提：本机装有官方 DSH 桌面应用，`~/.ssh/config` 里至少有一个能免密登录的远端主机（`ssh <alias> true` 不提示输入密码），该主机是 Linux 或 macOS，且有 Node.js 22.19+。远端缺 Node.js 不是死路：第 2 步里写着卡片上的一键安装动作。
@@ -66,7 +66,7 @@ node scripts/dev/install-local.mjs
 - 一直在 **Installing**、或写 **Still waiting for remote DSH Web…** → 远端 `dsh web` 没写出状态文件，看 [operations.md](operations.md) 的故障排查表头两行。
 - 报 `profile-locked`、`runtime-missing`、`does not accept POST` → 同一张故障表，各有对应的一键动作。
 - 想弄清连接到底做了什么、失败边界在哪 → [connection.md](../internals/connection.md)。
-- key 的来源选错了、或想知道 key 落在哪台机器上 → [model-credentials.md](../internals/model-credentials.md)。
+- key 的来源选错了、或想知道 key 落在哪台机器上 → [operations.md](operations.md#7-模型的凭据落点)。
 
 ## 3. 建一个工作区
 
@@ -101,7 +101,7 @@ node scripts/dev/install-local.mjs
 失败了看哪页：
 
 - 提示被拒绝、说远端会话已归档 → 那是远端把它归档了，本侧保留行与历史；在远端 DSH 里取消归档再发，下一轮同步会清掉提示（[operations.md](operations.md) 的故障排查表）。
-- 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，[model-credentials.md](../internals/model-credentials.md) 有取值说明。
+- 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，取值说明见 [operations.md](operations.md#7-模型的凭据落点)。
 - 附件发不出去 → 通常是远端 agent 太旧；故障表那行写着先点 **Reinstall remote agent**。
 
 ## 5. 看文件与终端
@@ -128,11 +128,11 @@ node scripts/dev/install-local.mjs
 | 装不上、连不上、卡片一直在转、报某个 `exit NN` | [operations.md](operations.md) 的故障排查表 |
 | 连接中发生了什么、重启和重装差在哪 | [connection.md](../internals/connection.md) |
 | 工作区行不在侧边栏、状态点什么意思 | [workspaces.md](../internals/workspaces.md) |
-| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) 的故障排查表与 [model-credentials.md](../internals/model-credentials.md) |
+| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) 的故障排查表与 [operations.md](operations.md#7-模型的凭据落点) |
 | 文件与终端不是远端那份 | [files-and-terminals.md](../internals/files-and-terminals.md) |
 | 端口转发、右侧栏浏览器打不开远端页面 | [port-forwarding.md](../internals/port-forwarding.md) |
 | 想让对话里的模型自己去管主机和会话 | [operations.md](operations.md) 的 Agent tools 一段 |
 
 正常的日常使用到此为止。再往下要改代码或排查更深一层故障时：机制地图见 [architecture.md](../internals/architecture.md)，本地测试与构建见 [development.md](../contributing/development.md)，真实主机上的验收见 [acceptance.md](../contributing/acceptance.md)。
 
-相关页：[operations.md](operations.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[model-credentials.md](../internals/model-credentials.md)
+相关页：[operations.md](operations.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)

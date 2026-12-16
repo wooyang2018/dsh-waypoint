@@ -104,7 +104,7 @@ return [
 
 （`tunnelArgs` in `packages/local-plugin/src/ssh/tunnel.ts`）
 
-`-L` 是读路径：从本地 `RemoteAgentClient` 打 `http://<localHost>:<localPort>`，打到的就是远端 agent。每个端点用独立 host 而不是只在 `127.0.0.1` 上换端口，因为浏览器 Cookie 按 host 而不是端口分区；共用一个 host 会让不同隧道的 `dsh-auth-*` Cookie 落在同一个桶里。`-R` 只在本地 key 代理模式下出现（见 [model-credentials.md](model-credentials.md)）。`Tunnel.start` 先向系统要一个空闲 loopback 端口，再等到真的能连上，并且额外确认一次子进程还活着——一个「能接受连接但 `ssh` 立刻退出」的端口，正是假「就绪」最常见的形状（`Tunnel.start` in `packages/local-plugin/src/ssh/tunnel.ts`，默认重试 3 次）。
+`-L` 是读路径：从本地 `RemoteAgentClient` 打 `http://<localHost>:<localPort>`，打到的就是远端 agent。每个端点用独立 host 而不是只在 `127.0.0.1` 上换端口，因为浏览器 Cookie 按 host 而不是端口分区；共用一个 host 会让不同隧道的 `dsh-auth-*` Cookie 落在同一个桶里。`-R` 只在本地 key 代理模式下出现（见 [operations.md](../usage/operations.md#7-模型的凭据落点)）。`Tunnel.start` 先向系统要一个空闲 loopback 端口，再等到真的能连上，并且额外确认一次子进程还活着——一个「能接受连接但 `ssh` 立刻退出」的端口，正是假「就绪」最常见的形状（`Tunnel.start` in `packages/local-plugin/src/ssh/tunnel.ts`，默认重试 3 次）。
 
 `Tunnel` 还暴露 `localHost`（浏览器 authority）与 `bindHost`（`ssh -L` 实际绑的 IPv4 字面量）；两者只在整台机器拒绝所有 alias、authority 退回 `localhost` 时不同。**Open remote Web UI** 的入口是同 host 的 handoff 页（`ssh/handoff.ts`，一个随隧道启动、随隧道停止的 loopback HTTP 服务），由该文档 `location.replace` 到 `http://<localHost>:<localPort>/?token=…`。浏览器直开非本机 DSH origin 的隧道地址会标 `Sec-Fetch-Site: cross-site`，DSH 的栅栏在认证前拒绝；同 host 文档发起的跳转是 `same-site`。令牌只放在 handoff URL 的 fragment 里，不经过 helper 的请求。
 
@@ -198,4 +198,4 @@ return [
 
 核对这两张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts` 重取数值，再逐个确认它属于哪一行；状态表按 `#setRuntime` 的调用点逐个数。
 
-相关页：[model-credentials.md](model-credentials.md)（key 落在哪台机器）、[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](../usage/operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。
+相关页：[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](../usage/operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。

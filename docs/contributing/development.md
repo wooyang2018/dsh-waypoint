@@ -223,7 +223,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 四条实用推论：
 
 - **改标题就是改 API。** 重命名一个二级标题会让所有指向它的链接同时失效，而没有任何类型检查能提前告诉你。
-- **`CHANGELOG.md` 与 `docs/design/` 里的链接同样要能落地**：历史条目里的一条坏链接仍然指向 404。
+- **`CHANGELOG.md` 里的链接同样要能落地**：历史条目里的一条坏链接仍然指向 404。
 - **中文页面之间互链时，锚点照抄目标页标题的 slug**，不要自己翻译。
 - **指代码写符号名，不写行号**（第 4 条）。`#poll`、`renderSystemdUnit`、`MIRROR_REPLAY_WINDOW` 这类名字在重构后仍然可搜到，行号不会。
 

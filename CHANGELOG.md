@@ -3025,7 +3025,7 @@ below had to be fixed together for it to work at all.
   separate "does any mirror claim this" question confinement needs. A path that survives all three
   layers still raises with the directory named, rather than falling back to another host or to the
   local provider — the fallback that used to make "which host?" look like "not a mirrored workspace".
-  See [docs/internals/mirror-host-resolution.md](docs/internals/mirror-host-resolution.md).
+  See mirror/path-owner.ts and mirror/attribution.ts for the current rule.
 
 ## 1.1.0
 

@@ -216,7 +216,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 隧道加上 `-R 127.0.0.1:47821:127.0.0.1:<本地代理端口>`；
 - 本地代理校验那个令牌、注入真 key、转发到 `credentialProxyUpstream`。
 
-代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。[model-credentials.md](../internals/model-credentials.md) 有细节。
+代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。细节见本节与 [configuration.md](configuration.md) 的模型凭据键表。
 
 要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。什么都没报的主机早于该字段，不用它也能继续工作。
 
@@ -339,7 +339,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 打开远端 Web UI 时提示远端没有发布 Web UI 启动链接 | 远端 DSH 没有通过 `webserver/entry-url` 发布启动令牌 URL，或远端 agent 版本与本构建不同 | 让连接流程重装版本不同的 agent；手动维护的主机需自己更新。插件不会打开远端登录页 |
 | agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态；§11 有那个不会把主机卡住的顺序 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
-| 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](../internals/mirror-host-resolution.md) |
+| 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。告警按路径记录；把那个目录作为工作区打开一次（表里随即点名它的主机）再试。判定规则在 `mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释里。 |
 
 ### 日志位置
 
@@ -357,4 +357,4 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
 `dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 
-相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[model-credentials.md](../internals/model-credentials.md)、[protocol.md](../internals/protocol.md)、[development.md](../contributing/development.md)
+相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)、[development.md](../contributing/development.md)

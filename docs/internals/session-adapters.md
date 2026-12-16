@@ -240,7 +240,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 - 一条解析到那台主机上某个镜像工作区的引用，或落在本会话自己锚点根之内的引用（`#isRemoteMenuPath`），来自远端菜单，被当作文本留下——**绝不** stat、绝不拒绝，因为只有远端能打开它。
 - 其它一切都是这台机器的文件：本地读出来，经与选中附件相同的通道作为 `file` 部件转发。
 
-为什么所有权必须压过拼写：输入框对两台机器印**同一套** `@` 语法，而在 POSIX 客户端上两种拼写**完全相同**——`/data/home/u/proj/README.md` 既是一条像样的本地路径，也是一条真实的远端路径。形状本身因此分不出它们，这就是为什么更早的规则（"这条文件系统放得下的路径就改写"）让一条远端提及在 Linux 与 macOS 上无法转发——而 Linux 与 macOS 恰恰是这个功能存在的理由。`docs/mirror-host-resolution.md` 记录了同一套归属判断在文件面板一侧的完整规则。
+为什么所有权必须压过拼写：输入框对两台机器印**同一套** `@` 语法，而在 POSIX 客户端上两种拼写**完全相同**——`/data/home/u/proj/README.md` 既是一条像样的本地路径，也是一条真实的远端路径。形状本身因此分不出它们，这就是为什么更早的规则（"这条文件系统放得下的路径就改写"）让一条远端提及在 Linux 与 macOS 上无法转发——而 Linux 与 macOS 恰恰是这个功能存在的理由。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释记录了同一套归属判断在文件面板一侧的完整规则。
 
 残余的含糊——一个本地文件恰好坐在与远端工作区相同的绝对路径上——判给远端，因为会话自己的工作区是更强的主张，而另一种做法是把这台机器的字节以远端的名字上传上去。属于 `ungrouped` 记录的会话是上述查表答不了的那个例外：那条记录故意不命名任何检出，所以 `remoteContextForRemotePath` 拒绝把任何东西归给它；但菜单确实搜过**那个会话**的目录，镜像从锚点知道这一点，所以会话自己的根被直接查询。没有这一条，POSIX 客户端会拒绝一条它自己的菜单刚刚产生的提及。
 
@@ -481,6 +481,8 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 `openWorkspacePath` 不能用**这台** Host 的文件系统校验一条远端路径，再把远端路径交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
+**0.3.0-rc.2 上的现状**：被 pin 的 DSH 的 `sessionController` 已没有这两个方法，原生打开改由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files`），所以 `installMirroredPathOpening` 在当前构建里什么都不替换，当前构建也尚未适配 `desktopFiles`。它的旧 contract 与可选方法判定仍保留着，但对应的产品行为是一个待覆盖的入口，而不是一条已经成立的拒绝。
+
 ### 两处不算缺口的情况
 
 - **`workspaceChanges` 的轮次记录器仍在重放的轮次上运行。** 它自己订阅 `session/event` 且没有公开的接缝；它对远端 cwd 的 `realpath` 每轮失败一次并被记录。什么也没写错，所以这是被接受的噪声而不是缺陷——把它列在这里是因为"被接受的噪声"与"缺口"容易被读成同一件事，而它们需要不同的后续动作：前者不需要改，后者需要。
@@ -497,7 +499,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
-| 六 路径打开 | `mirrored-session-world.test.ts` 的四例（拒绝并点名主机、拒绝镜像锚点下的路径、本地路径照旧、远端路径不给应用） | 宿主路径被拒且**不**交给本机打开器；`workspacePathApplications` 答空 | **未覆盖**：桌面里对一条远端路径点「打开」时，用户看到的是点名宿主机的那句话。没有任何场景点过它 |
+| 六 路径打开 | `mirrored-session-world.test.ts` 的四例（拒绝并点名主机、拒绝镜像锚点下的路径、本地路径照旧、远端路径不给应用） | 在被 pin 的 `sessionController` 路径方法上，宿主路径被拒且**不**交给本机打开器；`workspacePathApplications` 答空。0.3 已把入口移到 `desktopFiles`，插件尚未适配，见上面的现状说明 | **未覆盖且当前构建上不成立**：没有场景点它 |
 
 变异实验的做法与结论，四条值得记：
 
@@ -511,7 +513,6 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 - 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agentremotemirroragent)
 - 上行事件流、空洞、序号映射、压缩卡片：[session-events.md](session-events.md)
 - 文件面板与单层拦截、`@` 提供者、终端：[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截)
-- 路径归属规则（`@` 与 `openWorkspacePath` 用的同一套判断）：[mirror-host-resolution.md](mirror-host-resolution.md)
 - 协议权威（catalog / file-references 路由、能力名）：[protocol.md](protocol.md)
 - 被替换的 Host 服务总表（本页每一条适配对应的服务都列在那一节，数字只在那一节写一次）：[architecture.md](architecture.md#3-被替换的-host-服务)
 - 安装与主机连不上时的排查：[operations.md](../usage/operations.md#12-故障排查)

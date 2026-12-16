@@ -204,8 +204,7 @@ choice.
 
 If no local key resolves, the plugin still provisions and connects; configure the remote DSH's own
 credentials. The row then reads **Remote default**, meaning the plugin supplied no key and the remote
-host uses its own. [docs/usage/operations.md](docs/usage/operations.md) has the operator steps and
-[docs/internals/model-credentials.md](docs/internals/model-credentials.md) the mechanism.
+host uses its own. [docs/usage/operations.md](docs/usage/operations.md) has the operator steps.
 
 ## Agent tools
 
@@ -478,12 +477,8 @@ look.
 - [Files and terminals](docs/internals/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
   the PTY reach the remote machine
 - [Port forwarding](docs/internals/port-forwarding.md) — how clicking a loopback link opens a remote dev server
-- [Model credentials](docs/internals/model-credentials.md) — which machine holds the model key, and what the
-  remote is told
 - [Wire protocol](docs/internals/protocol.md) — routes, envelopes, the error table, bounds, and the
   machine-checked export inventory
-- [Host routing for mirrored paths](docs/internals/mirror-host-resolution.md) — why a remote path does not name
-  a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means
 - [Local state ownership](docs/internals/local-state-ownership.md) — what a mirrored Session keeps on this
   machine (log, records, runtime tables, deliberately local state), what a rebuild loses, the six ways that
   state can disagree with the host, and the questions to answer before adding more
@@ -502,9 +497,6 @@ look.
 - [Open items](docs/contributing/open-items.md) — what is still not done, what each item turns on, and the
   assertion that closes it. Separate from the internals pages on purpose: a limitation is permanent, a decision is
   argued once, and these rows get claimed and closed
-- [Design records](docs/design/remote-catalog-bridge.md) — **`docs/design/`**, the two pages kept
-  because nothing else records their reasoning: [the remote catalogs for mirrored
-  Sessions](docs/design/remote-catalog-bridge.md) and [`@` file references](docs/design/remote-file-references.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)

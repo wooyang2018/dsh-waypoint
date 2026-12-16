@@ -2104,7 +2104,7 @@ export class RemoteMirrorService {
   // 2. Path attribution
   //
   // Which host and workspace a remote path belongs to, and what an `@`
-  // reference means. Read docs/internals/mirror-host-resolution.md before changing
+  // reference means. Read `mirror/path-owner.ts` and `mirror/attribution.ts` before changing
   // any of it: the rule is that a path is never resolved backwards into a host.
   //
   // Entry points: remoteContextForRemotePath, hostForRemotePathOnBehalfOf, #resolveTextReferences
@@ -2113,7 +2113,7 @@ export class RemoteMirrorService {
   /**
    * Resolve a *remote* absolute path on one known host to the workspace that mirrors it.
    *
-   * `hostId` is required for the reason `docs/internals/mirror-host-resolution.md` gives: a
+   * `hostId` is required for the reason `mirror/path-owner.ts` gives: a
    * remote path alone does not identify a host — two hosts can serve the same
    * directory name — so the caller supplies the host its Session is working for.
    *
@@ -2264,7 +2264,7 @@ export class RemoteMirrorService {
   /**
    * The host to attribute a remote path to, for work done on a Session's behalf.
    *
-   * Three layers, in the order `docs/internals/mirror-host-resolution.md` fixes: one real
+   * Three layers, in the order `mirror/path-owner.ts` fixes: one real
    * workspace claims the path (exact root, then longest enclosing); two tie and
    * only the Session can settle it by naming one of the claimants; none claims it
    * and the Session's own host answers through any record, `ungrouped` included.
@@ -3811,7 +3811,7 @@ export class RemoteMirrorService {
     // "unreadable here, therefore the host's". That is the opposite inference, and
     // it made a mistyped path silently forward as text on POSIX — the bug CI
     // reported as `nothing may be delivered as a dead path`. It also inferred a
-    // host from a path, which `docs/internals/mirror-host-resolution.md` forbids;
+    // host from a path, which `mirror/path-owner.ts` forbids;
     // provenance is the only fact that can name one, and it was checked above.
     return false
   }
@@ -7628,36 +7628,49 @@ export class RemoteMirrorService {
       record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)
       record.localSeqAtLastSeq = session.seq
     }
+    // The seed bypasses `#appendEvent`, so no `turn/start` project has happened
+    // for history the mount was built from. Read the local turn boundary once:
+    // a seeded log whose last turn is still open is a remote turn that may be
+    // running, and reporting idle until the next poll would hide Stop from the
+    // user and let `whenIdle()` resolve immediately.
+    const seededOpenTurn = turnBoundaryState(this.#projections, session)?.openTurnStartSeq != null
     const runtime = {
+      // Identity.
       record,
       agent: null as unknown as MirrorAgent,
       session,
+      // Following lifecycle.
       timer: undefined,
       stream: undefined,
       assistant: undefined,
+      running: seededOpenTurn,
+      stopped: false,
+      lastError: null,
+      waiters: [],
+      // Position and replay.
       remoteToLocalSeq,
+      backfilledSpans: [],
+      skippedRemoteSeqs: new Set(),
+      applyingRemote: false,
+      latestTurn,
+      awaitingTurn: null,
+      changesTurns: new Map(seededChanges),
+      // Streaming assistant.
       pendingAssistantEnds: new Map(),
       assistantAttempt: undefined,
       durableAssistantSteps: new Set(),
-      latestTurn,
-      awaitingTurn: null,
-      applyingRemote: false,
-      running: false,
-      stopped: false,
-      lastError: null,
-      persistDegraded: false,
-      pollFailures: 0,
-      notFoundStreak: 0,
+      // Pending sends, queue and in-flight model pick.
       pendingUsers: [],
       pending: undefined,
-      waiters: [],
-      skippedRemoteSeqs: new Set(),
-      backfilledSpans: [],
-      noiseWarned: false,
-      changesTurns: new Map(seededChanges),
+      // Card de-duplication.
       expiredQuestions: new Set(),
       remoteAnswered: new Set(),
       approvalCalls: new Map(),
+      // Convergence, terminal state and once-per-runtime warnings.
+      persistDegraded: false,
+      pollFailures: 0,
+      notFoundStreak: 0,
+      noiseWarned: false,
       diverged: undefined,
     } satisfies MirrorRuntime
     if (beyondRecord !== undefined) {
@@ -8225,7 +8238,14 @@ export class RemoteMirrorService {
     if (isCompactionCheckpoint(event) && replaceSpanOf(event) !== undefined
       && (!replacementResolves(event, runtime.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
       && !this.#spanAlreadyBackfilled(runtime, event)) {
-      await this.#backfillCompactionSpan(runtime, event)
+      const complete = await this.#backfillCompactionSpan(runtime, event)
+      if (!complete) {
+        // The span was only partly appended; the fetched events that landed stay
+        // mapped and accounted for, but this checkpoint must not be placed over
+        // half its range. Drop it as a consumed event with no local node.
+        this.#skipEvent(runtime, event.seq)
+        return 'skipped' as const
+      }
     }
     // Where the local log stood before this event. `#appendEvent` appends through the
     // Session, so the delta is exactly "did a node get placed".
@@ -8562,25 +8582,13 @@ export class RemoteMirrorService {
     } finally {
       runtime.applyingRemote = false
     }
-    const after = localSeq(runtime.session)
+    this.#recordProjectedEvent(runtime, event, before, mappedSeq)
     if (event.type === 'model/selection') {
       // The host's own record of the choice has arrived, so the in-flight value
       // this side was showing is no longer needed — and keeping it would let a
       // stale pick outlive the fact that replaced it. The replayed event is the
       // answer from here on.
       runtime.pendingSelection = undefined
-    }
-    if (event.type === 'workspace/changes') {
-      const turn = (event.data as { turn?: unknown } | undefined)?.turn
-      const local = mappedSeq ?? (after > before ? after - 1 : undefined)
-      if (typeof turn === 'number' && local !== undefined) runtime.changesTurns.set(local, turn)
-    }
-    if (mappedSeq !== undefined) {
-      runtime.remoteToLocalSeq.set(event.seq, mappedSeq)
-      this.#flushAssistantEnd(runtime, event.seq)
-    } else if (after > before) {
-      runtime.remoteToLocalSeq.set(event.seq, after - 1)
-      this.#flushAssistantEnd(runtime, event.seq)
     }
     if (event.type === 'assistant/message') {
       const data = event.data as { turn?: unknown; step?: unknown }
@@ -8625,6 +8633,42 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Record the local-seq bookkeeping for one event that was placed in the log.
+   *
+   * Shared by the live projection path and the compaction backfill so the
+   * mapping table, the `workspace/changes` turn index and the flush of any
+   * assistant end frame waiting on this remote seq cannot drift apart. Live-only
+   * state (pending selection, durable assistant steps, turn running) stays in
+   * the caller: a backfilled event is historical, not this mount's current
+   * turn boundary.
+   *
+   * @param runtime - the mirror that placed the event.
+   * @param event - the remote event.
+   * @param before - local seq before the append attempt.
+   * @param mappedSeq - local seq the append reported, when it returned one.
+   */
+  #recordProjectedEvent(
+    runtime: MirrorRuntime,
+    event: RemoteSessionEvent,
+    before: number,
+    mappedSeq: number | undefined,
+  ): void {
+    const after = localSeq(runtime.session)
+    if (event.type === 'workspace/changes') {
+      const turn = (event.data as { turn?: unknown } | undefined)?.turn
+      const local = mappedSeq ?? (after > before ? after - 1 : undefined)
+      if (typeof turn === 'number' && local !== undefined) runtime.changesTurns.set(local, turn)
+    }
+    if (mappedSeq !== undefined) {
+      runtime.remoteToLocalSeq.set(event.seq, mappedSeq)
+      this.#flushAssistantEnd(runtime, event.seq)
+    } else if (after > before) {
+      runtime.remoteToLocalSeq.set(event.seq, after - 1)
+      this.#flushAssistantEnd(runtime, event.seq)
+    }
+  }
+
+  /**
    * Rebuild a compaction checkpoint whose replace span lies outside this mount's
    * proved range by fetching the missing remote events first.
    *
@@ -8632,19 +8676,25 @@ export class RemoteMirrorService {
    * checkpoint can be placed. A host too old for the page route is left untouched;
    * a failed, incomplete, over-budget or deliberately skipped range appends
    * nothing and lets the checkpoint take today's drop. Everything fetched is
-   * validated and staged before a single local append, so a partial page can
-   * never leave half a card's history in the transcript.
+   * validated and staged before a single local append, but `Session.append` is
+   * append-only and cannot be rolled back: if a later append fails, the prefix
+   * that already landed is accounted for (the record's local watermark, and a
+   * proved range ending before the failed event) and never claimed as the whole
+   * span, so the checkpoint is still dropped instead of placed over half a card.
    *
    * @param runtime - the mirror about to project the checkpoint.
    * @param checkpoint - the compaction checkpoint event.
+   * @returns false only when a partial prefix of the span was appended and a
+   *   later event failed, so the caller must drop the checkpoint rather than
+   *   place it over the partial range.
    */
-  async #backfillCompactionSpan(runtime: MirrorRuntime, checkpoint: RemoteSessionEvent): Promise<void> {
-    if (runtime.stopped || this.#disposed) return
+  async #backfillCompactionSpan(runtime: MirrorRuntime, checkpoint: RemoteSessionEvent): Promise<boolean> {
+    if (runtime.stopped || this.#disposed) return true
     const span = replaceSpanOf(checkpoint)
-    if (span === undefined) return
+    if (span === undefined) return true
     const hostId = runtime.record.hostId
     const remoteSessionId = runtime.record.remoteSessionId
-    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return true
     for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
       if (runtime.skippedRemoteSeqs.has(seq)) {
         this.#log.debug(
@@ -8654,7 +8704,7 @@ export class RemoteMirrorService {
           remoteSessionId,
           String(seq),
         )
-        return
+        return true
       }
     }
     const present = new Set(runtime.remoteToLocalSeq.keys())
@@ -8668,11 +8718,11 @@ export class RemoteMirrorService {
         remoteSessionId,
         budget,
       )
-      return
+      return true
     }
-    if (ranges.length === 0) return
+    if (ranges.length === 0) return true
     const fetched = await this.#fetchRemoteSpanEvents(hostId, remoteSessionId, ranges, budget)
-    if (fetched === undefined) return
+    if (fetched === undefined) return true
     // Every event the checkpoint names must now be accounted for: already mapped,
     // or fetched in full. Anything else means the page could not prove the span.
     const fetchedSeqs = new Set(fetched.map(event => event.seq))
@@ -8685,7 +8735,7 @@ export class RemoteMirrorService {
           remoteSessionId,
           String(seq),
         )
-        return
+        return true
       }
     }
     const selected = fetched.filter(event =>
@@ -8706,7 +8756,7 @@ export class RemoteMirrorService {
         String(span.endSeq),
         remoteSessionId,
       )
-      return
+      return true
     }
     try {
       for (const event of selected) {
@@ -8721,13 +8771,14 @@ export class RemoteMirrorService {
         remoteSessionId,
         error instanceof Error ? error.message : String(error),
       )
-      return
+      return true
     }
+    let appended = 0
     for (const event of selected) {
       this.#attribution.noteReplayedDirectory(hostId, event)
       runtime.applyingRemote = true
       let mappedSeq: number | undefined
-      const before = runtime.session.seq
+      const before = localSeq(runtime.session)
       try {
         mappedSeq = appendRemoteEvent(
           runtime.session,
@@ -8742,23 +8793,29 @@ export class RemoteMirrorService {
           remoteSessionId,
           error instanceof Error ? error.message : String(error),
         )
-        return
+        // The fetch is all-or-nothing, but appending is not: the events already
+        // appended are in the (append-only) local log, so account for them as a
+        // proved prefix rather than leaving the record's watermark behind the
+        // transcript. The failed seq and everything after it stay unproved, so
+        // the checkpoint is dropped instead of placed over half a card.
+        if (appended > 0) {
+          this.#markPlaced(runtime.record, runtime.session)
+          if (event.seq > span.startSeq) {
+            this.#recordBackfilledSpan(runtime, { startSeq: span.startSeq, endSeq: event.seq - 1 })
+          }
+        }
+        return appended === 0
       } finally {
         runtime.applyingRemote = false
       }
-      const after = runtime.session.seq
-      if (event.type === 'workspace/changes') {
-        const turn = (event.data as { turn?: unknown } | undefined)?.turn
-        const local = mappedSeq ?? (after > before ? after - 1 : undefined)
-        if (typeof turn === 'number' && local !== undefined) runtime.changesTurns.set(local, turn)
-      }
-      if (mappedSeq !== undefined) runtime.remoteToLocalSeq.set(event.seq, mappedSeq)
-      else if (after > before) runtime.remoteToLocalSeq.set(event.seq, after - 1)
+      appended += 1
+      this.#recordProjectedEvent(runtime, event, before, mappedSeq)
     }
     // The transcript now holds remote nodes older than `lastSeq`; without this
     // the next mount would read them as content the record failed to account for.
     this.#markPlaced(runtime.record, runtime.session)
     this.#recordBackfilledSpan(runtime, span)
+    return true
   }
 
   /**

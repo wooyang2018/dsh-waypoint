@@ -147,7 +147,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-model-first-turn` | `ui` | 菜单选一个模型、再发一条提示后，日志里有非空的 `model/selection` 且 `promptCount` 增加——菜单选择真的随轮次走了，而不只是一条本地偏好 |
 | `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
-| `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**——它的标题写明了它只管隧道那一半，剩下的一半在[open-items.md 的人工验收步骤](open-items.md#点一个被转发的-dev-server-链接会真的在浏览器里打开它) |
+| `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；真实点击经 `ui.popup` 打开本机改写地址 `127.x.y.z:<port>/deep/path` 的页面并读到 `WP-LINK-OK` 正文，同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径；再点同一链接一次，弹窗地址不变（`sameAsPrevious`）且转发数仍是一。Web 载体以占位窗口投递，桌面壳的外部交给 `ui.open-web-ui` 证明 |
 | `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorRemote: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
@@ -158,6 +158,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-question-card` | `ui` | 让模型用 `ask_user_question` 问一个带两个选项的问题（`session.prompt` + `session.await` 等 `tool/call`）、在 `[data-question-key]` 卡片上选第一个选项并提交，断言远端日志里关闭那次调用的 `tool/result`——`session.snapshot` 的 `questionAnswered` 数的是「`tool/call` 里名字是 `ask_user_question`、其 `toolCallId` 在 `tool/result` 里出现」的对数，所以它不会被别的工具结果冒充 |
 | `session-approval-card` | `ui` | 先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示、等卡片、点允许，最后断言远端日志里有 `approval/asked` 与 `approval/decided`。DSH 0.3 的 workspace-write 不再对工作区内写文件询问，所以提示必须是越沙箱的那一种；`mirrorRemote: false` 下审批流改为在镜像挂载时附着（见 [session-adapters.md](../internals/session-adapters.md) §7），之前它只在目录同步里被打开，草稿路径永远收不到卡片 |
 | `session-model-refused-ui` | `ui` | 走人的那条路：打开镜像会话的模型菜单、选一个主机服务不了的模型、读那句话。它是 `ui.text` 的 `includePortals` 第一个真实用例（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补——后者证明路由拒绝并不记下，这一条证明**选择器**里那半能渲染 |
+| `session-feedback-ui` | `ui` | 在镜像会话里经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交；portal 里的成功 toast 出现后，`session.snapshot.types` 从**远端**持久日志读到 `feedback/record`，所以消息确实写在了宿主机而不是本地投影。这条不需要判定检查 |
 
 ## 写一个场景
 
@@ -207,7 +208,7 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 | `state.view` | 插件自己的 `state` 文档，摊平成 `connected`、`phase`、`forwardCount`、`modelSource`、`agentToolsHosts`、`fileRouting` 等键 | 一次点击改变了某件事，而像素上读不出来（开关状态、阶段、路由是否被绕过） |
 | `ui.count` | 按 role/selector 数可见元素 | 断言**缺失**：拒绝时不该出现的对话框（`count: 0`）、不该增长的列表。等「隐藏」会在同类第二个元素出现时假通过，等「什么都没发生」会立刻通过 |
 | `ui.attr` | 一个元素的某个属性或文本 | 控件把状态放在 `aria-expanded` / `aria-pressed` / `title` 里，屏幕上只是一颗图钉 |
-| `ui.popup` | 点击之后**打开了什么**：新窗口/页签的 URL 与正文 | 转发链接那一跳。先 `waitForEvent('popup')` 再点击，顺序反了就会丢一次已经发生的投递 |
+| `ui.popup` | 点击之后**打开了什么**：新窗口/页签的 URL 与正文（并等待占位窗口被改写、正文按 `contains` 出现）；`sameAsPrevious` 报告是否落到上次的地址 | 转发链接那一跳。先 `waitForEvent('popup')` 再点击，顺序反了就会丢一次已经发生的投递 |
 | `ui.keyboard` | 逐字键入（可带回车） | 终端：xterm 只转发真实按键，`fill` 写进它的缓冲区而 PTY 永远收不到，症状读起来像「远端 shell 坏了」 |
 | `remote.write` | 在主机上写一个 fixture 文件 | 断言远端文件面板真的在读**远端**磁盘，而不是本地锚点 |
 

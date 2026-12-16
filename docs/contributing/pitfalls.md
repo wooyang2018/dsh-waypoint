@@ -38,11 +38,13 @@ const event = { …, target: anchor, preventDefault() {…} }
 - window 级的 **bubble** 监听器**仍然触发了**（如果 `stopImmediatePropagation` 跑过，它不可能触发）；
 - `host/ports/publish` 一次也没被调用（`publishPort` 是唯一的 `await`，没被调用说明 `open()` 压根没进）。
 
-**那条一次性探针没有留下场景。** 现在的 `link-forward-click` 只证明**隧道那一半**——锚点渲染成 `target="_blank"`、`href` 精确等于远端地址、发布之后本机确实服务那个端口；它的标题自己就写着 *the click itself is not proven*。上面这三条观测要求的是一次**真的按下**，而驱动层没有「点一下但不要 `preventDefault`」这种 verb，所以它被记成人工验收步骤而不是代码（[open-items.md](open-items.md#验收覆盖的缺口)）。不要把它读成「已经自动化了」。
+**那条一次性探针后来有了场景。** `link-forward-click` 最初只证明**隧道那一半**——锚点渲染成 `target="_blank"`、`href` 精确等于远端地址、发布之后本机确实服务那个端口；现在 `ui.popup` 在点击前等待弹窗，并读取占位窗口被改写到本机地址之后的 URL 与正文，所以上面要求的三条观测（拦截器跑了、导航被压下改写成当地地址、发布发生了）都由同一个真实点击证明，重复点击的地址稳定性由 `sameAsPrevious` 与 `state.view.forwardCount` 断言。这一条不再是人工验收项。
 
 而 `host/session/mirror` 在九次轮询里对同一个 id 一致地答出了主机，所以不是缓存里那个 `null`。四条候选死掉三条之后剩下的那个，就是「处理函数没跑」。
 
-**现在的规则**：一个需要「事件从哪来」的用例，必须有一个**retarget 过**的分支——`a click that crosses a shadow boundary` 交给事件一个 `composedPath()`，其中第一个元素是 anchor 而 `target` 是宿主。它在修复前失败、修复后通过（`82ef1f4`）。这条规则比「多点一测」更具体：**替身要复现的是被观测对象的形状，不是它最方便的那个形状**。
+**点击在真机上还是没跑：Cordis 的 `inject` 闸。** 场景把真实点击喂进页面之后，弹窗里仍然是原始的 `127.0.0.1:<port>`，同时浏览器报 `cannot get property "sidebarRight" without inject`。处理函数在 `preventDefault()` 之前调用 `readCarrier`，那里按属性读 `ctx.sidebarRight`；`sidebarRight` 不在这个插件的 `inject` 列表里，Cordis 对未注入服务的属性读取直接抛，而测试里的上下文只是个普通对象，从不抛。改成 `ctx.get('sidebarRight')` / `ctx.get('sidebarRightTabs')`，并把替身的直接属性读取也做成会抛的 getter（`link-forwarding.test.ts`）。
+
+**现在的规则**：一个需要「事件从哪来」的用例，必须有一个**retarget 过**的分支——`a click that crosses a shadow boundary` 交给事件一个 `composedPath()`，其中第一个元素是 anchor 而 `target` 是宿主。它在修复前失败、修复后通过（`82ef1f4`）。上下文替身同样要保留 Cordis 的 `inject` 契约：未注入服务的属性读取会抛，只有 `ctx.get(...)` 返回 `undefined`。这条规则比「多点一测」更具体：**替身要复现的是被观测对象的形状，不是它最方便的那个形状**。
 
 ### 一个没有判定检查的套件才可能返回 0
 
@@ -470,6 +472,16 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 这个类现在的形状约束由别的东西承担：分节横幅（见下）、`mirror/` 下每个文件的职责说明，以及「搬走的东西有没有自己的状态机和测试」这条判断。
 
+### 一个路径永远推不出主机，而 `spawn git ENOENT` 不是 git 失败
+
+**看到的**：Forge 面板的本地变更卡片每次刷新都静默消失。日志里唯一一句是 `git/unavailable: could not run git: spawn git ENOENT`，而 git 装在 PATH 上、仓库也正常。
+
+**根因**：`child_process.spawn` 的 ENOENT 意思是进程根本没启动，不存在的 `cwd` 会产生同一个错误。那条命令的 `cwd` 是远端路径，而被一条 `ungrouped` 的 home 根挡住之后，它被归到了另一台根本没有该目录的主机上；git 无法 `chdir`，从未启动。`ungrouped` 的 `remoteRoot` 常常是整个 home，所以它会把每台主机的每个检出都包在里面，但它从不肯回答「这是哪个检出」。
+
+**现在的规则**：主机是输入，永远不从一条路径反推。`attributeRemotePath`（`mirror/path-owner.ts`）只看认领者、会话与来源证据，按 `order` 参数排优先级，平局在无人裁定时拒绝而不是退到本地 provider。猜错的那次把整个面板藏了起来。
+
+**谁在守**：`test/node/mirror-path-attribution.test.ts` 造一份多主机目录（一台主机的 home 根包住另一台的检出）逐层断言：包住的是 `ungrouped` 不算认领、精确根胜过包住它的根、不属于认领者的会话裁定不了平局、过期解析裁定不了平局、兜底记录仍然能为自己的工作作答。
+
 ### 风险与块的大小无关
 
 把四个具名步骤（`#settleColdRemote`、`#forwardWithSelectionFallback`、`#enterAgentScope`、`#mirrorSubagentDag`）搬出来时，被测试覆盖得最厚的那个（`#mirrorSubagentDag`，撤掉会让 48 个用例变红）最好搬；完全没有覆盖的那个（`#settleColdRemote`，整段删掉 2016 个测试全绿）反过来花的时间最久。原以为风险与「块的大小」相关，实际相关的是「有没有网」。
@@ -507,6 +519,23 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 ## 被否掉的替代方案
 
 这些不是待办，是想过、量过、决定不做的。写在这里是因为它们迟早会被重新发现。
+
+### 镜像会话的菜单不能从本地预设拿
+
+镜像门面 Agent 用 `createScope(ctx, this)` 创建，从不加入某个预设世代；Web 表面又把承载命令与技能注册的主机平面行（`skill-filesystem`、`tool-skill`、`command-goal`、`plan-mode`、`command-compact`、`agent-instructions`）留在预设里。于是本地作用域层对镜像是空的，三个看似更省事的替代方案都不成立：
+
+- **把镜像 Agent 绑定到本地预设代系。** 命令处理器通过 `invocation.agent` 生效：`/compact` 会去压缩一个空的本地上下文，`/goal` 会写本地目标状态，`/permission` 会改写本地审批策略——全部作用在错误的对象上。
+- **把远端描述符注册成本地作用域命令。** 名字看起来是本地函数，处理器却没有地方能跑；还多出一份可能与远端漂移的注册表。
+- **只转发执行、目录留在本地。** 用户看到的症状就是菜单里缺条目，目录留在本地什么也修不了。
+
+**为什么不加客户端代理。** Typert 网关按调用解析 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, implementation)`），插桩主机服务实例才会改变浏览器观察到的东西；客户端代理观察不到这次解析。现行做法与降级规则在 [session-adapters.md](../internals/session-adapters.md#9-斜杠菜单与命令执行)，线上形状在 [protocol.md](../internals/protocol.md#6-路由)。
+
+### `@` 菜单必须由拥有会话的主机作答
+
+`@` provider 在**本机**用 `node:fs` 遍历目录树，而且 `WorkspaceFileSearch` 不经过 `ctx.fs`，所以即使 cwd 被修成远端路径，那次遍历读的仍是错的那台机器；浏览器连的主机又按线上 `sessionId` 解析到镜像门面，而门面的 `session.header.cwd` 是本地锚点。四个替代方案都被否掉：用新的 `ctx.fs` 适配器让本地 provider 检索远端路径（没有可拦截的点）；同步远端目录树到本地（体积成正比、立刻过期、造出第二个权威）；从远端日志里的文件引用作答（日志只列被碰过的东西，而菜单要命名的正是那些从未被提到过的路径）；对镜像会话禁用 `@`。
+
+**为什么新增 `POST /file-references` 而不是复用 `files/search`。** 后者是文件面板的有界遍历，带 `respectGitignore`/`includeHidden` 开关；引用查询是前缀查询，有自己的候选项上限和逐条的 `kind` 分类。把一端翻译成另一端会把 provider 的规则搬进客户端。现行规则在 [session-adapters.md §6](../internals/session-adapters.md#6--的所有权规则) 与 [protocol.md](../internals/protocol.md)，适配器的模块注释在 `remote/file-references.ts`。
+
 
 ### 把远端 `/api` 整体代理过来
 

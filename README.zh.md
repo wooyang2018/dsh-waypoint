@@ -131,7 +131,7 @@ node scripts/dev/install-local.mjs --profile web
 
 切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 级 `credentialProxy` 只是从未选择过的主机的种子：`false` 种子为「远端直连」，`true` 种子为「本地代理」；已经选过的主机保持自己的选择。
 
-本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/usage/operations.md](docs/usage/operations.md)，机制见 [docs/internals/model-credentials.md](docs/internals/model-credentials.md)。
+本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/usage/operations.md](docs/usage/operations.md)。
 
 ## Agent 工具
 
@@ -293,9 +293,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [会话适配器](docs/internals/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
 - [文件与终端](docs/internals/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
 - [端口转发](docs/internals/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
-- [模型凭据](docs/internals/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
 - [Wire protocol](docs/internals/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
-- [镜像路径的主机归属](docs/internals/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
 - [本地状态的所有权](docs/internals/local-state-ownership.md)——影子会话在这台机器上留了什么（日志、记录、运行时表、纯本地状态）、重建会丢什么、六类与远端冲突的来源，以及新增状态前该回答的问题
 
 **`docs/contributing/` 贡献与发版**
@@ -305,7 +303,6 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)——迁移被测的 DSH 发布，包括每次挪基线都要对 `app.asar` 重核的桌面外壳能力表
 - [踩坑记录与历史决策](docs/contributing/pitfalls.md)——已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项；动某处机制之前先查一眼
 - [待办](docs/contributing/open-items.md)——还没做的事、各自卡在谁、以及关闭它的那条断言；它与机制页分开是刻意的：限制是永久的、决定只用论证一次，而这些行会被认领、会被删掉
-- [设计记录](docs/design/remote-catalog-bridge.md)——**`docs/design/`** 只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/design/remote-catalog-bridge.md)与 [`@` 文件引用](docs/design/remote-file-references.md)
 - [发版](RELEASING.md)
 - [安全策略](SECURITY.md)
 - [参与贡献](CONTRIBUTING.md)

@@ -1,0 +1,251 @@
+{
+  "id": "session-feedback-ui",
+  "title": "Submitting feedback from a mirrored Session through the real dialog records feedback/record on the host's durable log",
+  "requires": {
+    "dshVersion": "0.3.0-rc.2",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-feedback/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-feedback/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-feedback"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-feedback"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-feedback"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Feedback dialog baseline: reply with the single word ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "turn/end"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-feedback",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-feedback"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "添加文件或调用指令",
+          "Add file or run a command"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"option\"]:has-text(\"反馈\"), [role=\"option\"]:has-text(\"Feedback\")",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"option\"]:has-text(\"反馈\"), [role=\"option\"]:has-text(\"Feedback\")"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"dialog\"][aria-label=\"提交反馈\"], [role=\"dialog\"][aria-label=\"Submit feedback\"]",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"dialog\"] [role=\"group\"] button:has-text(\"任务结果\"), [role=\"dialog\"] [role=\"group\"] button:has-text(\"Task result\")"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "role": "textbox",
+        "name": [
+          "反馈详情",
+          "Feedback details"
+        ],
+        "text": "wp-acceptance-feedback: mirrored feedback reached the host"
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"dialog\"] button:not(:disabled):text-is(\"提交\"), [role=\"dialog\"] button:not(:disabled):text-is(\"Submit\")"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "感谢你的反馈",
+          "Thanks for your feedback"
+        ],
+        "includePortals": true,
+        "timeoutMs": 30000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "feedback/record"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "types": {
+          "includes": [
+            "feedback/record"
+          ]
+        }
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "feedback-dialog-submitted"
+      }
+    }
+  ]
+}

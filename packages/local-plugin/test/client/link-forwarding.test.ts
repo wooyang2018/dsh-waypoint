@@ -212,12 +212,15 @@ function harness(options: {
     },
   }
 
+  /** Services reachable through `ctx.get`, which does not require `inject`. */
+  const services: Record<string, unknown> = {}
   const ctx: Record<string, unknown> = {
     uiSession: { adapter: { current: { getSnapshot: () => ({ key: options.sessionId ?? SESSION }) } } },
     effect: (callback: () => unknown) => callback(),
+    get: (name: string) => services[name],
   }
   if (options.sidebar === true) {
-    ctx.sidebarRight = {
+    services.sidebarRight = {
       openTab: (_kind: string, tabOptions?: { readonly params?: Record<string, unknown> }) => {
         calls.push(`sidebar:openTab:${String(tabOptions?.params?.url)}`)
         if (options.openTabThrows === true) throw new Error('no browser tab type is registered')
@@ -225,7 +228,16 @@ function harness(options: {
     }
   }
   if (options.browserTab === true) {
-    ctx.sidebarRightTabs = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
+    services.sidebarRightTabs = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
+  }
+  // Cordis throws when a service is read as a property without being in the
+  // plugin's `inject` list — the shape that let these cases pass while every
+  // real click failed inside `readCarrier`. Make the double enforce it.
+  for (const name of ['sidebarRight', 'sidebarRightTabs']) {
+    Object.defineProperty(ctx, name, {
+      get: () => { throw new Error(`cannot get property "${name}" without inject`) },
+      configurable: true,
+    })
   }
   // The shell's bridge is a `globalThis` product API, not a context service: the
   // preload exposes it on the main frame only. `acquire` is what

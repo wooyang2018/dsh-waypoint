@@ -21,7 +21,7 @@
  * @module dsh-waypoint/remote/schedule
  */
 
-import { join, posix, relative as localRelative, isAbsolute as localIsAbsolute, resolve as localResolve } from 'node:path'
+import { join, posix } from 'node:path'
 import type {
   RemoteScheduleCreateRequest,
   RemoteScheduleEditRequest,
@@ -43,9 +43,10 @@ import { LocalError } from '../errors.ts'
 import type { SessionRoutingPort, WorkspaceMirrorPort } from '../mirror/contracts.ts'
 import { toPosix } from '../mirror/anchor-path.ts'
 
+import { relativeBelowAnchor } from '../mirror/anchor-path.ts'
 import { parseRemoteScheduleId, remoteScheduleId } from '@dsh-waypoint/protocol'
 
-export { parseRemoteScheduleId, remoteScheduleId }
+export { parseRemoteScheduleId, remoteScheduleId, relativeBelowAnchor }
 
 /** The mirror surfaces the router reads. */
 export type ScheduleMirrorPort = WorkspaceMirrorPort & SessionRoutingPort & {
@@ -216,9 +217,8 @@ export class RemoteScheduleRouter {
   #toRemoteDirectory(hostId: string, localPath: string): string | undefined {
     const place = this.#placeForLocal(localPath, hostId)
     if (place === undefined || place.remoteRoot === undefined) return undefined
-    const relative = localRelative(localResolve(place.anchor), localResolve(localPath))
-    if (localIsAbsolute(relative) || relative === '..' || relative.startsWith('..\\\\') || relative.startsWith('../')) return undefined
-    const portable = toPosix(relative)
+    const portable = relativeBelowAnchor(place.anchor, localPath)
+    if (portable === undefined) return undefined
     return portable === '' ? place.remoteRoot : posix.join(place.remoteRoot, portable)
   }
 
@@ -236,15 +236,13 @@ export class RemoteScheduleRouter {
   } | undefined {
     const mirror = this.#mirrors
     if (mirror === undefined) return undefined
-    const candidate = toPosix(localPath)
     let best: { hostId: string; anchor: string; remoteRoot: string | undefined } | undefined
     for (const host of this.#hosts.list()) {
       if (hostId !== undefined && host.id !== hostId) continue
       for (const place of mirror.mirroredPlaces(host.id)) {
         if (mirror.isAnchorRemoved(host.id, place.anchor)) continue
-        const anchor = toPosix(place.anchor)
-        if (candidate !== anchor && !candidate.startsWith(`${anchor}/`)) continue
-        if (best === undefined || anchor.length > toPosix(best.anchor).length) {
+        if (relativeBelowAnchor(place.anchor, localPath) === undefined) continue
+        if (best === undefined || toPosix(place.anchor).length > toPosix(best.anchor).length) {
           best = { hostId: host.id, anchor: place.anchor, remoteRoot: place.remoteRoot }
         }
       }

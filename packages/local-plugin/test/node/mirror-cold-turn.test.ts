@@ -99,6 +99,28 @@ function turnEnds(test: Fixture, localSessionId: string): number[] {
     .map(event => (event.data as { turn?: number }).turn ?? -1)
 }
 
+describe('a mirror mounted over an open turn', () => {
+  it('reports running as soon as the seed shows the turn open, without waiting for a poll', async () => {
+    const test = harness()
+    provideTurnBoundary(test, true)
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, snapshotOf(OPEN_TURN, true))
+    await test.service.start()
+    try {
+      const record = Object.values((await test.state()).sessions)
+        .find(candidate => candidate.remoteSessionId === parent.sessionId)
+      assert.ok(record !== undefined, 'the remote Session was mirrored')
+      const runtime = test.service.runtimeForLocalSession(record.localSessionId)
+      assert.ok(runtime !== undefined, 'the mirror has a mounted runtime')
+      assert.equal(runtime.running, true,
+        'the seeded log already shows an open turn, so the mount is running')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a cold Session with a turn still open', () => {
   it('does not write a turn/end the remote never sent', async () => {
     const { test, localSessionId } = await mountedRunning()

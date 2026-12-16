@@ -226,7 +226,7 @@ export function installRemoteCatalog(
    * after the entry expires) would still spend one round trip per keystroke:
    * `ui-commands` re-reads on each input, and every read starts before the
    * previous one has landed. Coalescing them means a burst shares one answer,
-   * which is the point `docs/design/remote-catalog-bridge.md` §8 makes.
+   * which is the point in-flight read coalescing makes.
    * A joiner's `signal` cancels only its own wait (`readThroughCatalogCache`), never
    * the shared fetch: the answer is cached, so abandoning it on the first caller's
    * cancellation would throw away a round trip the next keystroke needs.

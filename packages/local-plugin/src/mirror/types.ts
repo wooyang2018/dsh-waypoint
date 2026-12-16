@@ -251,12 +251,21 @@ export interface MirrorAgent {
 
 /** Everything one mounted mirror keeps for its local Session. */
 export interface MirrorRuntime {
+  // --- Identity: what this runtime is for. ---
   readonly record: MirrorRecord
   readonly agent: MirrorAgent
   readonly session: Session
+
+  // --- Following lifecycle: whether work is scheduled, streaming or settled. ---
   timer: NodeJS.Timeout | undefined
   stream: AbortController | undefined
   assistant: AbortController | undefined
+  running: boolean
+  stopped: boolean
+  lastError: string | null
+  waiters: Array<() => void>
+
+  // --- Position and replay: the remote↔local numbering and its proof. ---
   remoteToLocalSeq: Map<number, number>
   /**
    * The contiguous remote range `remoteToLocalSeq` was restored for, when the
@@ -285,6 +294,33 @@ export interface MirrorRuntime {
    */
   backfilledSpans: { first: number; last: number }[]
   /**
+   * Remote seqs this mirror deliberately did not project.
+   *
+   * Two things land here: an event whose local append threw (a poison event
+   * must not freeze every later one), and a remote `turn/end` for a turn this
+   * mirror already closed itself. Both are consumed when remapping
+   * `sourceEventSeqs`, so an event citing a skipped seq degrades instead of
+   * pointing at a node that never existed.
+   */
+  skippedRemoteSeqs: Set<number>
+  applyingRemote: boolean
+  latestTurn: number
+  awaitingTurn: number | null
+  /**
+   * Local sequence of each projected `workspace/changes` event, and the turn it
+   * announced.
+   *
+   * The native change card is addressed by `(sessionId, seq)`, and that seq is
+   * the LOCAL one — the card reads it off the event it is rendering. The remote
+   * recorder, however, is addressed by its own seq, which the mirror does not
+   * keep in the local log. This map is the bridge: it records the pairing while
+   * the mapping is still fresh, so a later summary read can reverse it without
+   * scanning the whole log.
+   */
+  changesTurns: Map<number, number>
+
+  // --- Streaming assistant: frame-level state and its durable de-duplication. ---
+  /**
    * Assistant end frames waiting for the local seq their remote seq maps to.
    *
    * An end frame carries the **remote** seq, and the mapping may not have reached
@@ -297,32 +333,23 @@ export interface MirrorRuntime {
   pendingAssistantEnds: Map<number, RemoteAssistantFrame>
   assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
   durableAssistantSteps: Set<string>
-  latestTurn: number
-  awaitingTurn: number | null
-  applyingRemote: boolean
-  running: boolean
-  stopped: boolean
-  lastError: string | null
-  /**
-   * The last write of this mirror's record failed, and no later one has succeeded.
-   *
-   * `mirrors.json` is what tells a later mount where the transcript had got to, so
-   * while this is set the record describes an older position than the runtime does.
-   * Two readers care. `#followStream` keeps following the remote instead of ending
-   * the stream on a write fault (a full disk must not stop the mirror), and
-   * `#detectDivergence` refuses to read "the cursor is behind the record" as proof
-   * the remote's log moved backwards — that conclusion stops the mirror for good,
-   * and it would be drawn from a file this side failed to write.
-   *
-   * Cleared by the next write that lands.
-   */
-  persistDegraded: boolean
-  /** Consecutive poll failures; 0 after any poll the remote answered. */
-  pollFailures: number
-  /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */
-  notFoundStreak: number
+
+  // --- Pending sends, the host's queue and the in-flight model pick. ---
   pendingUsers: PendingUser[]
-  waiters: Array<() => void>
+  /**
+   * The pending input the owning host last reported for this Session.
+   *
+   * The queue is the remote Agent's own, so this is a read of that process rather
+   * than anything this log can produce: `pendingUsers` is the optimistic send
+   * bookkeeping and the `inbox` projection is what the remote has already spilled
+   * into its log. `undefined` means no read has succeeded — a draft with no remote
+   * Session, a host that cannot be asked, or one that answered before this runtime
+   * existed — and the reader then falls back to the projection.
+   *
+   * Refreshed by every poll and immediately after a queue mutation, because the
+   * dock must not show a guess in either direction.
+   */
+  pending: RemoteSessionPending | undefined
   /**
    * The model pick this mirror is forwarding but has not seen replayed yet.
    *
@@ -339,48 +366,8 @@ export interface MirrorRuntime {
    * runtime. Losing it costs one round trip, never a wrong transcript.
    */
   pendingSelection?: MirrorModelSelection
-  /**
-   * Remote seqs this mirror deliberately did not project.
-   *
-   * Two things land here: an event whose local append threw (a poison event
-   * must not freeze every later one), and a remote `turn/end` for a turn this
-   * mirror already closed itself. Both are consumed when remapping
-   * `sourceEventSeqs`, so an event citing a skipped seq degrades instead of
-   * pointing at a node that never existed.
-   */
-  skippedRemoteSeqs: Set<number>
-  /**
-   * Whether this runtime already reported a dropped `user/message`.
-   *
-   * A filtered event normally logs at debug, but a dropped *conversation*
-   * message is a different order of mistake: the replay filter decides what a
-   * non-human source means, and getting it wrong silently corrupts whatever
-   * projection folds that message — a goal round is the one that freezes the
-   * goal fold for good. The warning is therefore a warning, but once per
-   * runtime: a source the table forgot would otherwise print on every poll, and
-   * a log nobody can read is how the first occurrence stayed invisible.
-   */
-  noiseWarned: boolean
-  /**
-   * The latched-goal report was already sent for this runtime.
-   *
-   * The poll re-checks every tick and the projection never recovers on its own, so
-   * without this the user would get one toast per poll for a condition that has
-   * not changed. Reset only by a rebuild, which is a different runtime.
-   */
-  latchedGoalNoticed?: boolean
-  /**
-   * Local sequence of each projected `workspace/changes` event, and the turn it
-   * announced.
-   *
-   * The native change card is addressed by `(sessionId, seq)`, and that seq is
-   * the LOCAL one — the card reads it off the event it is rendering. The remote
-   * recorder, however, is addressed by its own seq, which the mirror does not
-   * keep in the local log. This map is the bridge: it records the pairing while
-   * the mapping is still fresh, so a later summary read can reverse it without
-   * scanning the whole log.
-   */
-  changesTurns: Map<number, number>
+
+  // --- Card de-duplication across the local and remote answer paths. ---
   /**
    * Remote question ids the host reported closed while the local card was up.
    *
@@ -414,20 +401,46 @@ export interface MirrorRuntime {
    * mapping exists rather than the ids being interchangeable.
    */
   approvalCalls: Map<string, string>
+
+  // --- Convergence and terminal states, plus once-per-runtime warnings. ---
   /**
-   * The pending input the owning host last reported for this Session.
+   * The last write of this mirror's record failed, and no later one has succeeded.
    *
-   * The queue is the remote Agent's own, so this is a read of that process rather
-   * than anything this log can produce: `pendingUsers` is the optimistic send
-   * bookkeeping and the `inbox` projection is what the remote has already spilled
-   * into its log. `undefined` means no read has succeeded — a draft with no remote
-   * Session, a host that cannot be asked, or one that answered before this runtime
-   * existed — and the reader then falls back to the projection.
+   * `mirrors.json` is what tells a later mount where the transcript had got to, so
+   * while this is set the record describes an older position than the runtime does.
+   * Two readers care. `#followStream` keeps following the remote instead of ending
+   * the stream on a write fault (a full disk must not stop the mirror), and
+   * `#detectDivergence` refuses to read "the cursor is behind the record" as proof
+   * the remote's log moved backwards — that conclusion stops the mirror for good,
+   * and it would be drawn from a file this side failed to write.
    *
-   * Refreshed by every poll and immediately after a queue mutation, because the
-   * dock must not show a guess in either direction.
+   * Cleared by the next write that lands.
    */
-  pending: RemoteSessionPending | undefined
+  persistDegraded: boolean
+  /** Consecutive poll failures; 0 after any poll the remote answered. */
+  pollFailures: number
+  /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */
+  notFoundStreak: number
+  /**
+   * Whether this runtime already reported a dropped `user/message`.
+   *
+   * A filtered event normally logs at debug, but a dropped *conversation*
+   * message is a different order of mistake: the replay filter decides what a
+   * non-human source means, and getting it wrong silently corrupts whatever
+   * projection folds that message — a goal round is the one that freezes the
+   * goal fold for good. The warning is therefore a warning, but once per
+   * runtime: a source the table forgot would otherwise print on every poll, and
+   * a log nobody can read is how the first occurrence stayed invisible.
+   */
+  noiseWarned: boolean
+  /**
+   * The latched-goal report was already sent for this runtime.
+   *
+   * The poll re-checks every tick and the projection never recovers on its own, so
+   * without this the user would get one toast per poll for a condition that has
+   * not changed. Reset only by a rebuild, which is a different runtime.
+   */
+  latchedGoalNoticed?: boolean
   /**
    * Set once the remote log is observed moving backwards.
    *

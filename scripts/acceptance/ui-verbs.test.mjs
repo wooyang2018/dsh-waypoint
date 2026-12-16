@@ -409,3 +409,88 @@ test('a same-host handoff makes the Web UI entry same-site for DSH', async t => 
     await new Promise(resolve => { opener.close(() => resolve(null)) })
   }
 })
+
+test('ui.popup waits for a steered placeholder window and remembers the URL for a second click', async t => {
+  const started = await launch()
+  skipWhenNoBrowser(started, t)
+  const target = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><body>WP-POPUP-OK</body></html>')
+  })
+  const opener = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><body><button id="go">go</button><button id="noop">noop</button></body></html>')
+  })
+  await new Promise(resolve => { target.listen(0, '127.0.0.1', () => resolve(null)) })
+  await new Promise(resolve => { opener.listen(0, '127.0.0.1', () => resolve(null)) })
+  const targetPort = /** @type {import('node:net').AddressInfo} */ (target.address()).port
+  const openerPort = /** @type {import('node:net').AddressInfo} */ (opener.address()).port
+  const destination = `http://127.0.0.1:${String(targetPort)}/deep/path`
+  try {
+    const context = await started.browser.newContext()
+    const page = await context.newPage()
+    await page.goto(`http://127.0.0.1:${String(openerPort)}/`)
+    await page.evaluate(url => {
+      const scope = /** @type {any} */ (globalThis)
+      scope.document.getElementById('go').onclick = () => {
+        const claimed = scope.window.open('', '_blank')
+        scope.setTimeout(() => { claimed.location.replace(url) }, 400)
+      }
+    }, destination)
+    /** @type {Record<string, unknown>} */
+    const scratch = {}
+    const popupVerb = UI_VERBS['ui.popup']
+    assert.ok(popupVerb !== undefined, 'the ui.popup verb must exist')
+    /** @param {string} selector @param {number} timeoutMs */
+    const invoke = (selector, timeoutMs) => popupVerb({
+      step: 'step1.ui.popup',
+      destination: 'local',
+      facts: /** @type {any} */ ({}),
+      state: /** @type {any} */ ({}),
+      requirements: /** @type {any} */ ({}),
+      checks: [],
+      args: { selector, contains: 'WP-POPUP-OK', timeoutMs },
+      scratch,
+      api: undefined,
+      hostLogPath: undefined,
+      page,
+      browser: started.browser,
+      outDir: process.cwd(),
+    })
+    const first = await invoke('#go', 5_000)
+    assert.equal(first.delivered, 'window')
+    assert.equal(first.url, destination)
+    assert.equal(first.contains, true)
+    assert.equal(first.sameAsPrevious, false)
+
+    const second = await invoke('#go', 5_000)
+    assert.equal(second.delivered, 'window')
+    assert.equal(second.url, destination)
+    assert.equal(second.sameAsPrevious, true)
+
+    const none = await invoke('#noop', 300)
+    assert.equal(none.delivered, 'none')
+    assert.equal(none.sameAsPrevious, false)
+
+    // A window that lands on Chromium's own failure page has not delivered an
+    // address. Counting that page as the previous URL would make two failed
+    // clicks compare equal, which is the false pass the verb exists to stop.
+    const closed = createServer()
+    await new Promise(resolve => { closed.listen(0, '127.0.0.1', () => resolve(null)) })
+    const closedPort = /** @type {import('node:net').AddressInfo} */ (closed.address()).port
+    await new Promise(resolve => { closed.close(() => resolve(null)) })
+    await page.evaluate(bad => {
+      const scope = /** @type {any} */ (globalThis)
+      scope.document.getElementById('noop').onclick = () => { scope.window.open(bad, '_blank') }
+    }, `http://127.0.0.1:${String(closedPort)}/`)
+    const failed = await invoke('#noop', 5_000)
+    assert.equal(failed.delivered, 'none')
+    assert.equal(failed.sameAsPrevious, false, 'an error page is not a repeated delivery')
+    assert.match(String(failed.url), /^(chrome-error:\/\/|$)/u)
+    await context.close()
+  } finally {
+    await started.browser.close()
+    await new Promise(resolve => { target.close(() => resolve(null)) })
+    await new Promise(resolve => { opener.close(() => resolve(null)) })
+  }
+})

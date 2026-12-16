@@ -568,11 +568,15 @@ export const UI_VERBS = {
    * to be armed **before** the click, or the popup lands while nothing is
    * listening and the step times out on a delivery that already happened.
    *
-   * A profile whose sidebar carries the page inside the same document produces
-   * no popup at all. That is a legitimate outcome, so `args.expect: "tab"` (the
-   * default `"auto"`) is answered with `delivered: "sidebar"` **only** when the
-   * address appears in an iframe of the same page; anything else is a failure to
-   * deliver, which is what the assertion is for.
+   * A carrier that opens a new window may hand it a blank placeholder before it
+   * knows the address and steer it afterwards, so the returned URL is read after
+   * the navigation lands. A carrier that has no popup — a sidebar iframe or the
+   * desktop shell's external handoff — reports `delivered: "none"`; those carriers
+   * have their own verbs (`ui.open-web-ui`) and are not judged here.
+   *
+   * The URL this click delivered is kept in `scratch.popupUrl`, so a second click
+   * of the same link can assert `sameAsPrevious` without the scenario pinning the
+   * random loopback port the plugin chose.
    */
   'ui.popup': async context => {
     if (context.page === undefined) throw new Error('ui.popup needs the ui driver')
@@ -580,14 +584,12 @@ export const UI_VERBS = {
     const locator = target(context, context.args)
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 30_000
     const wanted = String(context.args.contains ?? '')
-    const before = new Set(context.browser?.contexts().flatMap(item => item.pages().map(entry => entry.url())) ?? [])
+    const beforePages = new Set(context.browser?.contexts().flatMap(item => item.pages()) ?? [])
 
-    const handed = page.waitForEvent('popup', { timeout: timeoutMs }).then(async popup => {
-      // A popup that is still `about:blank` when the event fires is one the click
-      // claimed before it knew the address; give the navigation a moment to land.
-      await popup.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {})
-      return popup
-    }).catch(() => undefined)
+    /** @type {import('@playwright/test').Page | undefined} */
+    let popup
+    page.waitForEvent('popup', { timeout: timeoutMs }).then(opened => { popup = opened })
+      .catch(() => {})
 
     const clicked = await locator.click({ timeout: 30_000 }).then(() => true).catch(error => {
       context.checks.push({
@@ -599,40 +601,99 @@ export const UI_VERBS = {
       })
       return false
     })
-    if (!clicked) return { clicked: false, delivered: 'none', url: '', text: '', contains: false }
-
-    const popup = await handed
-    const deadline = Date.now() + timeoutMs
-    // A delivery this run did not open a popup for may have happened in a tab
-    // the context already owned (a claimed window is reused on a second click).
-    const others = context.browser === undefined ? [] : context.browser.contexts().flatMap(item => item.pages())
-    while (popup === undefined && Date.now() < deadline) {
-      const fresh = others.find(entry => !before.has(entry.url()) && entry.url() !== 'about:blank')
-      if (fresh !== undefined) break
-      await new Promise(done => setTimeout(done, 250))
+    if (!clicked) {
+      return { clicked: false, delivered: 'none', url: '', text: '', contains: false, sameAsPrevious: false }
     }
 
-    const target_page = popup ?? others.find(entry => !before.has(entry.url()) && entry.url() !== 'about:blank')
-    const url = target_page?.url() ?? ''
-    const text = target_page === undefined ? '' : (await target_page.innerText('body').catch(() => '')).slice(0, 4_000)
-    const delivered = target_page === undefined ? 'none' : 'window'
+    const deadline = Date.now() + timeoutMs
+    /**
+     * Whether a window's URL is the address this click delivered. A placeholder
+     * (`about:blank`) and Chromium's own failure page (`chrome-error://…`) are
+     * not: treating the failure page as an address made two failed deliveries
+     * look like the same page.
+     * @param {string} value
+     * @returns {boolean}
+     */
+    const resolvedUrl = value => /^https?:\/\//iu.test(value)
+    /** @type {import('@playwright/test').Page | undefined} */
+    let targetPage
+    /** @type {string} */
+    let url = ''
+    /** The last URL any candidate showed, even one that is not a delivery. */
+    /** @type {string} */
+    let observedUrl = ''
+    /** @type {string} */
+    let text = ''
+    for (;;) {
+      // A delivery this run did not open a popup for may have happened in a tab
+      // the context already owned (a claimed window is reused on a second click).
+      const fresh = context.browser === undefined
+        ? []
+        : context.browser.contexts().flatMap(item => item.pages())
+          .filter(entry => !beforePages.has(entry))
+      const candidates = popup === undefined ? fresh : [popup, ...fresh.filter(entry => entry !== popup)]
+      const resolved = candidates.find(entry => resolvedUrl(entry.url()))
+      if (resolved !== undefined) {
+        targetPage = resolved
+        url = resolved.url()
+        observedUrl = url
+        // Body text arrives after the address; wait for it only when the scenario
+        // asked for a sentence, so a blank placeholder is not mistaken for the page.
+        if (wanted === '') break
+        text = (await resolved.innerText('body').catch(() => '')).slice(0, 4_000)
+        if (text.includes(wanted)) break
+      } else if (candidates.length > 0) {
+        // Keep the placeholder as the page to report if no address ever lands.
+        const fallback = candidates[0]
+        if (fallback !== undefined) {
+          targetPage = fallback
+          observedUrl = fallback.url()
+        }
+      }
+      if (Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 250))
+    }
+    const delivered = targetPage === undefined || !resolvedUrl(url) ? 'none' : 'window'
+    if (delivered === 'window') {
+      const previous = context.scratch.popupUrl
+      context.scratch.popupUrl = url
+      const sameAsPrevious = typeof previous === 'string' && previous !== '' && previous === url
+      exact(
+        context.checks,
+        `${context.step}.core.delivered`,
+        'the click delivered the address somewhere this run can observe',
+        true,
+        redact(url).slice(0, 200),
+      )
+      const contains = wanted !== '' && text.includes(wanted)
+      if (wanted !== '') {
+        exact(
+          context.checks,
+          `${context.step}.core.contains`,
+          `the delivered page contains ${JSON.stringify(wanted)}`,
+          contains,
+          contains ? 'found' : `body did not contain it: ${JSON.stringify(text.slice(0, 200))}`,
+        )
+      }
+      return { clicked, delivered, url, text, contains, sameAsPrevious }
+    }
     exact(
       context.checks,
       `${context.step}.core.delivered`,
       'the click delivered the address somewhere this run can observe',
-      delivered === 'window',
-      delivered === 'window' ? redact(url).slice(0, 200) : 'no popup and no new page appeared',
+      false,
+      observedUrl === ''
+        ? 'no popup and no new page appeared'
+        : `the window landed on ${JSON.stringify(observedUrl.slice(0, 200))}, not an http(s) address`,
     )
-    if (wanted !== '') {
-      exact(
-        context.checks,
-        `${context.step}.core.contains`,
-        `the delivered page contains ${JSON.stringify(wanted)}`,
-        text.includes(wanted),
-        text.includes(wanted) ? 'found' : `body did not contain it: ${JSON.stringify(text.slice(0, 200))}`,
-      )
+    return {
+      clicked,
+      delivered: 'none',
+      url: observedUrl,
+      text: '',
+      contains: false,
+      sameAsPrevious: false,
     }
-    return { clicked, delivered, url, text, contains: wanted !== '' && text.includes(wanted) }
   },
 
   /**

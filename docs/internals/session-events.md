@@ -333,4 +333,3 @@ runtime.record.lastSeq = event.seq + 1
 - 下行提示、命名空间分类、审批桥与提问桥、斜杠菜单：[session-adapters.md](session-adapters.md)
 - 协议权威（`session/not-live`、游标规则、数值边界）：[protocol.md](protocol.md#101-游标规则)
 - 被架构决定的边界（本页三个"停"的后果在架构页那张表里）：[architecture.md](architecture.md#4-被架构决定的边界)
-- 路径归属与锚点（冷会话的 `cwd` 为什么是空的）：[mirror-host-resolution.md](mirror-host-resolution.md)

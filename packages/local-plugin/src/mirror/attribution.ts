@@ -1,7 +1,7 @@
 /**
  * Path attribution: which host, and which workspace, a path belongs to.
  *
- * Three layers, and the order is the rule (`docs/internals/mirror-host-resolution.md`): a
+ * Three layers, and the order is the rule (`mirror/path-owner.ts`): a
  * real workspace claims the path, or two tie and only the Session can settle it,
  * or no real workspace names it and the Session's own host answers through any
  * record. An ungrouped home exists to host Sessions the host leaves outside
@@ -527,7 +527,7 @@ export class WorkspaceAttribution {
   /**
    * The host to attribute a remote path to, for work done on a Session's behalf.
    *
-   * Three layers, in the order `docs/internals/mirror-host-resolution.md` fixes:
+   * Three layers, in the order `mirror/path-owner.ts` fixes:
    *
    * 1. One real workspace claims the path — exact root first, then the longest
    *    enclosing one. That answer wins outright; a Session on another host that

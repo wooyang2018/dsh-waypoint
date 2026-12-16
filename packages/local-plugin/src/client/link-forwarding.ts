@@ -249,8 +249,16 @@ function anchorFrom(event: MouseEvent): Element | null {
  * know whether `openTab` will find a `browser` type in this profile.
  */
 function readCarrier(ctx: Context, newTab: boolean): ForwardCarrier {
-  const face = ctx as unknown as { sidebarRight?: unknown; sidebarRightTabs?: unknown }
-  return { sidebar: face.sidebarRight, tabs: face.sidebarRightTabs, newTab }
+  // `sidebarRight` is not in this plugin's inject list, and Cordis throws on a
+  // property read of an uninjected service ("cannot get property ... without
+  // inject"). That throw was the whole click: it happened before
+  // `preventDefault()`, so the browser opened the raw remote address and no
+  // forward was ever published. `ctx.get` is the non-injecting lookup.
+  return {
+    sidebar: ctx.get('sidebarRight'),
+    tabs: ctx.get('sidebarRightTabs'),
+    newTab,
+  }
 }
 
 /**

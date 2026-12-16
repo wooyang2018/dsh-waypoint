@@ -431,5 +431,4 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 - [上行事件与压缩](session-events.md) —— 两条流加一个 poll、游标推进、空洞的五种状态、序号映射为什么落盘；
 - [会话适配器](session-adapters.md) —— 命名空间分类：什么转发、什么拒绝、什么留本地；
 - [远端工作区](workspaces.md) —— 锚点、同步 pass、三种状态、移除与恢复；
-- [镜像路径的主机归属](mirror-host-resolution.md) —— 为什么一个远端路径不能反推主机；
 - [踩坑记录与历史决策](../contributing/pitfalls.md) —— 已经修掉的相关坑，以及被否掉的替代方案。

@@ -564,13 +564,13 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 ### 会话目录：为什么一个菜单需要远端
 
-镜像会话的 `/` 菜单由**本地** Host 回答：浏览器调 `ctx.remote.commands.list` 与 `ctx.remote.skills.list`，它们解析到由作用域 registry 层支撑的 Host 服务。镜像门面 Agent 刻意不带 preset 绑定，而 Web 表面把 preset 拥有的行（`command-goal`、`command-compact`、`plan-mode`、`skill-filesystem`）留在 host 平面之外，所以那些层里没有可显示的东西。注册只存在于远端 Agent 的组合里，本地这一侧无法复现。
+镜像会话的 `/` 菜单由**远端** Host 回答：浏览器调 `ctx.remote.commands.list` 与 `ctx.remote.skills.list`，它们解析到由作用域 registry 层支撑的本地 Host 服务；镜像门面 Agent 刻意不带 preset 绑定，而 Web 表面把 preset 拥有的行（`command-goal`、`command-compact`、`plan-mode`、`skill-filesystem`）留在 host 平面之外，所以本地那些层里没有可显示的东西。注册只存在于远端 Agent 的组合里，本地这一侧无法复现，适配器把这两个读转发给拥有该会话的主机。
 
 两项能力把关这个答案，它们分开是因为失败方式不同：
 
 | 能力 | 路由 | 为什么单独 |
 |---|---|---|
-| `session.catalog` | `POST /catalog/commands`、`POST /catalog/skills` | 列出一堆跑不了的命令的菜单仍然可读，而没有这条路由的 agent 必须保留本地答案，而不是给一个空菜单 |
+| `session.catalog` | `POST /catalog/commands`、`POST /catalog/skills` | 列出一堆跑不了的命令的菜单仍然可读；镜像会话上没有这条路由的 agent 被具名拒绝，而不是保留本地答案 |
 | `session.command` | `POST /commands/execute` | 一条 agent 跑不了的转发命令是用户已经承诺之后才发现的死胡同，所以执行单独协商 |
 
 **寻址。** 两条目录路由都只接受一种形状：
@@ -594,9 +594,9 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 | 能力 | 路由 | 为什么单独 |
 |---|---|---|
-| `file.references` | `POST /file-references` | 答案是一个 provider 的前缀查询，不是文件面板的有界搜索。早于该路由的 agent 保留本地菜单，客户端只能通过委派到达它 |
+| `file.references` | `POST /file-references` | 答案是一个 provider 的前缀查询，不是文件面板的有界搜索。镜像会话上没有这条路由的 agent 被具名拒绝；没有会话 id、非镜像与草稿走原装实现 |
 
-**失败时委派，而不是空答。** 一个菜单是对"存在什么"的断言。空列表意味着"这个项目没有文件"，那是对远端工作区的一个假陈述，而且是用户会据以行动的那种，所以一次失败的远端读保留本地答案并记下主机。本地列表也是错的，但错得可见：那些路径之后不会出现在远端会话的日志里。这也是没组合 provider 的主机答 `request/invalid` 而不是空菜单的原因。
+**失败时拒绝，而不是空答或本地列表。** 一个菜单是对"存在什么"的断言，空列表意味着"这个项目没有文件"，那是对远端工作区的一个假陈述，而且是用户会据以行动的那种。一次失败的远端读记下主机并以具名错误拒绝，不列出本机文件；没组合 provider 的主机答 `request/invalid`，被映射成同一类具名拒绝，而一个真的空工程仍然是空列表。
 
 **归属决定，而不是拼写。** 从远端菜单选的路径与本机选的路径可以是同一个字符串——`/srv/proj/README.md` 既是远端自己的路径，也是这台机器能拼出来的一个——所以本地这一侧（`RemoteMirrorService.#resolveTextReferences`）问的是哪台机器拥有这个路径，而不是解析它：
 
@@ -606,7 +606,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 "这台机器能否持有它"的回退测试是一个形状测试（`isLocalAbsolutePath`）：`C:\…` 与 `\\…` 在任何平台上，`/…` 只在本地平台是 POSIX 时。于是 Windows 客户端永不改写 `/…` 引用——代价是 `@` 无法从 Windows 转发一个本地 POSIX 路径，这由暂存附件覆盖。
 
-**这个能力是编译期的，不是探测。** 一个 profile 是否挂载 `dsh-file-reference` 是那个 profile 的属性，而每次查询都问一次会让每一次击键付一个往返。所以没有 provider 的主机看起来就像一个项目为空的主机；委派式回退与它的告警才是让这一点保持可见的东西。
+**这个能力是编译期的，不是探测。** 一个 profile 是否挂载 `dsh-file-reference` 是那个 profile 的属性，而每次查询都问一次会让每一次击键付一个往返。所以没有 provider 的主机在运行时只能从答回的 `request/invalid` 认出；具名拒绝与警告日志才是让这一点保持可见的东西。
 
 ## 17. 数值边界
 

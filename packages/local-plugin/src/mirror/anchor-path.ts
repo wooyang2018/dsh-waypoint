@@ -22,7 +22,7 @@
  * @module dsh-waypoint/mirror/anchor-path
  */
 
-import { posix as remotePath } from 'node:path'
+import { posix, posix as remotePath } from 'node:path'
 
 import { canonicalPath } from './util.ts'
 
@@ -129,6 +129,29 @@ export function belowAnchor(anchor: string, remoteRoot: string, cwd: string): st
   if (normalized === base) return remoteRoot
   if (!normalized.startsWith(`${base}/`)) return normalized
   return remotePath.join(remoteRoot, normalized.slice(base.length + 1))
+}
+
+/**
+ * The path of `candidate` below `anchor`, or undefined when it is not inside it.
+ *
+ * Both spellings are POSIX-normalized before comparison and parent segments are
+ * resolved, so `/anchor/../outside` and `C:\anchor\..\outside` are refused
+ * instead of escaping the anchor through a string-prefix check. The result is
+ * empty when the candidate is the anchor itself, and uses `/` as its separator.
+ *
+ * @param anchor - the containing local directory.
+ * @param candidate - the local directory to place below it.
+ * @returns the relative path below the anchor, or undefined when it is outside.
+ */
+export function relativeBelowAnchor(anchor: string, candidate: string): string | undefined {
+  const base = posix.normalize(toPosix(anchor)).replace(/\/+$/u, '') || '/'
+  const target = posix.normalize(toPosix(candidate))
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  if (target !== base && !target.startsWith(prefix)) return undefined
+  if (target === base) return ''
+  const relative = target.slice(prefix.length)
+  if (relative.split('/').includes('..')) return undefined
+  return relative
 }
 
 /**

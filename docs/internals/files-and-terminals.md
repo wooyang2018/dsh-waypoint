@@ -27,7 +27,7 @@
 
 **工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `working-directory/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
 
-`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和太老、没有这条路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——[mirror-host-resolution.md](mirror-host-resolution.md) 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
+`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和太老、没有这条路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
 
 那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是可选的，好让更老的 agent 依然可读，而适配器把缺失的值读成 `file`——它一直给出的答案——而不是从沉默里编出一个目录来。
 
@@ -35,7 +35,7 @@
 
 **`@` 菜单是同一个 cwd 问题，但由一个 provider 而不是服务来回答。** 浏览器的 `@` 源调 `ctx.remote.fileReferences.list`，解析到 Host 的 `sessionFileReferences` 服务，再从那里到组合出来的 `fileReferences` provider——`dsh-file-reference-local`，用 `node:fs` 走**本机**的树。cwd 正确在这里不够：`WorkspaceFileSearch` 从不走 `ctx.fs`，没有层可以拦，所以即使 §1 的工作目录修复到位了，那次遍历读的还是错的磁盘。`installRemoteFileReferences`（`packages/local-plugin/src/remote/file-references.ts`）替换那个服务上的 `list`，与 `packages/local-plugin/src/remote/` 里每个适配器用的是同一种实例补丁，把查询转发给拥有该会话的主机；远端跑的是它自己 Web UI 跑的那个 provider（`POST /file-references`，见 [protocol.md](protocol.md)）。本地不做任何重排、过滤或截断，返回的路径保持远端的写法——这正是选中的引用在那边仍然能解析的原因。
 
-两条规则让它安全。一次失败的远端读会**委派**给原生方法并记下主机名，因为空菜单等于断言"这个项目没有文件"，那是假的，而且很可能被当真。而本地 `#resolveTextReferences` 里的 `@` 改写按**所有权优先、写法其次**判断：会话自己远端工作区里的引用来自远端菜单，在所有客户端上作为文本传递；只有工作区不认领的才交给本机磁盘（`C:\…` 与 `\\…` 随处都算，`/…` 只在非 Windows 上算）。一个**未分组**会话——它的锚点不被任何工作区覆盖——退回用那个会话自己的远端根，因为它来自的菜单搜索的正是那个目录。在 POSIX 客户端上远端路径与本地路径形状相同，所以光看写法决定不了；这条规则在提示一侧的完整表述在 [session-adapters.md §6](session-adapters.md#6--的所有权规则)。
+两条规则让它安全。一次失败的远端读会记下主机名并以具名错误拒绝，因为空菜单等于断言"这个项目没有文件"，那是假的，而且很可能被当真，列出本机文件同样错。而本地 `#resolveTextReferences` 里的 `@` 改写按**所有权优先、写法其次**判断：会话自己远端工作区里的引用来自远端菜单，在所有客户端上作为文本传递；只有工作区不认领的才交给本机磁盘（`C:\…` 与 `\\…` 随处都算，`/…` 只在非 Windows 上算）。一个**未分组**会话——它的锚点不被任何工作区覆盖——退回用那个会话自己的远端根，因为它来自的菜单搜索的正是那个目录。在 POSIX 客户端上远端路径与本地路径形状相同，所以光看写法决定不了；这条规则在提示一侧的完整表述在 [session-adapters.md §6](session-adapters.md#6--的所有权规则)。
 
 **草稿态镜像的 `@` 菜单仍然是本地的，这不是疏忽。** 旁边的 `/` 菜单能回答草稿，因为命令登记表只需要一个**作用域**——远端租用预设的组合，不创建任何东西（[session-adapters.md §9](session-adapters.md#9-斜杠菜单与命令执行)）。文件引用 provider 不是这样：它解引用的是一个真实 Agent（一个工作目录、一个项目根），不是一个作用域键，所以那条路由按会话 id 寻址，而草稿没有 id。与其为一个不存在的会话在远端主机上凭空造一个 Agent，草稿保留本机的菜单——表现为一份错的清单，而不是空清单。**冷**会话（日志在、Agent 未绑定）是中间情形：它答 `candidates: []`，这正是远端 Web UI 显示的。
 
@@ -86,7 +86,7 @@ return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 - `packages/local-plugin/src/remote/fs.ts` 为它自己铸造的目标（`wp-remote:` key）提供 `resolve`、`processPath`、`stat`、`lstat`、`readText`、`readBytes`、`readByteRange`、`listDir`。写操作不动：镜像会话的文件工具跑在远端主机上，把一次本地写路由过去，等于为同一批字节开出第二个互相竞争的权威。
 - `packages/local-plugin/src/remote/sandbox.ts` 对镜像工作区原样返回 argv。`confine` 会把 argv 包进一个**本地**执法程序——Windows job object 启动器、macOS `sandbox-exec`、bubblewrap——它在远端主机上不存在，而且描述的是错的文件系统。结果报 `enforcement: 'partial'` 而不是声称 `'full'`，因为关于那个远端检出，什么都没被验证过。
 
-**两个命名空间都必须被认出来，不能只认锚点。** 第一次检查会把 Git 打印出来的路径过一遍 `ctx.fs`，所以它一跑完，面板就在**远端**命名空间里工作：它 runner 的 `cwd` 是远端检出，每个变更文件都按相对它的路径读。只认本地锚点的拦截点因此在下一次调用就失效——`spawn` 看到一个它不认识的 POSIX `cwd`，委派给本地 provider，`resolve` 又把一条本地路径交给面板。`attributeRemotePath` in `packages/local-plugin/src/mirror/path-owner.ts` 就是回答这个的分层查找——先看认领该路径的工作区，再看最后一次解析出路径的会话，最后才看来源。`packages/local-plugin/src/remote/subprocess.ts` 直接调它（拿 `lastResolvedSession` 当会话证据），而 `packages/local-plugin/src/remote/fs.ts` 与 `packages/local-plugin/src/remote/sandbox.ts` 把同一套根路径测试与 `ownsMirroredRemotePath` 组合起来。[mirror-host-resolution.md](mirror-host-resolution.md) 写清了它们实现的规则。
+**两个命名空间都必须被认出来，不能只认锚点。** 第一次检查会把 Git 打印出来的路径过一遍 `ctx.fs`，所以它一跑完，面板就在**远端**命名空间里工作：它 runner 的 `cwd` 是远端检出，每个变更文件都按相对它的路径读。只认本地锚点的拦截点因此在下一次调用就失效——`spawn` 看到一个它不认识的 POSIX `cwd`，委派给本地 provider，`resolve` 又把一条本地路径交给面板。`attributeRemotePath` in `packages/local-plugin/src/mirror/path-owner.ts` 就是回答这个的分层查找——先看认领该路径的工作区，再看最后一次解析出路径的会话，最后才看来源。`packages/local-plugin/src/remote/subprocess.ts` 直接调它（拿 `lastResolvedSession` 当会话证据），而 `packages/local-plugin/src/remote/fs.ts` 与 `packages/local-plugin/src/remote/sandbox.ts` 把同一套根路径测试与 `ownsMirroredRemotePath` 组合起来。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释写清了它们实现的规则。
 
 ### 变更卡片通过 `ctx.workspaceChanges` 读
 
@@ -179,4 +179,4 @@ Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`pr
 
 终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
 
-相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[mirror-host-resolution.md](mirror-host-resolution.md)（一条路径归哪台主机）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[run.mjs](../../scripts/e2e-review/run.mjs)（`scripts/e2e-review/` 怎么跑）。
+相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[run.mjs](../../scripts/e2e-review/run.mjs)（`scripts/e2e-review/` 怎么跑）。

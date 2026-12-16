@@ -164,7 +164,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 镜像里 goal、Team 模式、job 读取或反馈该转发还是拒绝 | `src/remote/namespace-policy.ts`（分类）与 `src/remote/namespaces.ts`（适配器）（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 镜像的命令行要不要显示压缩卡片 | `isCompactionCheckpoint` / `localSpan` in `src/mirror/service.ts`；顺序要紧——先做 `surfaceOp` 重映射（[session-events.md](session-events.md#9-压缩卡片的重建)） |
 | 远端 dev server 端口 | `src/client/link-forwarding.ts`（点击）、`src/client/loopback-url.ts`（哪些地址算）、`publishPort` in `src/service.ts`、`host/ports/publish` in `src/host-api/`（[port-forwarding.md](port-forwarding.md)） |
-| 哪台机器持有模型 key | `#modelPathFor` in `src/service.ts`、`src/model/providers.ts`、`src/credentials/proxy.ts`（[model-credentials.md](model-credentials.md)） |
+| 哪台机器持有模型 key | `#modelPathFor` in `src/service.ts`、`src/model/providers.ts`、`src/credentials/proxy.ts`（[operations.md](../usage/operations.md#7-模型的凭据落点)） |
 | 设置页行为 | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
 | 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](../usage/configuration.md)） |
 
@@ -219,7 +219,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 这个类靠七段横幅定位；成员数和行数会随着改动漂移，核对时用 `grep` 而不是把它们写死在这段话里（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
-2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)
+2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 `mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释
 3. **Workspace and Session retirement** —— `remoteWorkspaceGone`、`#retireWorkspace`
 4. **Prompts, questions and approvals** —— `#sendPrompt`、`prompt`、`cancel`
 5. **Mounting and reconciliation** —— `#ensureWorkspace`、`#ensureMirrorOnce`
@@ -245,4 +245,4 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 
 `node scripts/test/test-sandbox.mjs` 是最小的可复现环境：它在一个隔离环境里构建并安装；本地测试工程见 [development.md](../contributing/development.md)，真实主机验收见 [acceptance.md](../contributing/acceptance.md)。
 
-相关页：[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[session-adapters.md](session-adapters.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)
+相关页：[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[session-adapters.md](session-adapters.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[protocol.md](protocol.md)、[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)

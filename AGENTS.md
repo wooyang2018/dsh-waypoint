@@ -357,17 +357,12 @@ The documents an agent reaches for while working in this repository:
 - `docs/internals/files-and-terminals.md` — how file listing, search, Git, the `@` menu and the PTY reach the
   remote machine.
 - `docs/internals/port-forwarding.md` — how a loopback link opens a remote dev server.
-- `docs/internals/model-credentials.md` — which machine holds the model key, and what the remote is told.
 - `docs/internals/protocol.md` — the wire contract: endpoints, envelopes, the error table, every
   route, the numeric bounds, and the machine-checked export inventory.
 - `docs/usage/configuration.md` — the single authoritative table of plugin and agent keys, with defaults.
 - `docs/usage/operations.md` — the operator's page: install, add a host, create a workspace,
   read the host card, and the full troubleshooting table.
 - `docs/usage/security.md` — the threat model and the hardening checklist.
-- `docs/internals/mirror-host-resolution.md` — how a remote absolute path is attributed to a
-  host, and why it never is: read this before touching
-  `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
-  a `cwd` into a host.
 - `docs/internals/local-state-ownership.md` — what a mirrored Session keeps locally, what a rebuild
   loses, the six conflict sources, and the questions to answer before adding local state.
 - `docs/contributing/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
@@ -383,8 +378,6 @@ The documents an agent reaches for while working in this repository:
 - `docs/contributing/pitfalls.md` — the fixed bugs, the measured-and-overturned conclusions, the rejected
   alternatives, and the knowingly-not-built list. Read it before changing a mechanism: the internals pages
   describe only the current implementation, so "we already tried that" lives here.
-- `docs/design/` — two Chinese design records kept because nothing else records their reasoning (the
-  command/catalog bridge and `@` file references). Read them for *why*.
 
 ## Deleting what looks dead
 

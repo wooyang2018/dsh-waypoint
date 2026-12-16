@@ -199,6 +199,47 @@ describe('compaction backfill on the replay path', () => {
     }
   })
 
+  it('records the appended prefix and drops the checkpoint when an append fails mid-span', async () => {
+    const test = harness()
+    const { local, localSessionId } = await mounted(test, TAIL)
+    try {
+      test.setEventPages(parent.sessionId, stage(spanEvents(SPAN.start, SPAN.end)))
+      test.setSnapshot(parent.sessionId, snapshotOf([
+        ...TAIL,
+        ...TX,
+        ...turn(11, 19, 'later'),
+      ]))
+      const originalAppend = local.append
+      local.append = (type, data, opts) => {
+        if (type === 'user/message' && JSON.stringify(data).includes('span-4')) {
+          throw new Error('disk full')
+        }
+        return originalAppend(type, data, opts)
+      }
+      await test.poll(parent.sessionId)
+
+      const runtime = test.service.runtimeForLocalSession(localSessionId)
+      assert.ok(runtime !== undefined)
+      const events = local.snapshotEvents()
+      assert.deepEqual(checkpointsOf(events), [],
+        'an incomplete span must never place a partial compaction card')
+      assert.equal(events.some(event => JSON.stringify(event.data).includes('span-4')), false,
+        'the failed append left nothing behind')
+      assert.ok(runtime.remoteToLocalSeq.has(SPAN.start),
+        'the prefix that did land stays mapped')
+      assert.equal(runtime.remoteToLocalSeq.has(SPAN.start + 1), false,
+        'the failed event is not mapped')
+      assert.deepEqual(runtime.backfilledSpans, [{ first: SPAN.start, last: SPAN.start }],
+        'only the whole appended prefix is recorded as proved')
+      assert.equal(runtime.record.localSeqAtLastSeq, local.seq,
+        'the record accounts for the prefix already in the transcript')
+      assert.match(test.warnings.join('\n'), /could not append backfilled remote/u,
+        'the failed append is reported')
+    } finally {
+      await dispose(test)
+    }
+  })
+
   it('requests only the missing sub-range when part of the span is already mapped', async () => {
     const test = harness()
     // A restored replay table covers the tail turn (remote 6–8). A checkpoint
