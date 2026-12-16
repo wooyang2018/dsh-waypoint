@@ -92,6 +92,6 @@ export interface SyncHostResult {
 
 ## 8. 不再指向任何东西的记录
 
-`#pruneDetachedSessions` 丢掉本地会话已经不存在的会话映射。内存里的 `ctx.sessions` 只含当前已加载的会话，所以对每一条内存未命中的映射，它都会先确认 DSH 的持久会话存档中也没有这个名字的 Session 目录（`#persistedSessionIdsOnDisk`）：未加载但仍在磁盘上的映射保留，磁盘读不到时一个也不剪；真正从内存和磁盘都消失的才移除，再把结果写回 `mirrors.json`。全部未命中和部分未命中都按同一规则处理，避免把未 hydrate 的注册表误读成用户删除了全部会话。被剪掉的记录是这个服务唯一会忘掉的东西；工作区其余的一切——锚点、标题、远端路径——都在 `mirrors.json` 里长期保留。
+`#pruneDetachedSessions` 丢掉本地会话已经不存在的会话映射。内存里的 `ctx.sessions` 只含当前已加载的会话，所以对每一条内存未命中的映射，它都会先确认 DSH 的持久会话存档中也没有这个名字的 Session 目录（`#persistedSessionIdsOnDisk`）：未加载但仍在磁盘上的映射保留，磁盘读不到时一个也不剪；真正从内存和磁盘都消失的才移除，再把结果写回 `mirrors.json`。全部未命中和部分未命中都按同一规则处理，避免把未 hydrate 的注册表误读成用户删除了全部会话。若冷映射的旧本地 id 已被 DSH 持久文件占据、又没有可复用的活动 Session，重新 seed 会给它一个新本地 id 并在本机归档旧投影；远端绑定仍以原键保留。被剪掉的记录是这个服务唯一会忘掉的东西；工作区其余的一切——锚点、标题、远端路径——都在 `mirrors.json` 里长期保留。
 
 相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](../usage/operations.md)（运维侧的添加与移除步骤）。

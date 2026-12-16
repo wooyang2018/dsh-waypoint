@@ -6859,8 +6859,22 @@ export class RemoteMirrorService {
       return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built)
     }
 
-    const localId = existing?.localSessionId
+    const recordedId = existing?.localSessionId
+    let localId = recordedId
       ?? (parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId)
+    let retireLocalId: string | undefined
+    if (recordedId !== undefined) {
+      // A mirror normally has no durable local transcript, but DSH can still
+      // have written the header (or an interrupted earlier attempt) for its id.
+      // `sessionData.create` refuses that id, so a cold mapping cannot be seeded
+      // under it again: the snapshot is authoritative, give the rebuilt mirror
+      // a fresh identity and archive the old projection once the new one mounts.
+      const persisted = await this.#persistedSessionIdsOnDisk()
+      if (persisted?.has(recordedId) === true) {
+        localId = `session-${randomUUID()}`
+        retireLocalId = recordedId
+      }
+    }
     const session = await this.#createSeeded(context, localId, built, parentLocalId)
     if (session === undefined) return undefined
     const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
@@ -6879,6 +6893,15 @@ export class RemoteMirrorService {
         remoteSessionId: remote.sessionId,
         turn,
       })
+    }
+    if (retireLocalId !== undefined) {
+      await this.#archive(retireLocalId as SessionId)
+      this.#log.info(
+        'dsh-waypoint: gave cold mirror %s a fresh local id %s and archived %s',
+        remote.sessionId,
+        localId,
+        retireLocalId,
+      )
     }
     this.#log.info(
       'dsh-waypoint: mirrored remote session %s as local %s',
@@ -7383,6 +7406,7 @@ export class RemoteMirrorService {
         }
       : {
           ...existing,
+          localSessionId: localId,
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
