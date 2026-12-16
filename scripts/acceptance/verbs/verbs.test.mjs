@@ -5,7 +5,7 @@
  * claimed by two registries: the later spread wins, and a scenario that names the
  * verb still finds *a* verb under that name.
  *
- * @module scripts/acceptance/verbs.test
+ * @module scripts/acceptance/verbs/verbs.test
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -51,11 +51,11 @@ test('the collision check names the key it would lose', () => {
  * One `env.certify` run over a host description, returning its checks.
  *
  * @param {Array<{ pid: string, home: string, cwd: string }>} processes
- * @param {import('./env.mjs').Requirements} [requirements]
- * @returns {Promise<import('./checks.mjs').Check[]>}
+ * @param {import('../env.mjs').Requirements} [requirements]
+ * @returns {Promise<import('../checks.mjs').Check[]>}
  */
 async function certifyWith(processes, requirements = {}) {
-  /** @type {import('./checks.mjs').Check[]} */
+  /** @type {import('../checks.mjs').Check[]} */
   const checks = []
   const certify = CORE_VERBS['env.certify']
   assert.ok(certify !== undefined, 'the certify verb must exist')

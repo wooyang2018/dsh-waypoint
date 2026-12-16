@@ -105,7 +105,7 @@ describe('declared baseline rewrites', () => {
       'packages/installer/src/options.ts': "let dshVersion = '1.0.0'\n--dsh-version @deepseek-ai/dsh version (default: 1.0.0)\n",
       'packages/local-plugin/src/remote/provisioner.ts': "const FALLBACK_REMOTE_DSH_VERSION = '1.0.0'\n",
       'scripts/dev/capture-stock-shapes.mjs': "const DEFAULT_VERSION = '1.0.0'\n",
-      'scripts/test/provision-host-agent.mjs': "dshVersion: process.env.WP_PROVISION_DSH ?? '1.0.0',\n",
+      'scripts/dev/provision-host-agent.mjs': "dshVersion: process.env.WP_PROVISION_DSH ?? '1.0.0',\n",
       'packages/local-plugin/src/remote/namespace-policy.ts':
         ' * The Agent-addressed Remote namespaces a DSH `1.0.0` host exposes.\n',
       'README.md': '| [DSH](https://github.com/deepseek-ai/deepseek-harness) | '

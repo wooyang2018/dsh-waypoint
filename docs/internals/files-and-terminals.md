@@ -174,9 +174,9 @@ Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`pr
 |---|---|---|
 | 文件树、预览、搜索 | `test/node/remote-fs.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
 | `@` 菜单 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts` | **没有验收场景**：候选来自远端 fixture 目录这件事只由单元测试证明，还没有一条真主机场景敲 `@` 并读到那棵远端树 |
-| Git / 变更卡片 | 无（适配器不认识的服务调用会抛） | `scripts/e2e-review/`：对着一个有真实 pending 变更的 checkout 驱动 Forge 面板自己的代码。它抓到过两个所有单元测试都放过的缺陷，也**不在** `pnpm test` 里 |
+| Git / 变更卡片 | `test/node/remote-fs.test.ts`、`test/node/remote-subprocess.test.ts`、`test/node/remote-workspace-changes.test.ts` | **没有真实主机证据**：见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口) |
 | 终端 | `test/node/remote-terminal-controller.test.ts` | `terminal-remote`（提示符停在远端路径、标题带 `Remote · `）与 `terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`） |
 
 终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
 
-相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[run.mjs](../../scripts/e2e-review/run.mjs)（`scripts/e2e-review/` 怎么跑）。
+相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[open-items.md](../contributing/open-items.md#验收覆盖的缺口)（没有真实主机证据的行为）。

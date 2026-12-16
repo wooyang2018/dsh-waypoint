@@ -25,13 +25,13 @@
  * it is `host.disconnect` / `host.connect`: the same refusals a user meets when
  * their host is down, produced by taking it down.
  *
- * @module scripts/acceptance/fault-verbs
+ * @module scripts/acceptance/verbs/fault-verbs
  */
 import { readFileSync } from 'node:fs'
-import { exact } from './checks.mjs'
-import { remoteHomeExpression, sshRun } from './env.mjs'
+import { exact } from '../checks.mjs'
+import { remoteHomeExpression, sshRun } from '../env.mjs'
 import { field, requireApi } from './verb-context.mjs'
-import { redact } from './redact.mjs'
+import { redact } from '../redact.mjs'
 
 /**
  * @typedef {import('./verbs.mjs').VerbContext} VerbContext

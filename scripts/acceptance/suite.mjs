@@ -34,6 +34,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
+import { parseArgs } from '../lib/args.mjs'
 import { BuildPreparationError, prepareAcceptanceArtifact } from './build.mjs'
 import { redact, redactDeep } from './redact.mjs'
 
@@ -46,29 +47,6 @@ const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
  * @property {string} title
  * @property {{ driver?: string, model?: boolean }} [requires]
  */
-
-/**
- * One `--flag value` pair parser, same shape as the runner's.
- *
- * @param {readonly string[]} argv
- * @returns {Record<string, string | boolean>}
- */
-function parseArgs(argv) {
-  /** @type {Record<string, string | boolean>} */
-  const parsed = {}
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index]
-    if (token === undefined || !token.startsWith('--')) continue
-    const next = argv[index + 1]
-    if (next === undefined || next.startsWith('--')) {
-      parsed[token.slice(2)] = true
-      continue
-    }
-    parsed[token.slice(2)] = next
-    index += 1
-  }
-  return parsed
-}
 
 /**
  * Every scenario on disk, by id.

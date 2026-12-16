@@ -28,9 +28,9 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /** The two sides of the wire this check compares. */
 const SIDES = {
@@ -149,7 +149,7 @@ export function duplications(local = undefined, agent = undefined) {
   return problems
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const problems = duplications()
   if (problems.length > 0) {
     console.error(`limit duplication: ${String(problems.length)} value(s) declared twice:`)

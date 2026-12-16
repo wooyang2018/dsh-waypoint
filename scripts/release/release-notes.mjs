@@ -14,8 +14,8 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 const CHANGELOG = join(repoRoot, 'CHANGELOG.md')
 
@@ -99,7 +99,7 @@ export function changelogSection(version, text) {
 
 // CLI: print the section for the manifest version, or fail loudly. Guarded so
 // `release-preflight.mjs` can import the functions without exiting.
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const { version } = readManifest(join(repoRoot, 'packages', 'local-plugin'))
   const result = changelogSection(version)
   if (!result.ok) {

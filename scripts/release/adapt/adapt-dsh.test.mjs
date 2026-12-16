@@ -11,9 +11,9 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { repoRoot } from '../lib/paths.mjs'
+import { repoRoot } from '../../lib/paths.mjs'
 
-const CLI = join(repoRoot, 'scripts', 'release', 'adapt-dsh.mjs')
+const CLI = join(repoRoot, 'scripts', 'release', 'adapt', 'adapt-dsh.mjs')
 
 /** @param {string[]} args */
 function run(args) {

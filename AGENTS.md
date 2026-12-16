@@ -263,8 +263,8 @@ moving the version (run `node scripts/check/check-dsh-version.mjs` in place of r
 places), what each compatibility failure means, and the baseline-move traps — lives in
 [docs/contributing/adapting-to-dsh-releases.md](docs/contributing/adapting-to-dsh-releases.md).
 
-For a bump use `node scripts/release/adapt-dsh.mjs check <version> [--probe]` and then
-`node scripts/release/adapt-dsh.mjs bump <version>`; the tool moves the mechanical pins and reports
+For a bump use `node scripts/release/adapt/adapt-dsh.mjs check <version> [--probe]` and then
+`node scripts/release/adapt/adapt-dsh.mjs bump <version>`; the tool moves the mechanical pins and reports
 what needs judgement, while source compatibility, copy strings, method lists, support ranges, tags,
 and real-host acceptance remain an agent's or maintainer's decision.
 
@@ -387,7 +387,7 @@ consequence that shows the deletion is safe; a reference search alone is not a c
 ## Scripts
 
 `scripts/` is type-checked and tested like the packages: `scripts/tsconfig.json` runs `allowJs` +
-`checkJs` over the directory (except generated `e2e-review/adapters`), and `scripts/**/*.test.mjs` and
+`checkJs` over the directory, and `scripts/**/*.test.mjs` and
 `scripts/**/*.test.ts` run under `node --test`. The root `pnpm typecheck` and `pnpm test` include
 both; `pnpm -r typecheck` and `pnpm -r test` do **not**, because `pnpm -r` skips the root package. CI
 runs the root form for that reason.

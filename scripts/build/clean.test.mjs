@@ -29,8 +29,7 @@ describe('clean.mjs flag parsing', () => {
     // while making the import inert. Asserted against the source, since the only
     // other way to observe it is to delete the tree.
     const source = readFileSync(join(import.meta.dirname, 'clean.mjs'), 'utf8')
-    assert.match(source, /if \(process\.argv\[1\] !== undefined/u)
-    assert.match(source, /pathToFileURL\(process\.argv\[1\]\)\.href === import\.meta\.url/u)
+    assert.match(source, /if \(isMain\(import\.meta\.url\)\)/u)
   })
 
   it('reads the two flags it documents', () => {

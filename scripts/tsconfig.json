@@ -13,8 +13,5 @@
   "include": [
     "**/*.mjs",
     "**/*.ts"
-  ],
-  "exclude": [
-    "e2e-review/adapters"
   ]
 }

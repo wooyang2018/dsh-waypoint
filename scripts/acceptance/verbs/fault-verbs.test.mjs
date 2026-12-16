@@ -13,7 +13,7 @@
  * this module generates. These cases cost nothing and cannot flake, which is why
  * they exist instead of a scenario that needs two cooperating clients.
  *
- * @module scripts/acceptance/fault-verbs.test
+ * @module scripts/acceptance/verbs/fault-verbs.test
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

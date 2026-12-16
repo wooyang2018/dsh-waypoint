@@ -37,22 +37,37 @@
  * asserts that no two registries claim the same key, so a duplicate fails at
  * import instead of silently overriding.
  *
- * @module scripts/acceptance/verbs
+ * @module scripts/acceptance/verbs/verbs
  */
-import { exact, skipped } from './checks.mjs'
-import { readAgentState, remoteHomeExpression } from './env.mjs'
-import { sshRun } from './env.mjs'
+import { exact, skipped } from '../checks.mjs'
+import { readAgentState, sshRun } from '../env.mjs'
 import { FAULT_VERBS } from './fault-verbs.mjs'
 import { FORWARD_VERBS } from './forward-verbs.mjs'
-import { redact } from './redact.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
-import { requireApi } from './verb-context.mjs'
+import {
+  agentRoute,
+  pollRemote,
+  remoteSessionIdFor,
+  requireApi,
+  requireArg,
+  requirePathBasename,
+  safeRemotePath,
+} from './verb-context.mjs'
+import {
+  countAttachments,
+  countPrompts,
+  countQuestionResults,
+  isRecord,
+  lastEventData,
+  lastEventSeq,
+  lastGoalChange,
+} from '../session-events.mjs'
 
 /**
- * @typedef {import('./checks.mjs').Check} Check
- * @typedef {import('./env.mjs').EnvFacts} EnvFacts
- * @typedef {import('./env.mjs').AgentState} AgentState
- * @typedef {import('./env.mjs').Requirements} Requirements
+ * @typedef {import('../checks.mjs').Check} Check
+ * @typedef {import('../env.mjs').EnvFacts} EnvFacts
+ * @typedef {import('../env.mjs').AgentState} AgentState
+ * @typedef {import('../env.mjs').Requirements} Requirements
  */
 
 /**
@@ -73,7 +88,7 @@ import { requireApi } from './verb-context.mjs'
  *   Every reader takes `args.<name>` first, so a scenario can override what the
  *   previous step recorded; `compare: true` / `useNew` / `blank` are the three
  *   arguments that choose between those sources.
- * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui`/`desktop` drivers.
+ * @property {import('../drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui`/`desktop` drivers.
  * @property {import('@playwright/test').Page | undefined} page Present under `ui` (a browser) and `desktop` (the shell).
  * @property {import('@playwright/test').Browser | undefined} [browser] The Playwright handle
  *   behind `page`. A verb that captures what a click opened needs the context, not
@@ -101,171 +116,6 @@ import { requireApi } from './verb-context.mjs'
  * @typedef {(context: VerbContext) => Promise<Record<string, unknown>>} Verb
  */
 
-/**
- * The remote Session a step should act on.
- *
- * `args.sessionId` wins; `useNew` selects the one `session.awaitNew` recorded; the
- * rest of the time it is the Session `session.create` created. `session.prompt` and
- * `mirror.lookup` read `scratch.remoteSessionId` directly instead: they must not
- * treat "whatever ran last" as "the Session I meant".
- *
- * @param {VerbContext} context
- * @returns {string} the id, or `''` when nothing recorded one.
- */
-function remoteSessionIdFor(context) {
-  return String(
-    context.args.sessionId
-    ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
-    ?? '',
-  )
-}
-
-/**
- * A step argument as a non-empty string.
- *
- * @param {unknown} value
- * @param {string} label
- * @returns {string}
- */
-function requireArg(value, label) {
-  if (typeof value !== 'string' || value === '') throw new Error(`scenario is missing ${label}`)
-  return value
-}
-
-/**
- * The title a workspace registered at this path gets when the Host mints one.
- *
- * The Host names a workspace after its directory, which is the name every scenario
- * then looks the row up by. Reusing a registration has to agree with that, or the two
- * paths through `workspace.create` produce rows with different names.
- *
- * @param {string} path Remote absolute directory.
- * @returns {string}
- */
-function requirePathBasename(path) {
-  const name = path.replace(/\/+$/u, '').split('/').pop() ?? ''
-  if (name === '') throw new Error(`a remote path needs a directory name: ${JSON.stringify(path)}`)
-  return name
-}
-
-/**
- * A remote absolute path safe to place in a shell word.
- *
- * The paths come from the runner, but this is the one place a scenario string
- * reaches a remote shell, so the shape is checked rather than trusted.
- *
- * @param {string} path
- * @returns {string}
- */
-function safeRemotePath(path) {
-  if (!/^\/[A-Za-z0-9._/-]{1,200}$/u.test(path)) throw new Error(`refusing an unsafe remote path: ${JSON.stringify(path)}`)
-  return path
-}
-
-/**
- * Poll a remote read until it settles, tolerating a request that fails in flight.
- *
- * `timeoutMs` on the polling verbs means "how long may this take", not "how long
- * until the first error ends it" — and the difference is what made three verbs
- * flaky. Each pass is an SSH round trip, so one can fail for reasons that say
- * nothing about the fact being asserted: a health check landing in the same tick,
- * a tunnel that has not finished reconnecting, a host momentarily reporting
- * `agent/unavailable`. Treating the first such failure as the answer turned a
- * transient into a verdict, and did so inconsistently — `settings-workspaces`
- * failed three steps in a row on some runs and passed the same steps on others,
- * depending only on which poll collided with the noise.
- *
- * A read that never succeeds is still a failure, and reports the error it saw
- * rather than a bare timeout: "the host is not connected" is the useful sentence,
- * and a scenario that hides it behind `timed out after 30000ms` sends the next
- * reader to the wrong place.
- *
- * @template T
- * @param {(deadline: number) => Promise<T>} read - one attempt, which may throw.
- * @param {{ settled?: (value: T) => boolean, timeoutMs: number, intervalMs?: number }} options
- *   `settled` decides when to stop; without it the first successful read wins.
- * @returns {Promise<{ value: T | undefined, lastError: unknown }>} The last value
- *   that was read (successfully or not) and any error that ended the wait.
- */
-async function pollRemote(read, options) {
-  const deadline = Date.now() + options.timeoutMs
-  const intervalMs = options.intervalMs ?? 250
-  let value
-  let lastError
-  let successes = 0
-  for (;;) {
-    try {
-      const attempt = await read(deadline)
-      value = attempt
-      lastError = undefined
-      successes += 1
-      if (options.settled === undefined || options.settled(attempt)) return { value, lastError }
-    } catch (error) {
-      // Only remembered. The next pass may well answer, and a poll whose whole
-      // purpose is to wait for an async operation must not be ended by the state
-      // it is waiting through.
-      lastError = error
-    }
-    if (Date.now() >= deadline) return { value, lastError: successes === 0 ? (lastError ?? new Error('no read completed before the deadline')) : lastError }
-    await new Promise(done => setTimeout(done, intervalMs))
-  }
-}
-
-/**
- * Ask the agent's own routes for its identity.
- *
- * One SSH round trip runs both requests, and the bearer token never leaves the
- * remote process: it is passed to `urllib` in memory rather than to a `curl`
- * argument, because an argv is visible in `ps` on a shared account.
- *
- * @param {string} destination
- * @param {string} route `health` or `host`.
- * @param {string} [remoteHome] The home the run declared, when it declared one.
- * @returns {Promise<{ status: number, body: Record<string, unknown> } | { error: string }>} One response.
- */
-async function agentRoute(destination, route, remoteHome) {
-  // The agent a scenario talks to lives in the run's home: reading the
-  // operator's `~/.dsh` answered for a completely different process, and a
-  // scenario that provisioned its own home was measuring someone else's agent.
-  const home = remoteHomeExpression(remoteHome)
-  const script = [
-    'set +e',
-    `AJ="${home}/waypoint-agent/agent.json"`,
-    'if [ ! -f "$AJ" ]; then printf "%s" \'{"error":"agent.json absent"}\'; exit 0; fi',
-    'python3 - "$AJ" "$ROUTE" <<"PY"',
-    'import json, sys, urllib.request, urllib.error',
-    'path, route = sys.argv[1], sys.argv[2]',
-    'try:',
-    '    state = json.load(open(path))',
-    'except Exception as error:',
-    '    print(json.dumps({"error": "state unreadable: %s" % error}))',
-    '    raise SystemExit(0)',
-    'port = state.get("port")',
-    'if not isinstance(port, int):',
-    '    print(json.dumps({"error": "no port in agent.json"}))',
-    '    raise SystemExit(0)',
-    'url = "http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/%s" % (port, route)',
-    'request = urllib.request.Request(url, headers={',
-    '    "authorization": "Bearer " + str(state.get("token", "")),',
-    '    "x-dsh-waypoint-protocol": "1",',
-    '})',
-    'try:',
-    '    with urllib.request.urlopen(request, timeout=5) as response:',
-    '        print(json.dumps({"status": response.status, "body": json.loads(response.read().decode())}))',
-    'except urllib.error.HTTPError as error:',
-    '    print(json.dumps({"status": error.code, "body": {"error": "http %d" % error.code}}))',
-    'except Exception as error:',
-    '    print(json.dumps({"error": repr(error)[:200]}))',
-    'PY',
-  ].join('\n').replace('$ROUTE', route)
-  const output = await sshRun(destination, script, { timeoutMs: 20_000 })
-  const text = output.trim().split('\n').at(-1) ?? ''
-  try {
-    return JSON.parse(text)
-  } catch {
-    return { error: `unparseable answer: ${redact(text).slice(0, 200)}` }
-  }
-}
 
 /**
  * The verbs that need nothing but SSH and authenticated HTTP.
@@ -1399,181 +1249,4 @@ export const VERB_OWNERSHIP = {
   ui: ['ui'],
   forward: ['forward', 'remote'],
   fault: ['fault', 'host'],
-}
-
-/**
- * Narrow an unknown to a string-keyed record.
- *
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * Count the messages a person typed, not the reminders DSH injects.
- *
- * `userMessageCount` counts every `user/message` event, and DSH injects three
- * `<system-reminder>` user messages alongside each real prompt, so one prompt
- * answers 4 and two answer 6. This filters on `data.source.kind`: `user` for what
- * a person typed, `system` for an injected reminder, and a missing `source` counts
- * as the user's (the shape an older agent writes).
- *
- * Shared rather than inlined because `args.until` polls on it: a step that settles
- * on `promptCount` and the value it reports have to use one definition, or a poll
- * can stop on a number the assertion then computes differently.
- *
- * @param {readonly unknown[]} events Snapshot events.
- * @returns {number} How many prompts the log records.
- */
-function countPrompts(events) {
-  return events.filter((event) => {
-    if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
-    const data = event.data
-    if (!isRecord(data)) return true
-    const source = data.source
-    if (!isRecord(source)) return true
-    return String(source.kind ?? 'user') === 'user'
-  }).length
-}
-
-/**
- * How many `tool/result` events close a call the remote logged as
- * `ask_user_question`.
- *
- * The tool is named once, in the `tool/call` that opens it; a result carries only
- * the `toolCallId` that pairs with it. Reading the pairing here is what makes the
- * count a fact about questions rather than about tools in general, and it is also
- * why this lives in the harness: a scenario should not reimplement the pairing.
- *
- * @param {readonly unknown[]} events Snapshot events.
- * @returns {number} How many answered question calls the log holds.
- */
-function countQuestionResults(events) {
-  /** @type {Set<string>} */
-  const questionCalls = new Set()
-  for (const event of events) {
-    if (!isRecord(event) || String(event.type ?? '') !== 'tool/call') continue
-    const data = isRecord(event.data) ? event.data : {}
-    if (String(data.name ?? '') !== 'ask_user_question') continue
-    const callId = data.callId
-    if (typeof callId === 'string' && callId !== '') questionCalls.add(callId)
-  }
-  const answered = new Set()
-  for (const event of events) {
-    if (!isRecord(event) || String(event.type ?? '') !== 'tool/result') continue
-    const data = isRecord(event.data) ? event.data : {}
-    const message = isRecord(data.message) ? data.message : {}
-    const callId = typeof message.toolCallId === 'string' ? message.toolCallId : ''
-    if (callId !== '' && questionCalls.has(callId)) answered.add(callId)
-  }
-  return answered.size
-}
-
-/**
- * The `data[key]` of the last event of one type, or `null` when the log has none.
- *
- * Events arrive oldest-first, so the last match is the current value: a Session
- * renamed twice must answer with the second title, and a log that answered the
- * first would make a rename scenario pass without the second rename landing.
- *
- * @param {readonly unknown[]} events Snapshot events.
- * @param {string} type Event type.
- * @param {string} key Field inside `data`.
- * @returns {string | null}
- */
-/**
- * The fields one scenario asserts about the newest `goal/change`.
- *
- * Deliberately the last event rather than a maximum: a goal's phase and counter
- * only ever move forward within a revision, and reading the tail is what makes
- * "the mirror agrees with the host" a statement about the end state rather than
- * about history.
- *
- * @param {readonly unknown[]} events the snapshot's events.
- * @returns {{ goalRoundsStarted: number | null, goalOperation: string, goalPhase: string }}
- */
-function lastGoalChange(events) {
-  let roundsStarted = null
-  let operation = ''
-  let phase = ''
-  for (const event of events) {
-    if (!isRecord(event) || String(event.type ?? '') !== 'goal/change') continue
-    const data = event.data
-    if (!isRecord(data)) continue
-    if (typeof data.operation === 'string') operation = data.operation
-    if (typeof data.roundsStarted === 'number') roundsStarted = data.roundsStarted
-    const goal = data.goal
-    if (isRecord(goal) && typeof goal.phase === 'string') phase = goal.phase
-  }
-  return { goalRoundsStarted: roundsStarted, goalOperation: operation, goalPhase: phase }
-}
-
-/**
- * Read one last string field out of a Session log's events.
- *
- * Wide on purpose: the harness reads whichever field a scenario names, and the
- * event shape belongs to the host's contract rather than to this file.
- * @param {readonly unknown[]} events the Session's events, oldest first.
- * @param {string} type the event type to match.
- * @param {string} key the field inside that event's `data`.
- * @returns the last matching string, or null when none did.
- */
-function lastEventData(events, type, key) {
-  let value = null
-  for (const event of events) {
-    if (!isRecord(event) || String(event.type ?? '') !== type) continue
-    const data = event.data
-    if (!isRecord(data)) continue
-    const field = data[key]
-    if (typeof field === 'string') value = field
-  }
-  return value
-}
-
-/**
- * The `seq` of the last event of one type, or `-1`.
- *
- * Needed to assert *ordering* rather than mere presence: "the model selection
- * preceded the first user message" is the whole content of the promise that a
- * choice travels with the turn, and presence alone cannot prove it.
- *
- * @param {readonly unknown[]} events Snapshot events.
- * @param {string} type Event type.
- * @returns {number}
- */
-function lastEventSeq(events, type) {
-  let seq = -1
-  for (const event of events) {
-    if (!isRecord(event) || String(event.type ?? '') !== type) continue
-    if (typeof event.seq === 'number' && event.seq > seq) seq = event.seq
-  }
-  return seq
-}
-
-/**
- * Count file-like parts anywhere in a snapshot's events.
- *
- * Deliberately shape-agnostic: a part is "an attachment" if it carries a media
- * type plus a name or bytes, or names itself `file`. Matching one exact DSH shape
- * would make the scenario fail the day that shape gains a field, which is a change
- * the plugin is supposed to survive.
- *
- * @param {unknown} value
- * @param {number} [depth]
- * @returns {number}
- */
-function countAttachments(value, depth = 0) {
-  if (depth > 6) return 0
-  if (Array.isArray(value)) return value.reduce((total, entry) => total + countAttachments(entry, depth + 1), 0)
-  if (!isRecord(value)) return 0
-  let total = 0
-  const kind = String(value.kind ?? value.type ?? '')
-  const named = typeof value.name === 'string' && (typeof value.bytes === 'number' || typeof value.mimeType === 'string')
-  if (kind === 'file' || kind === 'attachment' || named) total += 1
-  for (const entry of Object.values(value)) {
-    if (isRecord(entry) || Array.isArray(entry)) total += countAttachments(entry, depth + 1)
-  }
-  return total
 }

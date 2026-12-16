@@ -108,17 +108,19 @@ pnpm verify     # build + test
 | `lib/` | 无副作用，且被多个脚本 import。求值时这里的任何东西都不写盘。 |
 | `build/` | 产出 `lib/` 或打 tarball；也包括清理这些产物。 |
 | `check/` | 读树并失败；不产出任何东西。 |
-| `release/` | 产出或发布会被提交、被上传、或进 npm 的制品。 |
+| `release/` | 产出或发布会被提交、被上传、或进 npm 的制品；适配新 DSH 版本的 `adapt/` 也在这里。 |
 | `dev/` | 改这台机器：往 profile 装东西、重钉依赖版本。 |
 | `test/` | 起一个真实的 DSH host，或把验收脚本需要的 DSH 模块闭包抽出来。 |
-| `acceptance/` | 真实主机 harness：认证、驱动、verb 注册表、场景与 suite（[acceptance.md](acceptance.md)）。 |
-| `e2e-review/` | 一个由操作者拷到远端主机上在那里跑的 bundle（用法见 [run.mjs](../../scripts/e2e-review/run.mjs) 与 [bundle-adapters.mjs](../../scripts/e2e-review/bundle-adapters.mjs)）。 |
+| `acceptance/` | 真实主机 harness：认证、驱动、verb 注册表（`verbs/`）、场景与 suite（[acceptance.md](acceptance.md)）。 |
 
 `lib/`——共享模块：
 
 | 脚本 | 做什么 |
 |---|---|
-| `paths.mjs` | 共享的 `repoRoot` 与 manifest 读取 |
+| `paths.mjs` | 共享的 `repoRoot`、`posix` 与 manifest 读取 |
+| `args.mjs` | 共享的 `--flag value` 解析（`run.mjs` 与 `suite.mjs`） |
+| `entry.mjs` | 脚本入口判据 `isMain(import.meta.url)` |
+| `source-files.mjs` | 校验脚本共用的源文件遍历 |
 | `package-manager.mjs` | 解析出可 spawn 的 npm/pnpm（Windows 的 `.cmd` 问题） |
 | `dsh-runtime.mjs` | 解析可 spawn 的 `dsh`——CLI，或 `ELECTRON_RUN_AS_NODE` 下的桌面应用 |
 | `env-store.mjs` | 读 Windows 机器级/用户级环境变量里的值（`NPM_TOKEN` 那个场景） |
@@ -156,7 +158,7 @@ pnpm verify     # build + test
 | 脚本 | 做什么 |
 |---|---|
 | `release-plugin.mjs` | 打可安装的插件 tarball（`--out` 换目录）；只在 stdout 打印它的路径 |
-| `adapt-dsh.mjs` | 适配新 DSH 版本：`check` 做机械检查，`bump` 搬基线；判断项留给人或 agent（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)） |
+| `adapt/adapt-dsh.mjs` | 适配新 DSH 版本：`check` 做机械检查，`bump` 搬基线；registry 检查与 probe 在 `adapt/registry-probe.mjs`，判断项留给人或 agent（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)） |
 | `release-preflight.mjs` | 发布前必须通过的每一项检查 |
 | `release-notes.mjs` | 打印 CHANGELOG 里当前版本那一节 |
 | `publish-local.mjs` | 发布到 npm，并逐个验证 tarball 可下载 |
@@ -178,9 +180,7 @@ pnpm verify     # build + test
 | `scripts/test/keep-alive.mjs` | 每个包的 `test` 脚本都会 import 的预载，好让产品故意 `unref` 的定时器仍然触发 |
 | `scripts/test/extract-dsh-modules.mjs` | 从 `app.asar`（或普通 `node_modules`）里把 DSH 模块闭包抽出来给验收脚本用 |
 
-`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs.mjs`/`ui-verbs.mjs`/`forward-verbs.mjs`/`fault-verbs.mjs` 是 verb 注册表，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
-
-`e2e-review/`——`bundle-adapters.mjs` 从 Forge 源码生成 `adapters/`，`run.mjs` 是你要拷到主机上跑的那个脚本。生成的目录被排除在 `scripts/tsconfig.json` 之外，因为它 import 的文件只存在于那台主机上。
+`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs/verbs.mjs`、`verbs/ui-verbs.mjs`、`verbs/forward-verbs.mjs`、`verbs/fault-verbs.mjs` 是 verb 注册表，`session-events.mjs` 读快照事件计数，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
 
 `pnpm test:scripts` 跑 `node --import tsx --test "scripts/**/*.test.mjs" "scripts/**/*.test.ts"`。引号是必须的：让 shell 看见星号在 POSIX 上可行，在 `cmd.exe` 下不行——它会把星号原样传过去，所以由 Node 自己展开。
 

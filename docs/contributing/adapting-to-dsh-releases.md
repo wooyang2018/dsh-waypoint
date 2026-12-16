@@ -2,8 +2,8 @@
 
 这页写给维护者，回答一个问题：把仓库钉的那个 DSH 版本往前挪一格，要按什么顺序做，每一步失败说明什么。DSH 是预发布阶段的移动靶，没有任何东西会自动升级：提交的基线加 CI 的 `DSH_TARGET` 钉住一个测过的版本，这页讲的就是这个钉子怎么挪。
 
-机械检查与基线搬运走 `node scripts/release/adapt-dsh.mjs check <version> [--probe]` 和
-`node scripts/release/adapt-dsh.mjs bump <version>`（也可用 `pnpm dsh:check`、`pnpm dsh:bump`）。
+机械检查与基线搬运走 `node scripts/release/adapt/adapt-dsh.mjs check <version> [--probe]` 和
+`node scripts/release/adapt/adapt-dsh.mjs bump <version>`（也可用 `pnpm dsh:check`、`pnpm dsh:bump`）。
 `check` 只读：报告渠道、npm 完整性、支持范围、GitHub tag、将改写的站点与残留旧版本；`--probe`
 在系统临时目录建一次性 profile，核对文案、终端面和方法形状；`--compare-libs` 加比构建产物。
 `bump` 只就地移动声明的版本站点、workspace 钉版和三个 manifest 的 DSH devDependency，再重新生成
@@ -23,14 +23,14 @@ npm 会编出一个没有真实 profile 会有的可选 peer 解析结果，然�
 发生的冲突。
 
 ```sh
-node scripts/release/adapt-dsh.mjs check <new-version> --probe --plugin-tarball /path/to/dsh-waypoint-<version>.tgz
+node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe --plugin-tarball /path/to/dsh-waypoint-<version>.tgz
 ```
 
 **变了什么？** 不是版本号暗示的东西，也不是 changelog 提到的东西——比构建产物。
 `--compare-libs` 把当前目标与候选版本各装进临时目录，按包的 `lib/` 文件哈希差集报告。
 
 ```sh
-node scripts/release/adapt-dsh.mjs check <new-version> --probe --compare-libs --json
+node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe --compare-libs --json
 ```
 
 - **一个包不一样，不自动是我们的问题。** 比文件即可判断差异是不是我们打补丁的那一层；只有同一层 `lib/` 改变，才需要读具体方法契约。
@@ -43,7 +43,7 @@ workspace 碰到的每一个包都必须在新版本上存在，否则安装会�
 （网络或认证失败）不算存在。
 
 ```sh
-node scripts/release/adapt-dsh.mjs check <new-version>
+node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 ```
 
 有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里是 `4.2.0`，对着一个 `>=4.2.0 <4.3.0` 的 peer——这一线动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.20.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的，以 lockfile 为准。
@@ -104,8 +104,8 @@ DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）
 ## 5. 挪动目标
 
 ```sh
-node scripts/release/adapt-dsh.mjs check <new-version> --probe
-node scripts/release/adapt-dsh.mjs bump <new-version> --dry-run
+node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe
+node scripts/release/adapt/adapt-dsh.mjs bump <new-version> --dry-run
 ```
 
 `check` 不改 checkout，回答「这个目标在现有树上会出什么问题」；`bump --dry-run` 列出将改写的站点。
@@ -115,7 +115,7 @@ CI 的临时试钉仍由 `scripts/dev/pin-dsh-overrides.mjs` 完成：它从已�
 **然后挪版本：跑这道门禁，不要靠读清单。**
 
 ```sh
-node scripts/release/adapt-dsh.mjs bump <new-version>
+node scripts/release/adapt/adapt-dsh.mjs bump <new-version>
 node scripts/check/check-dsh-version.mjs
 ```
 
@@ -126,7 +126,7 @@ node scripts/check/check-dsh-version.mjs
 
 | 类别 | 落点 | 判定 |
 |---|---|---|
-| 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里的散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/test/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
+| 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里的散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/dev/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
 | 支持矩阵与示例 | `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`examples/local-plugin.patch.yml` | 每一处**形状**（徽章标签、徽章链接的 tag、`remoteDshVersion` 示例）都必须等于，不是"文件里出现过就行" |
 | 声明不扫 | `CHANGELOG.md`（已发布段落记录了当时版本） | 豁免，理由写在 `EXEMPT` 里 |
 

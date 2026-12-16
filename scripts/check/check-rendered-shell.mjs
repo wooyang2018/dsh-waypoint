@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /**
  * Whether shellcheck findings block the build.
@@ -273,7 +274,7 @@ export function renderedShellOutcome(outcome, context) {
   return { problems, stdout, notes }
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const outcome = await renderedShellProblems()
   // "reported nothing" and "never ran" are different facts, and saying the first
   // when the second is true is the green check this repository keeps being bitten

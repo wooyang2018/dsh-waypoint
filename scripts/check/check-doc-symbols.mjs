@@ -27,9 +27,9 @@
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /**
  * Private members a document may cite: declared in a class body, anywhere in src.
@@ -265,7 +265,7 @@ function sourcesUnder(directory) {
   return found
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   const problems = docSymbolProblems()
   if (problems.length > 0) {
     console.error(`docs/ and package sources have ${String(problems.length)} citation(s) of a member no package declares:`)

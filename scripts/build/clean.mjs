@@ -25,9 +25,9 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { isMain } from '../lib/entry.mjs'
 
 /** What this command accepts, spelled once for the messages below. */
 const USAGE = 'usage: node scripts/build/clean.mjs [--dry-run] [--keep-tracked]'
@@ -177,6 +177,6 @@ export function clean({ dryRun, keepTracked }) {
   }
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   clean(readFlags(process.argv.slice(2)))
 }

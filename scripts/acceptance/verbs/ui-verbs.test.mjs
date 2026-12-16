@@ -18,7 +18,7 @@
  * a green tick for a DOM assumption is the failure mode this file exists to
  * remove, so the choice is a real check or a visible skip, never a double.
  *
- * @module scripts/acceptance/ui-verbs.test
+ * @module scripts/acceptance/verbs/ui-verbs.test
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -26,9 +26,9 @@ import { test } from 'node:test'
 
 import { chromium } from '@playwright/test'
 
-import { LoopbackHandoff } from '../../packages/local-plugin/src/ssh/handoff.ts'
-import { allocateLoopbackHost } from '../../packages/local-plugin/src/ssh/loopback.ts'
-import { findChromium } from './drivers/host.mjs'
+import { LoopbackHandoff } from '../../../packages/local-plugin/src/ssh/handoff.ts'
+import { allocateLoopbackHost } from '../../../packages/local-plugin/src/ssh/loopback.ts'
+import { findChromium } from '../drivers/host.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
 
 /** The sentence the product actually renders for a refused model pick. */
@@ -349,7 +349,7 @@ test('a same-host handoff makes the Web UI entry same-site for DSH', async t => 
 
   const started = await launch()
   skipWhenNoBrowser(started, t)
-  /** @type {import('../../packages/local-plugin/src/ssh/handoff.ts').LoopbackHandoff | undefined} */
+  /** @type {import('../../../packages/local-plugin/src/ssh/handoff.ts').LoopbackHandoff | undefined} */
   let handoff
   try {
     // 1. Direct open: the browser marks the initial navigation cross-site, and

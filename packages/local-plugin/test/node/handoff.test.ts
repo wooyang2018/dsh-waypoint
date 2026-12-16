@@ -4,7 +4,7 @@
  * where the destination can point.
  *
  * The page's browser-side effect (a same-site hop DSH admits) is proven with a
- * real browser in `scripts/acceptance/ui-verbs.test.mjs`, and the end-to-end
+ * real browser in `scripts/acceptance/verbs/ui-verbs.test.mjs`, and the end-to-end
  * open is a real-host scenario. This file pins the server contract both rely
  * on.
  */

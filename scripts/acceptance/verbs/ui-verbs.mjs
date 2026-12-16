@@ -16,12 +16,12 @@
  * "删除工作区" depending on the profile's locale, and a scenario should not have to
  * pin one.
  *
- * @module scripts/acceptance/ui-verbs
+ * @module scripts/acceptance/verbs/ui-verbs
  */
 import { readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { exact, skipped } from './checks.mjs'
-import { redact } from './redact.mjs'
+import { exact, skipped } from '../checks.mjs'
+import { redact } from '../redact.mjs'
 
 /**
  * @typedef {import('./verbs.mjs').VerbContext} VerbContext
