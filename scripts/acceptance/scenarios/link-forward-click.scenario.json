@@ -8,7 +8,7 @@
     "model": true,
     "pluginConfig": {
       "mirrorRemote": false,
-      "autoProvision": true,
+      "autoProvision": false,
       "remoteDshHome": "/tmp/waypoint-link/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-link/global",
       "remoteStart": "nohup",
