@@ -65,7 +65,7 @@ node scripts/release/adapt-dsh.mjs check <new-version>
 `check --probe` 也会把目标版本的 typert 面与这份清单对比，并核对已声明的方法形状；它会把已声明但
 未被捕获的服务、已声明但未声明形状的方法标为未验证，这些需要 agent 或维护者判断。
 
-**`search` 不是一项要求。** 没有它的 Host 对其余每个文件操作都还能用，所以 `remote/files.ts` 用自己的、可追踪的恢复器把它加上，而不是列在这里——列在这里的话，一个没有它的 Host 会被报成坏的。
+**`search` 是当前支持线的必需方法。** 0.3.0-rc.1 与 rc.2 的 `WorkspaceFiles` 都暴露 `search(scope, request, signal)`，所以它列在 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 里；缺少它的 Host 会在启动契约检查里被报成 bypassed，而不是被补一个合成方法。
 
 所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档/取消归档往返，而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
 
@@ -97,7 +97,9 @@ zh: '其会话将显示在“未分组”下。'
 
     >=0.3.0-rc.1 <0.4.0-0
 
-DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不再在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入在 0.2 线不存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
+DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
+
+支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.2。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
 
 ## 5. 挪动目标
 

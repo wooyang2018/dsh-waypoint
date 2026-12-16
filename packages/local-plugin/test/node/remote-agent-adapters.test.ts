@@ -57,6 +57,7 @@ describe('remote workspace files over the agent', () => {
       changes: async function* (_scope: unknown, _path: string, _signal?: AbortSignal) {
         yield { kind: 'ready' as const }
       },
+      search: async (_scope: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
     }
     const calls: string[] = []
     const client = {
@@ -110,6 +111,7 @@ describe('remote workspace files over the agent', () => {
       stat: async () => { throw new Error('local stat') },
       list: async () => { throw new Error('local list') },
       changes: async function* () { yield { kind: 'ready' as const } },
+      search: async () => ({ matches: [] }),
     }
     const client = {
       async fileBytes(path: string) { return { absolutePath: path, version: 'v', bytes: 3, offset: 0, data: Buffer.from('abc').toString('base64'), eof: true } },
@@ -158,6 +160,7 @@ describe('remote workspace files over the agent', () => {
         async stat() { throw new Error('unused') },
         async list() { throw new Error('unused') },
         async changes() { throw new Error('unused') },
+        async search() { return { matches: [] } },
       }
       const calls: string[] = []
       const client = {
@@ -217,6 +220,7 @@ describe('remote workspace files over the agent', () => {
       async stat() { throw new Error('unused') },
       async list() { throw new Error('unused') },
       async *changes() { throw new Error('unused') },
+      async search() { return { matches: [] } },
     }
     const client = {
       async fileRead(remote: string) {
@@ -256,6 +260,7 @@ describe('remote workspace files over the agent', () => {
       async stat() { return 'stock-stat' }
       async list() { return 'stock-list' }
       async *changes() { yield { kind: 'ready' as const } }
+      async search() { return { matches: [] } }
     }
     const service = new StockService()
     assert.equal(Object.hasOwn(service, 'list'), false, 'precondition: stock methods are inherited')
@@ -279,7 +284,7 @@ describe('remote workspace files over the agent', () => {
 describe('patch contract', () => {
   it('reports every missing method by name instead of failing silently', () => {
     const complete = {
-      read() {}, readBytes() {}, stat() {}, list() {}, changes() {},
+      read() {}, readBytes() {}, stat() {}, list() {}, search() {}, changes() {},
     }
     assert.deepEqual(checkPatchContract(complete), { active: true, missing: [] })
 
@@ -288,13 +293,14 @@ describe('patch contract', () => {
     assert.equal(report.active, false)
     assert.deepEqual(report.missing.map(item => `${item.method}:${item.reason}`), [
       'readBytes:absent',
+      'search:absent',
       'changes:absent',
     ])
     assert.match(describePatchContract(report), /readBytes: absent/u)
   })
 
   it('treats a non-callable slot as a contract failure', () => {
-    const service = { read() {}, readBytes() {}, stat() {}, list() {}, changes: 'nope' }
+    const service = { read() {}, readBytes() {}, stat() {}, list() {}, search() {}, changes: 'nope' }
     assert.deepEqual(checkPatchContract(service).missing, [{ method: 'changes', reason: 'not-callable' }])
   })
 })

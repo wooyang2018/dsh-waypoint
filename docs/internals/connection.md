@@ -53,7 +53,7 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 }
 ```
 
-**四个失败是四件事，所以是四个码。** 这里曾经全部抛 `agent/unavailable`，而连接路径按码分支：`autoProvision` 打开且码是 `agent/unavailable` 就去跑完整的 `ensureInstalled`。于是**一次优雅停机**——`systemctl restart`，或主机重启——走的正是这条路：将死的进程在退出路上写下 `port: null` 和 `stoppedAt`（`withStopped` in `packages/remote-agent/src/state.ts`），发现过程如实报告「装了但没在听」，却被当成「这台主机没装过」，换来一次几分钟的 `npm install` 加一次远端重启。那条路径现在按**事实**分：
+**四个失败是四件事，所以是四个码。** 连接路径按码分支：`autoProvision` 打开且状态文件不存在（`agent/unavailable`）才跑完整的 `ensureInstalled`。优雅停机——`systemctl restart`，或主机重启——会留下 `port: null` 和 `stoppedAt`（`withStopped` in `packages/remote-agent/src/state.ts`），发现过程报告「装了但没在听」，走重启路径而不是几分钟的 `npm install`。连接路径按**事实**分：
 
 | 事实 | 码 | `#resolveAgentEndpoint` 的动作 |
 |---|---|---|
@@ -125,7 +125,7 @@ return [
 
 **重连本身是有界的，而界是时间不是次数。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟仍是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），但停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。次数上限（`provisionRetryLimit`）随这次改动一起删掉了：它表达不了「够不够一次重启」，留着只会把一个更短的预算带到修好之后。
 
-为什么改了单位：次数表达不了「够不够一次重启」。3 次加 1 s / 2 s / 4 s 退避是约七秒，而一台冷启动的远端 `dsh web` 要十秒左右——预算在它等的那个进程绑上端口之前就打完了。这个数字是从真机上量出来的，`host-restart-recovery` 当时靠把 `provisionRetryLimit` 调到 8 绕过去。
+为什么用时间而不是次数：次数表达不了「够不够一次重启」。3 次加 1 s / 2 s / 4 s 退避是约七秒，而一台冷启动的远端 `dsh web` 要十秒左右——预算在它等的那个进程绑上端口之前就打完了。
 
 窗口用尽**不等于放弃**：主机进 `waiting`，并挂一个按 `maxReconnectDelayMs` 触发的低频探测，只跑 discovery，不安装、不计预算；主机回来就自动 `connect`。这条探测是「放弃」和「再也不注意主机回来」之间的差别，而只有前者是有意的。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住，这三种情况仍然直接跳过。
 
@@ -173,10 +173,10 @@ return [
 | 健康检查失败 | → error | 保留 | 置；`isUnretryableAgentFailure` 为真则不重连 | 清 | 清 | — | — | 全清 |
 | 隧道自行退出 | → error | 置 reconnecting | 置 | 清 | — | — | — | 全清 |
 
-两格值得单独说明，因为它们曾经是缺陷的形状：
+两格值得单独说明，因为它们描述的就是当前的生命周期：
 
 - **`disconnect` 清 `detail` 与 `retry`。** 这两项描述的都是「在途或已排期的工作」，而断开的主机两样都没有。留着它们，卡片会先渲染 `retry`（「retrying, attempt N」）、再渲染上一次的 `installing`/`checkingAgent`——一个已经断开的卡片看起来正在忙。
-- **`restart`（失败）清字段**，并且**安排重连**。其余三个会在跟主机说话时失败的动作（`provision`、`upgrade`、`#applyModelEnvironment`）的 catch 都有 `#scheduleReconnect`；`restart` 曾经只有 `#markError` + `throw`，于是一次瞬时失败会把主机停在 `error` 等用户再点一次——而「不用再点一次」正是这个按钮存在的理由。永久原因（`install/runtime-missing` 转去重装）在它之前已经排除，`#scheduleReconnect` 自己也会在 `#installBlocked` 时拒绝。
+- **`restart`（失败）清字段**，并且**安排重连**。其余三个会在跟主机说话时失败的动作（`provision`、`upgrade`、`#applyModelEnvironment`）的 catch 都有 `#scheduleReconnect`；一次瞬时失败不会把主机停在 `error` 等用户再点一次。永久原因（`install/runtime-missing` 转去重装）在它之前已经排除，`#scheduleReconnect` 自己也会在 `#installBlocked` 时拒绝。
 
 ### 7.2 数值上限各自的作用域
 

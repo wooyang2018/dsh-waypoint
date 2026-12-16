@@ -15,9 +15,9 @@
 
 文件操作只在**一处**被拦：Host 侧的服务实例。下面几段说明为什么只需要这一层，以及一条看着合理、实则会把拦截点搬到浏览器里的读法错在哪。
 
-`installRemoteWorkspaceFiles` 在 `workspaceFiles` 上包住 `read` / `readBytes` / `stat` / `list` / `changes` 五个方法，并用 `mirrors.remoteFileContext(workspaceRoot)` 判断那个 cwd 是否属于某个被镜像的工作区。属于就转给 `RemoteAgentClient` 的 `file.*` 方法，返回的 `absolutePath` 再映射回本地锚点（`installRemoteWorkspaceFiles` in `packages/local-plugin/src/remote/files.ts`）。
+`installRemoteWorkspaceFiles` 在 `workspaceFiles` 上包住 `read` / `readBytes` / `stat` / `list` / `search` / `changes` 六个方法，并用 `mirrors.remoteFileContext(workspaceRoot)` 判断那个 cwd 是否属于某个被镜像的工作区。属于就转给 `RemoteAgentClient` 的 `file.*` 方法，返回的 `absolutePath` 再映射回本地锚点（`installRemoteWorkspaceFiles` in `packages/local-plugin/src/remote/files.ts`）。
 
-`search` 是**额外**加的那个方法，不在必需清单里（`REQUIRED_WORKSPACE_FILE_METHODS` 只有五项，`packages/local-plugin/src/remote/patch-contract.ts`）。理由写在 `:26-29` 的注释里：一个没有 `search` 的 Host 仍然可用，所以适配器用自己那条受追踪的 restorer 把它加上，而不是把它列进"缺了就算坏"的清单。没有它，镜像工作区的搜索会一直答"没有结果"——而那正是本地锚点能给出的答案。
+`search` 与其余方法一样列在 `REQUIRED_WORKSPACE_FILE_METHODS` 和 `WORKSPACE_FILE_METHOD_SIGNATURES` 里（`packages/local-plugin/src/remote/patch-contract.ts`）。0.3.0-rc.1 与 rc.2 都暴露 `search(scope, request, signal)`，所以它是当前契约的必选项；缺少它的 Host 会在启动契约检查里被报成 bypassed。
 
 **浏览器侧刻意没有代理。** Host 的 Typert Gateway 是**每次调用**解析一次 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, method)`），所以上面那个 Host 侧适配器已经回答了每一次浏览器调用，客户端代理根本看不到这次解析；而且客户端代理只能把 base64 字符串交给 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。`host/files/*` 路由服务的是本插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`packages/local-plugin/src/host-api/handler.ts`），不是一个 `workspaceFiles` shim。`packages/local-plugin/src/client/` 下没有 `remote-files.ts`，而且它也不该有。
 
@@ -27,9 +27,9 @@
 
 **工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `working-directory/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
 
-`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和太老、没有这条路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
+`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和没有这条能力或路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
 
-那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是可选的，好让更老的 agent 依然可读，而适配器把缺失的值读成 `file`——它一直给出的答案——而不是从沉默里编出一个目录来。
+那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是必需字段；缺少它的响应在协议校验处就被拒绝，`remote/fs.ts` 也直接报 `FS_IO_ERROR`，不再探测目录或把缺失读成 `file`。
 
 两个决定由此而来，第二个是重构最容易弄丢的那个。**读**欠下的那次拒绝住在 `statRegular`（`packages/remote-agent/src/files.ts`），不在 `fileStat` 里：`fileStat` 会回答"这是个目录"，而对着一个目录 `createReadStream` 在 Linux 上抛 EISDIR，行读取器把不可读的流当成空流处理——于是一个目录会被读成 **0 行**，与空文件无法区分。本地适配器则把那次拒绝映射成 `FS_NOT_REGULAR_FILE` 而不是 `FS_IO_ERROR`，因为分不清"这是个目录"和"这次失败了"的调用方会去重试、或者把面板藏起来，而不是说出它发现了什么。
 
@@ -98,9 +98,9 @@ return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 
 这个顺序要紧，不是附带品。`summary()` 是同步的，所以一份在事件可见**之后**才填满的缓存，会产出一张渲染为空、永远填不上的卡片。坐标是被传进去的而不是查出来的，恰恰因为 `changesTurns` 由那个必须排在**第二**的投影写入：一个先取、再在取的过程里查映射的实现，永远查不到东西。两条到达路径——快照重放与实时事件流——都 await 同一个 helper，所以一轮对话无论是在重启后被重放的、还是连着的时候产生的，都能拿到它的卡片。
 
-等待最多每宣告轮次一次往返，上限是 `PREFETCH_TIMEOUT_MS`（5 s，`packages/local-plugin/src/remote/workspace-changes.ts`）；一个从不回答的主机会拖慢那个事件，然后退化成"没有卡片"，永远不会变成"丢了事件"。
+等待最多每宣告轮次一次往返，上限是 `PREFETCH_TIMEOUT_MS`（5 s，`packages/local-plugin/src/remote/workspace-changes.ts`）；超时或请求失败会让宣告事件被记录为跳过并留下占位，而不是悄悄变成"没有卡片"。
 
-未命中返回 `undefined`——从不抛——因为那正是原生的"这个 Host 不提供那份 summary"的答案，Host 把它变成 404，卡片渲染成没有卡片。
+缓存未命中或 Session 已释放时返回 `undefined`，对应原生的"这个 Host 不提供那份 summary"；缺少能力或预取失败则抛出错误，由到达路径把事件记为跳过。
 
 ### 跨重启行为与原生一致
 

@@ -42,6 +42,7 @@ export function healthDocument(): Record<string, unknown> {
       'web.url',
     ],
     workspaceCount: 0,
+    modelRouteIds: [],
   }
 }
 

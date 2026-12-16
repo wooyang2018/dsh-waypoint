@@ -148,10 +148,11 @@ describe('the splices a remote host wrote', () => {
       ...HISTORY,
       spliceEvent(3, [queued('remote-1', 'queued on the host')]),
     ], false, 4))
-    // An agent that predates the pending route: the projection is the only answer.
-    test.setCapabilities(['health', 'host.info', 'session.list', 'session.snapshot', 'session.follow', 'session.prompt', 'session.cancel'])
+    // A connected host with the pending route; the replayed splice is the queue
+    // this dock reads.
     await test.service.start()
     try {
+      test.setHostPhase('disconnected')
       const record = Object.values((await test.state()).sessions)
         .find(candidate => candidate.remoteSessionId === parent.sessionId)
       assert.ok(record !== undefined)
@@ -167,6 +168,35 @@ describe('the splices a remote host wrote', () => {
         agent.inbox.nextTurn.map(message => (message as { id?: unknown }).id),
         ['remote-1'],
         'the replayed fold is what the dock reads',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses a connected host that lacks the pending route instead of falling back silently', async () => {
+    const test = harness()
+    provideInboxProjection(test)
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY], false, 3))
+    await test.service.start()
+    try {
+      test.setCapabilities([
+        'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+        'session.prompt', 'session.cancel', 'approval.follow', 'approval.answer',
+        'question.follow', 'question.answer',
+      ])
+      const record = Object.values((await test.state()).sessions)
+        .find(candidate => candidate.remoteSessionId === parent.sessionId)
+      assert.ok(record !== undefined)
+      await assert.rejects(
+        test.service.forwardPending(record.localSessionId),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
+          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.agentOutdated')
+          return true
+        },
       )
     } finally {
       await test.service.dispose()

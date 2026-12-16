@@ -16,22 +16,16 @@
  */
 
 /**
- * The `workspaceFiles` methods this plugin *replaces*.
- *
- * Keep this list in step with the assignments in `installRemoteWorkspaceFiles`.
- * It is deliberately a literal list rather than `Object.keys` of the installer:
- * the point is to compare the Host's shape against what the plugin *intends* to
- * patch, so a method silently dropped from the installer still fails the check.
- *
- * `search` is deliberately absent: a Host that lacks it is still serviceable, so
- * `remote/files.ts` adds it with its own tracked restorer instead of requiring it
- * here, where a Host without it would be reported as broken.
+ * The `workspaceFiles` methods this plugin *requires and replaces*. The locked
+ * 0.3 line exposes `search`, so a Host without it is reported as bypassed like
+ * any other missing method rather than given a synthetic method.
  */
 export const REQUIRED_WORKSPACE_FILE_METHODS = [
   'read',
   'readBytes',
   'stat',
   'list',
+  'search',
   'changes',
 ] as const
 
@@ -50,6 +44,7 @@ export const WORKSPACE_FILE_METHOD_SIGNATURES: Readonly<Record<string, StockMeth
   readBytes: { arity: 4, returnsPromise: true },
   stat: { arity: 3, returnsPromise: true },
   list: { arity: 3, returnsPromise: true },
+  search: { arity: 3, returnsPromise: true },
   // The one synchronous member: the panel consumes it as an iterable, not a promise.
   changes: { arity: 3, returnsPromise: false },
 }

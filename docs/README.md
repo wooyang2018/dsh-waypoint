@@ -17,14 +17,13 @@
 | **我要安装并使用** | [快速上手](usage/getting-started.md) → 出问题看 [运维指南](usage/operations.md) 的故障排查表 |
 | **我要改代码** | [远端工作区原理](internals/architecture.md) → 按那张"想改 X 看哪里"表跳到具体机制页 |
 | **我正在排障** | [运维指南](usage/operations.md) 的故障排查表 → 按症状跳到连接、工作区或会话页 |
-| **我要从上游 `dsh-remote` 迁移过来** | [运维指南 §13](usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来) |
 
 ## `usage/` — 上手与运维
 
 | 页面 | 回答什么问题 | 写给谁 |
 |---|---|---|
 | [快速上手](usage/getting-started.md) | 装插件、加主机、建工作区、发第一条提示，每一步点哪里、看到什么 | 首次使用者 |
-| [运维指南](usage/operations.md) | 日常操作与故障排查：加主机、加工作区、用镜像会话、预览 dev server、更新、清理残留进程、从上游 bundle 迁移 | 运维 |
+| [运维指南](usage/operations.md) | 日常操作与故障排查：加主机、加工作区、用镜像会话、预览 dev server、更新、清理残留进程 | 运维 |
 | [配置参考](usage/configuration.md) | 本地插件与远端 agent 的每一个配置键，默认值、作用、何时该改 | 运维、排障者 |
 | [安全](usage/security.md) | 威胁模型：token 等于远端 shell 访问；凭据落在哪台机器；主机密钥；加固清单 | 安全审计者、运维 |
 

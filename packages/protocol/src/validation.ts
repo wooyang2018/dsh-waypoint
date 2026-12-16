@@ -635,20 +635,13 @@ export function isSessionStreamFrame(value: unknown): value is SessionStreamFram
 }
 
 
-/**
- * Guard for one remote file stat.
- *
- * `type` is optional because an agent may omit it; a value other than the
- * three known kinds is still a malformed envelope, so it is rejected rather than
- * coerced. The local adapter's `?? 'file'` fallback is what covers absence.
- */
+/** Guard for one remote file stat. */
 export function isRemoteFileStat(value: unknown): value is RemoteFileStat {
   return isRecord(value)
     && isString(value.absolutePath)
     && isString(value.version)
     && (value.bytes === undefined || typeof value.bytes === 'number')
-    && (value.type === undefined
-      || value.type === 'file' || value.type === 'directory' || value.type === 'other')
+    && (value.type === 'file' || value.type === 'directory' || value.type === 'other')
 }
 
 /** Guard for one remote text page. */
@@ -767,8 +760,8 @@ export function isRemoteTerminalInfo(value: unknown): value is RemoteTerminalInf
     && typeof value.rows === 'number'
     && (value.state === 'running' || value.state === 'exited' || value.state === 'failed')
     && (value.exitCode === null || typeof value.exitCode === 'number')
-    // Optional on the wire: absent is an agent that predates the field, and the
-    // two values are the only ones this plugin ever sets.
+    // Optional because a terminal that ended on its own reports no closing
+    // reason; the two values are the only ones this plugin ever sets.
     && (value.reason === undefined || value.reason === 'closed' || value.reason === 'idle')
 }
 
@@ -1031,19 +1024,14 @@ export function isRemoteJobFollowFrame(value: unknown): value is RemoteJobFollow
     && (value.lossy === undefined || value.lossy === true)
 }
 
-/**
- * Whether a value carries the fields {@link RemoteGitResult} promises.
- *
- * `timedOut` is optional in both directions: at most `true` when present, and
- * absent is the answer an agent that predates it gives.
- */
+/** Whether a value carries the fields {@link RemoteGitResult} promises. */
 export function isRemoteGitResult(value: unknown): value is RemoteGitResult {
   if (!isRecord(value)) return false
   return typeof value.stdout === 'string'
     && typeof value.stderr === 'string'
     && (value.exitCode === null || typeof value.exitCode === 'number')
     && typeof value.truncated === 'boolean'
-    && (value.timedOut === undefined || value.timedOut === true)
+    && typeof value.timedOut === 'boolean'
 }
 
 /**

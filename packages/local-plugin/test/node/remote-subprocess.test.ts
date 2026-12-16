@@ -69,9 +69,7 @@ function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number
             stderr: result.stderr ?? '',
             exitCode: result.exitCode === undefined ? 0 : result.exitCode,
             truncated: result.truncated ?? false,
-            // An agent that predates the field sends no `timedOut` at all, so
-            // `undefined` here is the old-agent shape after validation.
-            ...result.timedOut === undefined ? {} : { timedOut: result.timedOut },
+            timedOut: result.timedOut ?? false,
           })
         },
       }
@@ -331,12 +329,11 @@ describe('remote subprocess routing', () => {
     restore()
   })
 
-  it('keeps a host without timedOut working, without inventing a timeout', async () => {
-    // `timedOut` is optional on the wire. An agent one release behind does not
-    // send it, and the local side must behave exactly as it did before the field
-    // existed: the outcome is unchanged and stderr stays empty.
+  it('adds no timeout diagnostic when the host reports timedOut false', async () => {
+    // `timedOut` is a required boolean on the wire; false is the ordinary
+    // answer for a child that ended on its own, and no diagnostic is invented.
     const service = fakeSubprocess()
-    const hosts = fakeHosts({ stdout: 'partial\n', exitCode: null })
+    const hosts = fakeHosts({ stdout: 'partial\n', exitCode: null, timedOut: false })
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
 

@@ -33,7 +33,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { RemoteUiError, type HostsApi } from './api.ts'
-import { formatUiText } from './errors.ts'
+import { formatUiText, localizedError } from './errors.ts'
 import type { Translate } from './locale.ts'
 import type { MirrorTarget } from '../host-api/contract.ts'
 import type { ModelCatalogResult, RemoteModel } from '@dsh-waypoint/protocol'
@@ -428,13 +428,15 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
         }
         if (target === null) return
         let catalog: ModelCatalogResult | null
+        let catalogError: unknown
         try {
           catalog = await api.modelCatalog(target.hostId)
-        } catch {
+        } catch (failure) {
           // A mirrored Session never falls back to the Host's providers: a local
           // model cannot run there, so offering one would hide the failure behind
-          // a choice that silently degrades. An empty list states the problem.
+          // a choice that silently degrades.
           catalog = null
+          catalogError = failure
         }
         const groups = catalog === null ? [] : remoteGroups(catalog)
         const remembered = remoteCurrent.get(id) ?? null
@@ -494,6 +496,9 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
         const settled: DirectoryState = {
           ...withChoice,
           routable: routableOf(withChoice.current, withChoice.groups),
+          error: catalog === null
+            ? localizedError(t, catalogError, t('error.agentUnavailable'))
+            : withChoice.error,
         }
         // A newer merge has started since this one read its catalog, so this
         // answer is already stale. Checked immediately before the write: the

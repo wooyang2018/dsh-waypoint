@@ -102,9 +102,9 @@ describe('mirrored Session archive round trip', () => {
     // that runs no model step, so half a round trip is worse than none. The refusal
     // itself is covered by session-archive-remote-first; what this case pins is that
     // the plugin's own cleanup is not swept up in it.
-    f.setCapabilities(['session.archive'])
     try {
       await f.service.start()
+      f.setCapabilities(['session.archive'])
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
 
       await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
@@ -147,6 +147,28 @@ describe('mirrored Session archive round trip', () => {
       // Fail closed: a restored local Session whose remote is still archived
       // would look usable and reject every prompt.
       assert.equal(f.archivedSessionIds.includes(localId), true, 'the local Session must stay archived')
+    } finally { await f.close() }
+  })
+
+  it('refuses to restore locally when the agent lacks the paired unarchive capability', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      f.remoteUnarchived.length = 0
+      f.setCapabilities(['session.archive'])
+
+      await assert.rejects(
+        () => f.registry.unarchiveSession(localId as never),
+        (error: unknown) => {
+          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.remoteArchiveUnsupported')
+          return true
+        },
+      )
+      assert.deepEqual(f.remoteUnarchived, [], 'no remote call is made when the pair is incomplete')
+      assert.equal(f.archivedSessionIds.includes(localId), true, 'the local Session stays archived')
     } finally { await f.close() }
   })
 

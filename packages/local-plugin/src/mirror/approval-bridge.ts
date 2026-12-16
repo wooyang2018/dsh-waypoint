@@ -15,6 +15,7 @@ import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ApprovalOutcome, RemoteApprovalRequest } from '@dsh-waypoint/protocol'
 import { answeringClientAttached } from './answering-client.ts'
 import { key } from './events.ts'
+import { outdatedAgent } from '../remote/namespace-policy.ts'
 import type { MirrorRecord, MirrorRuntime } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -83,6 +84,9 @@ export class ApprovalBridge {
 
   ensureStream(host: HostView): void {
     if (this.#approvalStreams.has(host.id)) return
+    if (!this.#hosts.supportsAgent(host.id, 'approval.follow')) {
+      throw outdatedAgent('approval stream', host.id)
+    }
     const controller = new AbortController()
     this.#approvalStreams.set(host.id, controller)
     void (async () => {

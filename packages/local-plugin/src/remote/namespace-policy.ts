@@ -420,6 +420,11 @@ export function outdatedAgent(operation: string, hostId: string, localSessionId?
   )
 }
 
+/** Whether a failure is the named refusal for an agent lacking a required route. */
+export function isOutdatedAgent(error: unknown): error is LocalError {
+  return error instanceof LocalError && error.ui?.key === 'error.agentOutdated'
+}
+
 /**
  * Projection keys that are already correct on a mirror, and therefore untouched.
  *

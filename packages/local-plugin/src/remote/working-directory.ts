@@ -298,9 +298,8 @@ export function installRemoteWorkingDirectory(
         { cause: error },
       )
     }
-    // An agent older than the `type` field answers a directory with a protocol
-    // error, so a successful stat without a type is a regular file. Both shapes
-    // therefore land here as "not a directory".
+    // The stat reports one of the three types; anything but `directory` means
+    // this path cannot be the runner directory.
     if (info.type !== 'directory') {
       throw new RemoteWorkingDirectoryError(
         `working-directory: "${remotePath}" on ${workspace.hostId} is not a directory`,

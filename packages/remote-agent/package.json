@@ -96,7 +96,7 @@
   "bugs": {
     "url": "https://github.com/wooyang2018/dsh-waypoint/issues"
   },
-  "author": "wooyang2018, based on work by Golden-Pigeon",
+  "author": "wooyang2018",
   "publishConfig": {
     "access": "public"
   }

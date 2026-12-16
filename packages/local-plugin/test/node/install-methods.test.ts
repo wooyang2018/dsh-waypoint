@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { addMethod, replaceMethods } from '../../src/remote/install.ts'
+import { replaceMethods } from '../../src/remote/install.ts'
 
 describe('method installation', () => {
   it('restores an own-property method instead of deleting the slot', () => {
@@ -43,14 +43,6 @@ describe('method installation', () => {
     service.greet = () => 'theirs'
     restore()
     assert.equal((service.greet as () => string)(), 'theirs', 'a later installer owns the slot now')
-  })
-
-  it('adds a method the service lacks and removes it again', () => {
-    const service: Record<string, unknown> = {}
-    const restore = addMethod(service, 'search', () => 'added')
-    assert.equal((service.search as () => string)(), 'added')
-    restore()
-    assert.equal(Object.hasOwn(service, 'search'), false)
   })
 
   it('skips a missing name rather than patching a method the load never had', () => {

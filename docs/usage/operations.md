@@ -13,7 +13,7 @@
 | 装起来 | [§1 安装本地插件](#1-安装本地插件) · [§2 加一台主机](#2-加一台主机) · [§3 加一个工作区](#3-加一个工作区本地或远端) |
 | 用起来 | [§4 普通对话界面](#4-使用普通的对话界面) · [§5 预览远端 dev server](#5-预览远端-dev-server) · [§7 模型的凭据落点](#7-模型的凭据落点) · [§8 镜像的原生规则](#8-镜像的原生规则) |
 | 出事了 | [§12 故障排查](#12-故障排查)——按症状查表，日志位置在那一节末尾 |
-| 偶尔才动 | [§6 测试可见性](#6-测试与-ci-的工作区可见性) · [§9 手动安装器](#9-手动安装器仅调试) · [§10 更新](#10-更新) · [§11 清理残留进程](#11-清理残留进程) · [§13 从上游 `dsh-remote` 迁移](#13-从上游-dsh-remote-bundle-迁移过来) |
+| 偶尔才动 | [§6 测试可见性](#6-测试与-ci-的工作区可见性) · [§9 手动安装器](#9-手动安装器仅调试) · [§10 更新](#10-更新) · [§11 清理残留进程](#11-清理残留进程) |
 
 ## 1. 安装本地插件
 
@@ -126,7 +126,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 每行列出远端目录与两个会话计数，并带一个状态点。
 
-计数是两个小图标——对话气泡（`SessionsIcon`）后面是镜像在这里的会话，归档盒（`ArchivedIcon`）后面是主机归档的——因为"N sessions, M archived"这一个数字会被读成总数而它其实是其中一部分。悬停任一图标，或用屏幕阅读器读该行，可得到完整句子。`N` 只算主机留在**未归档**状态的会话；老到报不出归档数的 agent 干脆不显示第二个图标，而不是声称为零。
+计数是两个小图标——对话气泡（`SessionsIcon`）后面是镜像在这里的会话，归档盒（`ArchivedIcon`）后面是主机归档的——因为"N sessions, M archived"这一个数字会被读成总数而它其实是其中一部分。悬停任一图标，或用屏幕阅读器读该行，可得到完整句子。`N` 只算主机留在**未归档**状态的会话；归档数字段是协议必需的，缺少它的响应会被拒绝。
 
 点就是该行的镜像状态，它的 `title`/`aria-label` 说出名字：
 
@@ -218,7 +218,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。细节见本节与 [configuration.md](configuration.md) 的模型凭据键表。
 
-要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。什么都没报的主机早于该字段，不用它也能继续工作。
+要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。字段是必需的；空数组表示当前没有可比较的已发布路由。
 
 切换主机的来源会重启它的远端 DSH，所以卡片在应用前问一次。代理是一个校验按主机令牌的 loopback 服务器，所以几台主机可以共享它而各自保持自己的来源；直连主机从不收到代理令牌，代理主机从不收到 key。如果本地解析不到任何 key，插件仍会连接，行上写 **Remote default**：请配置远端凭据，或手动把一个 key 拷进远端环境。
 
@@ -272,7 +272,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
 ## 11. 清理残留进程
 
-一台主机可能为一个 `DSH_HOME` 留下不止一个 `dsh web`：更早的安装留下一个 `nohup` 子进程、一个改名前启用的 `dsh-remote-agent.service` 还挨着当前单元，或一次被杀掉的安装从没记下 pid。那些进程每一个都会写 `$DSH_HOME/waypoint-agent/agent.json`，所以清理顺序比 kill 本身更要紧。
+一台主机可能为一个 `DSH_HOME` 留下不止一个 `dsh web`：更早的安装留下一个 `nohup` 子进程、一个残留的 systemd 单元还挨着当前单元，或一次被杀掉的安装从没记下 pid。那些进程每一个都会写 `$DSH_HOME/waypoint-agent/agent.json`，所以清理顺序比 kill 本身更要紧。
 
 **先停拥有者，再清状态。绝不反过来。**
 
@@ -280,7 +280,6 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
    ```sh
    systemctl --user disable --now dsh-waypoint-agent.service
-   systemctl --user disable --now dsh-remote-agent.service   # 更早版本装过的单元
    ```
 
    `disable --now` 是刻意的：单独的 `stop` 会把单元留在 `default.target.wants` 里，下次登录它又回来。带 `Restart=always` 的单元会在几秒内用单元自己的环境重启一个被 kill 的进程——所以 kill 一个被监督的进程什么都不改，只多一次状态写入。
@@ -329,8 +328,8 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 原生会话没有回复 | 没有本地 key 可拷，远端也没有凭据 | 看 **Model source**；要么把主机切到 **Local proxy**，要么在远端 DSH 上配置凭据 |
 | `DeepSeek Messages request failed (404)` | 代理上游指向了错的 provider 根或路径 | 设 `credentialProxyUpstream: https://api.deepseek.com/anthropic`；固定代理保留 `/anthropic` 前缀，也容忍它已经在请求路径上；重装本地插件 |
 | 审批出现在本地，但远端工具仍失败 | 决定已送达，工具在远端失败 | 查看远端工具结果 |
-| `dsh-waypoint: question stream <host> failed: …` | 那台主机的 agent 服务不了提问桥——通常是更老的 agent，或一条能到主机但到不了它 agent 的隧道 | 重连那台主机：连接流程会替换版本不同的 agent。这条日志每个不同的失败只记一次，并且只在流已送出过一帧之后才会再记，所以在 `warn` 级别上重复出现意味着失败本身变了 |
-| 重启后已归档的镜像又回来了 | 远端 agent 早于 `session.unarchive`，插件只归档了本地 | 重装远端 agent 让归档这一对被广告；镜像此后保持归档 |
+| `dsh-waypoint: question stream <host> failed: …` | 那台主机的 agent 服务不了提问桥，或一条能到主机但到不了它 agent 的隧道 | 重连那台主机：连接流程会替换版本不同的 agent。这条日志每个不同的失败只记一次，并且只在流已送出过一帧之后才会再记，所以在 `warn` 级别上重复出现意味着失败本身变了 |
+| 重启后已归档的镜像又回来了 | 远端 agent 缺少 `session.unarchive` 或 `session.archive`，插件拒绝这次归档 | 重装远端 agent 让归档这一对被广告；镜像此前不会归档 |
 | 睡眠之后隧道断了 | SSH 重置 | 插件自己会重连；或者点 **Connect** |
 | 远端重启之后卡片停在**等待主机** | `reconnectWindowMs`（默认 120 s）就是为一次重启设的窗口；超出它的宕机不是重启，而是一台没在回来的机器 | 插件仍在低频探测（`maxReconnectDelayMs`，默认 30 s），主机一回来就自动接上；要更长的容忍就调大 `reconnectWindowMs`（`0` = 永不放弃）。卡在 **等待主机** 不等于失败，点 **Connect** 也仍然立即尝试 |
 | 安装失败并点名 npm 全局前缀 | npm 为该账户写不了 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 什么都没打印 | 把 `remoteGlobalPrefix` 设成你拥有的目录（例如 `~/npm-global`）再试。这里刻意没有回退的安装位置。`doctor` 区分那两个写入目标 |
@@ -351,10 +350,5 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 本地重放表：`$DSH_HOME/waypoint/mirror-windows.json`（每个镜像会话一张 `[remoteSeq, localSeq]` 表；是提示性的，删掉安全——它只缩短一次 fork 或一次压缩在重启之后能证明的区间）。
 - 本地 agent 工具开关：`$DSH_HOME/waypoint/preferences.json`。
 - 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。
-
-
-## 13. 从上游 `dsh-remote` bundle 迁移过来
-
-`dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 
 相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)、[development.md](../contributing/development.md)

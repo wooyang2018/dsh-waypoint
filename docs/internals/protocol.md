@@ -248,9 +248,9 @@ x-dsh-waypoint-request-id: <回显或生成>
 
 HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名会话与工作区注册、为原生文件树与预览读文件、为转发的附件做上传准入，以及拥有 PTY 终端。文件读是只读的；终端面——`POST /terminals`（分配 PTY 并启动登录 shell）与 `POST /terminals/:id/input` 都算——能到达 shell，且两者都由同一个 bearer token 把关。本地界面的文件与终端流量走既有的 SSH 隧道，本地插件不为单次操作新开 SSH 连接。
 
-`POST /terminals` 只接受主机已经知道的东西。`cwd` 必须是绝对路径，且落在某个已注册工作区或某个会话的工作目录内；带上 `shellPath` 时，它必须指名登录 shell 或 `/bin/{bash,sh,zsh,fish}`、`/usr/bin/{bash,sh,zsh,fish}` 之一；任一拒绝都是 `400 request/invalid`，且不启动任何进程。`cols` 与 `rows` 是被钳制而不是被拒绝（1–240 与 1–80）。一个终端若连续 `terminalIdleTimeoutMs` 毫秒没有客户端输入（默认 30 分钟；`0` 关闭），agent 会关掉它，已附着的流会收到与 `POST /terminals/:id/close` 相同的末帧 `state`。仅凭那个帧的 state 说不出**是谁**关的——`exited` 加 `exitCode: null` 也可能是没给出退出码就结束的进程——所以本插件关闭时会由 `info.reason` 点名（`closed` 或 `idle`）。该字段双向可选：更老的 agent 省略它，不认识它的客户端忽略它，这也是 state 联合保留三个 Host 镜像值的原因。每次创建、退出与关闭都会连同 pid、cwd 与 shell 写进 agent 日志；一次拒绝记录它拒绝的目录或 shell，且不带 pid，因为没有启动进程。
+`POST /terminals` 只接受主机已经知道的东西。`cwd` 必须是绝对路径，且落在某个已注册工作区或某个会话的工作目录内；带上 `shellPath` 时，它必须指名登录 shell 或 `/bin/{bash,sh,zsh,fish}`、`/usr/bin/{bash,sh,zsh,fish}` 之一；任一拒绝都是 `400 request/invalid`，且不启动任何进程。`cols` 与 `rows` 是被钳制而不是被拒绝（1–240 与 1–80）。一个终端若连续 `terminalIdleTimeoutMs` 毫秒没有客户端输入（默认 30 分钟；`0` 关闭），agent 会关掉它，已附着的流会收到与 `POST /terminals/:id/close` 相同的末帧 `state`。仅凭那个帧的 state 说不出**是谁**关的——`exited` 加 `exitCode: null` 也可能是没给出退出码就结束的进程——所以本插件关闭时会由 `info.reason` 点名（`closed` 或 `idle`）。该字段仍是可选的，因为自行退出的终端没有关闭原因可报；两个值之外仍被协议拒绝。每次创建、退出与关闭都会连同 pid、cwd 与 shell 写进 agent 日志；一次拒绝记录它拒绝的目录或 shell，且不带 pid，因为没有启动进程。
 
-`/files/stat` 回答一个路径**是**什么：`type` 是 `file`、`directory` 或 `other`，`version` 是每种类型的鲜度令牌，`bytes` 只在普通文件上出现——这里不为目录定义大小，为目录报 `st_size` 会诱使调用方去分页读它。`type` 在线上是可选的，缺失表示**未报告**而不是 `file`：更老的 agent 省略该字段，而把沉默读成 `file` 的客户端会在老主机上把目录判错。`read` 与 `bytes` 仍以 `workspace-file/not-regular-file` 拒绝非普通文件，因为读器确实读不了目录。
+`/files/stat` 回答一个路径**是**什么：`type` 是 `file`、`directory` 或 `other`，`version` 是每种类型的鲜度令牌，`bytes` 只在普通文件上出现——这里不为目录定义大小，为目录报 `st_size` 会诱使调用方去分页读它。`type` 在线上是必需字段；缺少它的响应被协议校验拒绝，适配器不会探测目录或把它读成 `file`。`read` 与 `bytes` 仍以 `workspace-file/not-regular-file` 拒绝非普通文件，因为读器确实读不了目录。
 
 `/files/search` 回答文件面板的搜索框。它的结果带**两个独立**标志而不是一个：`truncated` 表示匹配列表撞上了上限，`incomplete` 表示遍历提前停下——撞到条目预算、深度上限、死线，或某个子目录不可读。客户端**不得**把停下的遍历渲染成"没有结果"：一次不完整遍历之后的"无匹配"不能作为文件不存在的证据。根目录列不出来不是一次停下的遍历——什么都没覆盖到——此时路由答 `directory/unreadable` 而不是空结果。遍历从不跟随符号链接、也从不越出给定的根，所以工作区里的一个链接无法把搜索扩到整台主机。
 
@@ -313,7 +313,7 @@ interface HostInfo {
 }
 ```
 
-`hostId` 是客户端侧的身份。agent 把它用在诊断与 JSON 体内的缓存隔离上，从不作为响应头回显。`modelRouteIds` 是"实际生效了什么"的读回：agent 列出它活的模型 registry 所发布的 provider id，于是客户端可以拿它和自己要求的 overlay 对比，而不必等到一次提示失败才发现 `--patch` 被拒。早于该字段的 agent 省略它，缺席表示"未报告"而不是"没有"。
+`hostId` 是客户端侧的身份。agent 把它用在诊断与 JSON 体内的缓存隔离上，从不作为响应头回显。`modelRouteIds` 是"实际生效了什么"的读回：agent 列出它活的模型 registry 所发布的 provider id，于是客户端可以拿它和自己要求的 overlay 对比，而不必等到一次提示失败才发现 `--patch` 被拒。字段是必需的，缺少它的响应会被拒绝；空数组是合法报告，表示当前没有可比较的已发布路由。
 
 ## 9. 工作区
 
@@ -323,7 +323,7 @@ interface RemoteWorkspace {
   path: string
   title: string
   sessionIds: string[]              // 计入的会话减去已归档的
-  archivedSessionCount?: number     // 主机归档了多少个
+  archivedSessionCount: number      // 主机归档了多少个
   createdAt: string
   updatedAt: string
 }
@@ -331,7 +331,7 @@ interface RemoteWorkspace {
 
 这是远端 registry 的投影。会话成员资格就是远端 `ctx.workspaceRegistry` 报出来的东西；本地客户端从不按 cwd 合成成员资格——既不拿会话的 `cwd` 与工作区根比较，也不为"主机留在所有工作区之外的会话"编一个桶。
 
-归档从不碰持久化账目，所以 `sessionIds` 保留它的位置：投影报未归档的账目，`archivedSessionCount` 报差额。该字段可选，因为早于它的 agent 报不出来，而客户端渲染"未报告"而不是零。
+归档从不碰持久化账目，所以 `sessionIds` 保留它的位置：投影报未归档的账目，`archivedSessionCount` 报差额。字段在线上是必需的；缺少它的响应会被拒绝，而不是渲染成未报告或零。
 
 ## 10. 会话
 
@@ -355,11 +355,11 @@ agent 从工作区 registry 加上不在任何工作区里的持久化会话（�
 ```ts
 interface ListSessionsResult {
   sessions: RemoteSessionSummary[]          // 已归档的会话不在这里
-  archivedSessionIds?: string[]             // 能力：session.archive-list
+  archivedSessionIds: string[]              // 能力：session.archive-list
 }
 ```
 
-这些 id 之所以要传，是因为一个已经持有镜像的客户端需要区分"主机归档了它"和"它不见了"。列表本身仍把它们排除在外——那正是让已归档会话不出现在任何分组面上的东西——而早于 `session.archive-list` 的 agent 完全不发这个集合，客户端必须读成"未报告"而不是"什么都没归档"。
+这些 id 之所以要传，是因为一个已经持有镜像的客户端需要区分"主机归档了它"和"它不见了"。列表本身仍把它们排除在外——那正是让已归档会话不出现在任何分组面上的东西——而集合在线上是必需的；连接中的 agent 不报它时，`sessions()` 以 `error.agentOutdated` 拒绝，镜像不会把它读成"什么都没归档"。
 
 ### 快照
 
@@ -457,12 +457,12 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - argv 按 Git 自己的方式解析：先是全局选项，然后是子命令。`-c`、`--config-env`、`--work-tree`、`--git-dir` 与 `--no-optional-locks` 可以出现在子命令之前并被转发，因为它们承载真实语义——`core.quotePath=false` 让 diff 里的路径保持 UTF-8 而不是 C 引号转义，`--work-tree` 指名 worktree `reset` 作用的那份检出。`args[0]` 必须在子命令白名单里，覆盖只读 plumbing（`status`、`diff`、`log`、`show`、`rev-parse`、`show-ref`、`for-each-ref`、`ls-files`、`merge-base`、`cat-file`、`config`、`hash-object`、`check-ref-format`，……）加上面板提供的写操作：worktree 服务与变更记录器的（`worktree`、`reset`、`add`），以及状态面板的提交/合并/分支按钮（`commit`、`merge`、`checkout`、`restore`、`clean`、`init`）。`status` 与 `diff` 会刷新 index，所以 agent 钉住 `GIT_OPTIONAL_LOCKS=0` 让那次刷新不落盘。写的那一半**不**"安全"，说它安全就是不诚实：`reset --hard` 与 `clean -fdx` 经这条路由能到真实检出，和在旁边的终端里敲一模一样。被挡在外的是一类没有面板提供的操作——发布或改写共享历史（`push`、`rebase`、`filter-branch`）以及任何 fetch。
 - 这个白名单**不是安全控制**，文档里也这么写。agent 在同一台主机上已经提供完整 PTY，而一个仓库自己的 `.git/config` 就能通过一次普通 `git diff` 运行程序（`.gitattributes` 规则加 `filter.<name>.clean`），所以收窄 argv 买不到任何容器化。它存在是为了把失误变成清晰的错误而不是意外的副作用，这也正是 Host 各服务实际发送的一切都被接受的原因。
 - 因此 `-c` 与 `GIT_*` 是被转发而不是被收窄。`--ext-diff`、`--textconv` 与 `--output` 在 argv 里任何位置都被拒：前两个把比较交给仓库配置的程序，第三个把结果写进文件。`--no-index` 被接受——Awesome HUD 面板用 `git diff --no-index --numstat /dev/null <path>` 数一个未跟踪文件的行数，并把它加进自己的 `check-ignore` 自检；拒绝它会让那个面板对任何含一个未跟踪文件的镜像工作区整份快照报"git status could not be read"。拒绝不是优雅的：调用是 reject 而不是回答一个退出码，所以一个没人接受的参数代价是调用面板的整个刷新。这段请当成一条"面板在镜像工作区上报 git 失败时就去复核"的断言——错误会点名那个参数，而调用方就是装着的那个面板。
-- 一次调用被限两次：`timeoutMs` 钳到 30 000 ms（默认 10 000），收集输出钳到 8 MiB 并把结果的 `truncated` 标志置位。超时会杀掉子进程并置上结果的可选 `timedOut: true`，那是调用方区分"死线 Kill"与"请求被取消"的唯一办法——两者都以 `exitCode: null` 到达。该字段是增量的：早于它的 agent 省略它，本地适配器于是什么都不往 stderr 加，并照旧结算句柄。
+- 一次调用被限两次：`timeoutMs` 钳到 30 000 ms（默认 10 000），收集输出钳到 8 MiB 并把结果的 `truncated` 标志置位。超时会杀掉子进程并把结果的 `timedOut` 置为 `true`，否则为 `false`；那是调用方区分"死线 Kill"与"请求被取消"的唯一办法——两者都以 `exitCode: null` 到达。字段是必需布尔值，缺少它的响应被协议校验拒绝。
 - `env` 只丢描述**客户端**那台机器的条目（`PATH`、`HOME`、`TMPDIR`、`USERPROFILE`，……），理由是功能性的：Windows 路径对 Linux shell 没有意义，留着会让 Git 找不到自己的 helper。其余全部保留，包括 Forge 面板用来关掉仓库 diff 过滤器的 `GIT_CONFIG_KEY_n` overlay。
 
 `/workspace-changes/summary` 与 `/workspace-changes/diff` 服务原生**变更文件**卡片。它们按**远端会话 id 加轮次**寻址，而不是按路径：摘要活在远端进程里，本地镜像在追加那个宣告事件之前先把它取回来，好让卡片首帧就有数据。摘要不持久化；`diff` 按该摘要里的文件序号按需往返。
 
-两条路由都需要 `git.exec` / `workspace.changes` 能力。早于它们的 agent 报 `error.agentOutdated`，设置页给出**重新安装**而不是静默降级。
+两条路由都需要 `git.exec` / `workspace.changes` 能力。缺少能力时以 `error.agentOutdated` 拒绝；请求失败或超时也不再被吞成"没有卡片"，而是让宣告事件记为跳过并留下占位。
 
 ## 12. Web URL 与启动令牌
 
@@ -503,7 +503,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |
 
 - **重点在写者，不在值。** 这些路由每一条都终结于一次向远端会话日志的追加；镜像像重放任何其他事件一样重放那次追加，于是本地投影、goal 横幅与 job 面板保持正确，且没有第二个写者要对账。
-- **读那一条只为一个字段存在：`activation`。** 它是宿主进程内的状态，重放永远折成 `disarmed`（这是本地 round driver 不把镜像当可驱动的依据），所以横幅要判断该显示 Resume 还是 Pause，只能问宿主。它**不**读 goal 本身：goal 的状态由本地重放投影，永远不从这条路由取——那是第二读者，而两个读者不一致时没有任何东西能仲裁。它单独占 `session.goal-read` 而不是搭 `session.goals` 的便车，因为缺读能力没有诚实的回退（把 `activation` 猜成 `disarmed` 会让 Resume 按钮一直挂着），所以旧 agent 在这里必须大声失败。
+- **读那一条只为一个字段存在：`activation`。** 它是宿主进程内的状态，重放永远折成 `disarmed`（这是本地 round driver 不把镜像当可驱动的依据），所以横幅要判断该显示 Resume 还是 Pause，只能问宿主。它**不**读 goal 本身：goal 的状态由本地重放投影，永远不从这条路由取——那是第二读者，而两个读者不一致时没有任何东西能仲裁。它单独占 `session.goal-read` 而不是搭 `session.goals` 的便车，因为缺读能力没有诚实的回退（把 `activation` 猜成 `disarmed` 会让 Resume 按钮一直挂着），所以缺少该能力时必须明确拒绝。
 - **`get` 的空答案是答案。** 宿主当前没有 goal 时答 `{ "op": "get" }`，`view` 缺席。把它当成畸形帧就把"宿主没有 goal"变成了传输失败，调用方会保留它正想替换掉的旧值。
 - **目录变更由它的拥有者决定。** 主机把请求的路径相对会话自己的目录解析（相对路径在那里解析，不在这里），校验它指名一个已存在的目录，然后才提交。主机没有的路径答 `working-directory/not-found`；两侧都不写。
 - **Agent 是被解析的，不是被接收的。** 每个 handler 拿一个会话 id，并通过 `sessionController.resolveAgent`（在没有它的版本上回退到 `ctx.agents.get`）解析活的 Agent，因为 goal 与 Team 服务检查的是**实例身份**，一个从线上重建的值永远满足不了。
@@ -606,7 +606,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 "这台机器能否持有它"的回退测试是一个形状测试（`isLocalAbsolutePath`）：`C:\…` 与 `\\…` 在任何平台上，`/…` 只在本地平台是 POSIX 时。于是 Windows 客户端永不改写 `/…` 引用——代价是 `@` 无法从 Windows 转发一个本地 POSIX 路径，这由暂存附件覆盖。
 
-**这个能力是编译期的，不是探测。** 一个 profile 是否挂载 `dsh-file-reference` 是那个 profile 的属性，而每次查询都问一次会让每一次击键付一个往返。所以没有 provider 的主机在运行时只能从答回的 `request/invalid` 认出；具名拒绝与警告日志才是让这一点保持可见的东西。
+**这个能力是编译期的，不是探测。** 一个 profile 是否挂载 `dsh-file-reference` 是那个 profile 的属性，而每次查询都问一次会让每一次击键付一个往返。所以没有 provider 的主机看起来就像一个项目为空的主机；能力的缺席与 provider 的拒绝都按各自的失败报告，而不是换成本地菜单。
 
 ## 17. 数值边界
 

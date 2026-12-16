@@ -351,6 +351,7 @@ describe('RemoteAgentClient', () => {
             protocolVersion: PROTOCOL_VERSION,
             capabilities: ['health', 'workspace.list'],
             workspaceCount: 1,
+            modelRouteIds: [],
           },
         })
         return
@@ -366,6 +367,7 @@ describe('RemoteAgentClient', () => {
               path: '/srv/project',
               title: 'project',
               sessionIds: ['s1'],
+              archivedSessionCount: 0,
               createdAt: new Date(0).toISOString(),
               updatedAt: new Date(0).toISOString(),
             }],

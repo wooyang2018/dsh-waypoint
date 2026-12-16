@@ -49,6 +49,7 @@ function hostContext(options: {
       return { absolutePath: path, version: 'v', offset: 0, data: '', eof: true }
     },
     async changes() { /* unused */ },
+    async search() { return { matches: [] } },
   }
   const ctx = {
     connection: {

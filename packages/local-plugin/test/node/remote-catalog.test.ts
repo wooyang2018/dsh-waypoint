@@ -293,17 +293,11 @@ describe('remote command catalog', () => {
     }
   })
 
-  it('falls back to the local answer when the remote read fails', async () => {
+  it('refuses instead of falling back to the local answer when the remote read fails', async () => {
     const h = harness({ failCatalog: true })
     try {
-      assert.deepEqual(await h.commands.list(h.agent), LOCAL_DIRECTORY)
-      assert.equal(h.localListCalls.length, 1, 'the failure delegates instead of surfacing')
-      // The fallback is deliberate, so the warning is its only trace: without one an
-      // unreachable host is indistinguishable from a menu that is genuinely empty.
-      assert.equal(h.warnCalls.length, 1, 'the fallback is reported exactly once per call site')
-      const [format, detail] = h.warnCalls[0] as [string, string]
-      assert.match(format, /remote command catalog unavailable/u)
-      assert.match(detail, /unreachable/u, 'the warning says why the host could not answer')
+      await assert.rejects(() => Promise.resolve(h.commands.list(h.agent)), /host unreachable/u)
+      assert.deepEqual(h.localListCalls, [], 'the local registry is not a substitute')
     } finally {
       h.restore()
     }
@@ -560,7 +554,7 @@ describe('remote command execution', () => {
         () => Promise.resolve(h.commands.execute(h.agent, '/note hi', [
           { type: 'file', receiptId: 'r' },
         ], new AbortController().signal)),
-        /cannot accept a file attachment/u,
+        (error: any) => error.code === 'mirror/unsupported' && error.ui?.key === 'error.agentOutdated',
       )
       assert.equal(h.host.executions.length, 0)
     } finally {
@@ -597,12 +591,8 @@ describe('remote skill catalog', () => {
   })
 
   it('cancels one joiner without cancelling the shared fetch for the others', async () => {
-    // The first caller's `signal` used to own the shared read, so the menu closing
-    // rejected every joiner with it — and a joiner whose own signal was still live
-    // read that rejection as its own failure, took the local fallback, and showed a
-    // locally-derived menu for a mirror whose real answer was a moment away. The
-    // flight now runs to completion (its result is cached for the next keystroke) and
-    // each caller races its own signal against it.
+    // The first caller's `signal` owns only its wait. The shared read still runs to
+    // completion and serves the live joiner, without ever substituting a local menu.
     let release: (() => void) | undefined
     const gate = new Promise<void>(resolve => { release = resolve })
     const h = harness({ gate })
@@ -621,10 +611,9 @@ describe('remote skill catalog', () => {
       // while the fix hands it the fallback and leaves the answer for the joiner.
       controller.abort()
       release?.()
-      const cancelled = await first as { skills: unknown[] }
+      await assert.rejects(() => first, /aborted|Abort/u)
       const settled = await second as { skills: Array<{ name: string }> }
-      assert.deepEqual(cancelled.skills, [], 'the cancelled caller took the local fallback, not someone else\'s answer')
-      assert.deepEqual(h.localSkillCalls, ['local-mirror'], 'and that fallback is the stock method')
+      assert.deepEqual(h.localSkillCalls, [], 'the cancelled caller does not take a local answer')
       assert.deepEqual(
         settled.skills.map(skill => skill.name),
         ['dsh-doc'],

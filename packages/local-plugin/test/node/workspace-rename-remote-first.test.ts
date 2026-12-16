@@ -21,8 +21,11 @@ import { removalFixture } from '../support/workspace-removal-fixture.ts'
  * addresses it.
  */
 
-/** Advertise the capability a current agent would, plus the archive pair the fixture expects. */
-const BASE_CAPABILITIES = ['session.archive', 'session.unarchive', 'question.follow', 'question.answer']
+/** Advertise the capabilities a current agent would, plus the archive pair the fixture expects. */
+const BASE_CAPABILITIES = [
+  'session.archive', 'session.unarchive',
+  'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
+]
 
 /**
  * One started mirror with the workspace-rename interposer installed.

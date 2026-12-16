@@ -41,7 +41,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
-import { appendPluginRecord, Session as SessionImpl } from '@deepseek-ai/dsh-session-store'
+import { Session as SessionImpl } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
@@ -154,7 +154,8 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seed
   isMirrorLocalAppend,
   INJECTED_CONTEXT_SOURCES,
   isInjectedContext,
-  isSessionLike,
+  SYSTEM_RECORD_WRITER,
+  type MirrorRecordWriter,
   isUserPromptMessage,
   key,
   latestApprovalPolicy,
@@ -1287,6 +1288,7 @@ export class RemoteMirrorService {
   readonly #localFiles: MirrorLocalFiles
   /** Injected Session constructor; absent means the real DSH chain. */
   readonly #sessionFactory: MirrorSessionFactory | undefined
+  readonly #recordWriter: MirrorRecordWriter
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
@@ -1461,6 +1463,7 @@ export class RemoteMirrorService {
     localFiles: MirrorLocalFiles = SYSTEM_LOCAL_FILES,
     sessionFactory?: MirrorSessionFactory,
     platform: NodeJS.Platform = process.platform,
+    recordWriter: MirrorRecordWriter = SYSTEM_RECORD_WRITER,
   ) {
     this.#ctx = ctx
     this.#log = ctx.logger
@@ -1482,6 +1485,7 @@ export class RemoteMirrorService {
     this.#clock = clock
     this.#localFiles = localFiles
     this.#sessionFactory = sessionFactory
+    this.#recordWriter = recordWriter
     this.#claims = new ClientClaimState({ clock })
     // The record file's owner. `beforeWrite` is the one thing this class keeps: the
     // replay tables live on the records, so a save has to snapshot them first, and
@@ -1522,6 +1526,7 @@ export class RemoteMirrorService {
     this.#attribution = new WorkspaceAttribution({
       ctx,
       clock,
+      recordWriter,
       records: () => Object.values(this.#workspaceRows),
       sessionRecords: () => Object.values(this.#sessionRows),
       runtimes: () => this.#runtimes.values(),
@@ -3064,8 +3069,9 @@ export class RemoteMirrorService {
    * The live answer, and the one a dock mutation is checked against: the
    * projection is a replay of what the host already wrote, while this is the queue
    * as the host reads it now. `undefined` leaves the caller on
-   * {@link queuedInput}, and there are three ways to get there: no read yet, a
-   * draft, and — deliberately — a **disconnected host**.
+   * {@link queuedInput}, and there are two ways to get there: no read yet and —
+   * deliberately — a **disconnected host**. A connected agent without the
+   * `session.pending` route is refused, not mistaken for an offline one.
    *
    * That last one is not an oversight. `runtime.pending` is the last answer the
    * host gave, and nothing on this side can tell how old it is: a queue the host
@@ -3081,6 +3087,9 @@ export class RemoteMirrorService {
    */
   pendingQueues(runtime: MirrorRuntime): MirrorQueues | undefined {
     if (this.#hostPhase(runtime.record.hostId) !== 'connected') return undefined
+    if (!this.#roster.supportsAgent(runtime.record.hostId, 'session.pending')) {
+      throw outdatedAgent('pending queue read', runtime.record.hostId, runtime.record.localSessionId)
+    }
     const pending = runtime.pending
     if (pending === undefined) return undefined
     return { 'next-turn': pending.queue['next-turn'], 'next-step': pending.queue['next-step'] }
@@ -3930,6 +3939,7 @@ export class RemoteMirrorService {
     await mkdir(record.anchor, { recursive: true })
     const localId = `session-${randomUUID()}`
     const preset = requestedPreset ?? this.#defaultAgentPreset()
+    const options = await this.#blankSelection(host.id)
     const { session } = await this.#createSession(localId as SessionId, {
       cwd: record.anchor,
       ...preset === undefined ? {} : { agentPreset: preset },
@@ -3940,7 +3950,6 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#log.debug('dsh-waypoint: blank session flush failed: %s', String(error))
     }
-    const options = await this.#blankSelection(host.id)
     const pending = {
       hostId: host.id,
       localSessionId: localId,
@@ -4794,12 +4803,7 @@ export class RemoteMirrorService {
       byId.set(workspace.workspaceId, { workspace: local, anchor: this.#anchorFor(local) })
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
-    // An archive set is only present when the agent advertises
-    // `session.archive-list`; a host without it must leave the previous flags alone
-    // rather than have every mirror read as "not archived".
-    if (all.archivedSessionIds !== undefined) {
-      await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
-    }
+    await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     const failed: string[] = []
@@ -6083,36 +6087,24 @@ export class RemoteMirrorService {
    * promises. Any other failure travels: a teardown that did not happen may have
    * left a child running, and hiding that would make it invisible.
    *
-   * A host without `subagent.control` has no activation handle to close, so the
-   * only stop it offers is a Session cancel. That is a weaker action: it ends the
-   * child's turn instead of releasing the run and its slot. It stays because a
-   * child left running is worse than a child stopped the long way, and a `dispose`
-   * that throws would leave the caller with no way to stop it at all.
+   * A connected host without `subagent.control` is refused explicitly: the route
+   * and capability ship together with the current agent, so a missing one is an
+   * outdated agent rather than a reason to imitate teardown with a Session cancel.
    *
    * @param start - the child this side started.
    */
   async stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void> {
-    if (this.#hosts.supportsAgent(start.hostId, 'subagent.control')) {
-      try {
-        await this.#hosts.disposeRemoteSubagent(start.hostId, start.parentRemoteSessionId, start.remoteSessionId)
-      } catch (error) {
-        if ((error as { details?: { remoteCode?: unknown } }).details?.remoteCode !== 'subagent/unknown-child') throw error
-        this.#log.debug(
-          'dsh-waypoint: %s holds no activation for subagent %s; nothing to release',
-          start.hostId,
-          start.remoteSessionId,
-        )
-      }
-      return
+    if (!this.#hosts.supportsAgent(start.hostId, 'subagent.control')) {
+      throw outdatedAgent('subagent stop', start.hostId, start.localSessionId)
     }
     try {
-      await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
+      await this.#hosts.disposeRemoteSubagent(start.hostId, start.parentRemoteSessionId, start.remoteSessionId)
     } catch (error) {
+      if ((error as { details?: { remoteCode?: unknown } }).details?.remoteCode !== 'subagent/unknown-child') throw error
       this.#log.debug(
-        'dsh-waypoint: could not cancel the remote subagent %s on %s: %s',
-        start.remoteSessionId,
+        'dsh-waypoint: %s holds no activation for subagent %s; nothing to release',
         start.hostId,
-        String(error),
+        start.remoteSessionId,
       )
     }
   }
@@ -6932,9 +6924,9 @@ export class RemoteMirrorService {
    * boundary, so widening it can only move that boundary earlier, never into the
    * middle of a turn.
    *
-   * A host too old for the page route answers `agent/unavailable`; the truncated
-   * snapshot is then used as it is, which is exactly the behaviour before this
-   * method existed.
+   * A host without the page capability is refused explicitly: the route is part
+   * of the current agent contract, so its absence means the host runs an older
+   * agent that must be reinstalled.
    *
    * @param hostId - host the Session lives on.
    * @param remoteSessionId - remote Session being seeded.
@@ -6948,7 +6940,9 @@ export class RemoteMirrorService {
   ): Promise<SessionSnapshot> {
     const wanted = this.#config.mirrorMaxEvents
     if (!snapshot.truncated || snapshot.events.length >= wanted) return snapshot
-    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return snapshot
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) {
+      throw outdatedAgent('seed history read', hostId)
+    }
     let events = [...snapshot.events]
     let oldest = events[0]?.seq ?? 0
     // Bounded by `wanted` rather than by a page count: the loop stops when the
@@ -6979,8 +6973,8 @@ export class RemoteMirrorService {
    * until every seq in each run is present. Nothing is returned unless all of
    * them were read: a partial range would let a checkpoint replace only part of
    * what it summarised, or make a seed claim history it does not hold. A host
-   * too old for the page route, a failed request, a page that makes no progress,
-   * or a budget shortfall all answer nothing.
+   * host without the page capability is refused explicitly; a failed request, a
+   * page that makes no progress, or a budget shortfall all answer nothing.
    *
    * @param hostId - host the Session lives on.
    * @param remoteSessionId - remote Session being read.
@@ -6994,7 +6988,9 @@ export class RemoteMirrorService {
     ranges: readonly { first: number; last: number }[],
     budget: number,
   ): Promise<RemoteSessionEvent[] | undefined> {
-    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return undefined
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) {
+      throw outdatedAgent('compaction history read', hostId)
+    }
     const needed = ranges.reduce((sum, range) => sum + (range.last - range.first + 1), 0)
     if (needed > budget) return undefined
     const staged = new Map<number, RemoteSessionEvent>()
@@ -7082,7 +7078,6 @@ export class RemoteMirrorService {
     // touch the host capability probe at all (and some compositions have no such
     // probe to call).
     if (candidates.length === 0) return snapshot
-    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return snapshot
     let budget = this.#config.mirrorMaxEvents
     let merged = [...snapshot.events]
     let changed = false
@@ -8430,36 +8425,15 @@ export class RemoteMirrorService {
    * through DSH's plugin-record namespace (`plugin:` types), so it is a normal
    * part of the local Session log and is never sent to the remote.
    *
-   * `appendPluginRecord` is the correct API for that namespace: it commits an
-   * `ignorable: true` record, which is exactly what a reader-side annotation is —
-   * the projection skips it, and it never reaches the remote. It is also the only
-   * path that satisfies the record contract, so it is tried first.
-   *
-   * It reaches a `Session` private, so a Session that is not a real instance
-   * (the mirror's own test doubles) cannot take it. Falling back to `append`
-   * keeps the marker — a hole nobody can see is the failure this whole
-   * mechanism exists to prevent — at the cost that such a double records it as
-   * an ordinary event, which is honest for a double and never happens in
-   * production.
+   * The injected record writer commits an `ignorable: true` record, which is
+   * exactly what a reader-side annotation is: the projection skips it, and it
+   * never reaches the remote. A failed write is reported and leaves no marker.
    */
   #appendPlaceholder(runtime: MirrorRuntime, detail: MirrorLogGap): void {
     try {
-      appendPluginRecord(runtime.session, PLUGIN_RECORD, detail)
+      this.#recordWriter.append(runtime.session, PLUGIN_RECORD, detail)
       return
     } catch (error) {
-      // A real `Session` reaches DSH's own `Session#appendRecord` and cannot fail
-      // here for a reason this fallback could fix; a double implements only the
-      // public surface, so this is the expected miss. The two are told apart by
-      // whether the object answers the full `Session` surface.
-      if (!isSessionLike(runtime.session)) {
-        try {
-          const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
-          append(PLUGIN_RECORD, detail)
-          return
-        } catch {
-          // Fall through to the single warning below.
-        }
-      }
       this.#log.warn(
         'dsh-waypoint: could not record a log gap for %s: %s',
         runtime.record.remoteSessionId,
@@ -8577,6 +8551,7 @@ export class RemoteMirrorService {
           runtime.session,
           remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs, runtime.record.localSessionId),
           runtime,
+          this.#recordWriter,
         )
       }
     } finally {
@@ -8673,8 +8648,8 @@ export class RemoteMirrorService {
    * proved range by fetching the missing remote events first.
    *
    * Runs inside the projection lock, before `#appendEvent` chooses whether the
-   * checkpoint can be placed. A host too old for the page route is left untouched;
-   * a failed, incomplete, over-budget or deliberately skipped range appends
+   * checkpoint can be placed. A host without the page capability is refused when
+   * the missing range is fetched; a failed, incomplete, over-budget or deliberately skipped range appends
    * nothing and lets the checkpoint take today's drop. Everything fetched is
    * validated and staged before a single local append, but `Session.append` is
    * append-only and cannot be rolled back: if a later append fails, the prefix
@@ -8694,7 +8669,6 @@ export class RemoteMirrorService {
     if (span === undefined) return true
     const hostId = runtime.record.hostId
     const remoteSessionId = runtime.record.remoteSessionId
-    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return true
     for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
       if (runtime.skippedRemoteSeqs.has(seq)) {
         this.#log.debug(
@@ -8784,6 +8758,7 @@ export class RemoteMirrorService {
           runtime.session,
           remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
           runtime,
+          this.#recordWriter,
         )
       } catch (error) {
         this.#log.warn(
@@ -8972,17 +8947,9 @@ export class RemoteMirrorService {
    */
   async #blankSelection(hostId: string): Promise<MirrorModelSelection> {
     const local = this.#defaultSelection()
-    let catalogDefault: MirrorModelSelection | undefined
-    let routable: readonly string[] = []
-    try {
-      const catalog = await this.#hosts.modelCatalog(hostId)
-      catalogDefault = toMirrorSelection(catalog.default)
-      routable = catalog.routableProviders
-    } catch (error) {
-      // An unreachable host, or an agent too old to serve the catalog route. The
-      // draft still has to open, so this is a note rather than a refusal.
-      this.#log.debug('dsh-waypoint: could not read the host model catalog for %s: %s', hostId, String(error))
-    }
+    const catalog = await this.#hosts.modelCatalog(hostId)
+    const catalogDefault = toMirrorSelection(catalog.default)
+    const routable = catalog.routableProviders
     // The local default is a candidate, not an answer. It names the route *this*
     // profile would use, and a remote host need not serve it: `deepseek-official`
     // is this repository's fleet, and a host whose only credential is a
@@ -8990,9 +8957,7 @@ export class RemoteMirrorService {
     // the first prompt of a new conversation die on `selectModel`, which never
     // answered — the draft's prompt was then swallowed with no error anywhere.
     //
-    // So a locally-named provider is used only when the host can actually route
-    // it (or when the catalog could not be read, where the local answer is the
-    // only one there is).
+    // So a locally-named provider is used only when the host can actually route it.
     if (local !== undefined && (routable.length === 0 || routable.includes(local.provider))) return local
     if (catalogDefault !== undefined) return catalogDefault
     return local !== undefined ? local : UNSTATED_SELECTION

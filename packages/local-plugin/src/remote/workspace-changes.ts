@@ -18,12 +18,9 @@
  * the event always has the summary: there is no window where the card renders
  * "no changes" and then fills in.
  *
- * WHY `undefined` AND NOT AN ERROR
- * The stock service answers `undefined` for anything it did not record, and the
- * Host turns that into a 404 that the card reads as "no card". Preserving that
- * shape means a cold cache, an unreachable host, a host without the capability, or a disposed
- * Session all degrade exactly like a local Session whose summary is gone —
- * never as a crash or a stuck spinner.
+ * A missing `workspace.changes` capability is refused with the named
+ * outdated-agent error. A cold cache or a disposed Session still answers
+ * `undefined`, matching the stock service's "no card" shape.
  *
  * @module dsh-waypoint/remote/workspace-changes
  */
@@ -40,6 +37,7 @@ import type { RemoteHostsService } from '../service.ts'
 import type { RemoteChangeTarget } from '../mirror/types.ts'
 import type { ForwardingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
+import { outdatedAgent } from './namespace-policy.ts'
 
 /** Cached summaries; one entry per `(localSessionId, turn)`. */
 interface CacheEntry {
@@ -139,17 +137,16 @@ function toHostDiff(diff: RemoteWorkspaceFileDiff): WorkspaceFileDiff {
  * synchronous `summary()` read that follows always finds an entry: there is no
  * window in which the card is visible but empty.
  *
- * Failures are swallowed rather than thrown. A host that is offline, an agent
- * older than the capability, or a turn the remote no longer retains all leave
- * the cache untouched, which is the same "no card" answer a local Session gives
- * for a summary it no longer serves — never a stuck spinner, and never a broken
- * event stream.
+ * A missing capability or a failed request is refused rather than turned into
+ * a silently missing card. The caller records the event as skipped, which leaves
+ * a visible gap in the transcript instead of an event that claims to have a
+ * summary no client can load.
  *
  * @param hosts - remote agent clients.
  * @param cache - the shared summary cache.
  * @param localSessionId - the mirrored Session the card belongs to.
  * @param target - host, remote Session and turn, resolved by the caller.
- * @returns after the cache is populated, already had the entry, or the attempt failed.
+ * @returns after the cache is populated, or already had the entry.
  */
 export async function prefetchChangesSummary(
   hosts: RemoteHostsService,
@@ -161,16 +158,15 @@ export async function prefetchChangesSummary(
   // earlier announcement for a turn), and a reconnect can replay a turn already
   // fetched. Either way one round trip is enough.
   if (cache.get(localSessionId, target.turn) !== undefined) return
-  if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) return
+  if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) {
+    throw outdatedAgent('workspace changes summary', target.hostId, localSessionId)
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort() }, PREFETCH_TIMEOUT_MS)
   try {
     const summary = await hosts.agentFor(target.hostId)
       .changesSummary({ sessionId: target.remoteSessionId, turn: target.turn }, controller.signal)
     cache.set(localSessionId, target.turn, summary)
-  } catch {
-    // Leave the cache untouched: a missing card is the honest degradation, and
-    // the caller must not lose the event over a summary it cannot fetch.
   } finally {
     clearTimeout(timer)
   }
@@ -200,6 +196,9 @@ export function installRemoteWorkspaceChanges(
   const summary = (sessionId: string, seq: number): unknown => {
     const target = mirrors.changesEvent(sessionId, seq)
     if (target === undefined) return originalSummary(sessionId, seq)
+    if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) {
+      throw outdatedAgent('workspace changes summary', target.hostId, sessionId)
+    }
     const summary = cache.get(sessionId, target.turn)
     // `undefined` is the documented "this Host does not serve that summary"
     // answer; the card renders no card for it, which is the honest state when
@@ -215,16 +214,16 @@ export function installRemoteWorkspaceChanges(
   ): Promise<unknown> => {
     const target = mirrors.changesEvent(sessionId, seq)
     if (target === undefined) return await originalDiff(sessionId, seq, index, signal)
+    if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) {
+      throw outdatedAgent('workspace file comparison', target.hostId, sessionId)
+    }
     try {
       const diff = await hosts.agentFor(target.hostId)
         .changesDiff({ sessionId: target.remoteSessionId, turn: target.turn, index }, signal)
       return toHostDiff(diff)
     } catch (error: unknown) {
       signal.throwIfAborted()
-      // A failed comparison is reported the way the stock service reports a
-      // disposed Session: no comparison, so the file row simply has no body.
-      ctx.logger.warn('dsh-waypoint: remote change comparison failed: %s', String(error))
-      return undefined
+      throw error
     }
   }
 

@@ -92,7 +92,14 @@ async function fixture() {
   ctx.provide('sessions' as never, {
     get: (id: string) => created.get(id),
     create(id: string, options: { meta?: Record<string, unknown> } = {}) {
-      const record = { id, header: { cwd: options.meta?.cwd }, seq: 0, append: () => 0, snapshotEvents: () => [] }
+      const record = {
+        id,
+        header: { cwd: options.meta?.cwd },
+        seq: 0,
+        append: () => 0,
+        appendRecord: () => 0,
+        snapshotEvents: () => [],
+      }
       created.set(id, record)
       return record
     },
@@ -130,8 +137,14 @@ async function fixture() {
   const hosts = {
     list: () => [host],
     state: () => ({ protocolVersion: 1, hosts: [host] }),
-    workspaces: async () => [{ workspaceId: 'remote-workspace', path: '/srv/project', title: 'project' }],
-    sessions: async () => ({ sessions: remoteSessions }),
+    workspaces: async () => [{
+      workspaceId: 'remote-workspace', path: '/srv/project', title: 'project', sessionIds: [],
+      archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }],
+    sessions: async () => ({ sessions: remoteSessions, archivedSessionIds: [] }),
+    supportsAgent: () => true,
+    hostInfoFor: () => ({ agentVersion: '1.5.1', capabilities: ['question.follow', 'question.answer'] }),
     snapshot: async (_hostId: string, sessionId: string) => ({
       hostId: host.id,
       sessionId,
@@ -198,8 +211,14 @@ async function fixture() {
     },
   }
 
+  const recordWriter = {
+    append(session: unknown, type: string, data: unknown) {
+      const record = session as { appendRecord(type: string, data: unknown): number }
+      return record.appendRecord(type, data)
+    },
+  }
   const mirrors = new RemoteMirrorService(
-    ctx, hosts, config, undefined, undefined, sessionFactory as never,
+    ctx, hosts, config, undefined, undefined, sessionFactory as never, process.platform, recordWriter,
   )
   disposers.push(() => mirrors.dispose())
   // The plugin calls this once at startup; `startBlankSession` reads the

@@ -23,13 +23,11 @@
  * after install. That is the *replacement set*, and the assertion is the set
  * identity
  *
- *     replaced ∪ kept ∪ added  ===  REQUIRED_*
+ *     replaced ∪ kept  ===  REQUIRED_*
  *
  * `kept` is for a name the contract requires but the adapter must not touch
- * (`subprocess.resolveExecutable`: only `spawn` is routed). `added` is for one
- * the adapter may have to supply because an older Host lacks it
- * (`workspaceFiles.search`). Both are named explicitly in the table below, so
- * an omission cannot hide inside a wildcard.
+ * (`subprocess.resolveExecutable`: only `spawn` is routed). It is named
+ * explicitly in the table below, so an omission cannot hide inside a wildcard.
  *
  * @module test/patch-contract-coverage
  */
@@ -261,10 +259,6 @@ interface Case {
   readonly policy: 'all-or-nothing' | 'skips-silently' | 'throws' | 'per-optional'
   /** Required names the adapter deliberately leaves on the stock service. */
   readonly kept?: readonly string[]
-  /** Required names an older Host may lack, so the adapter adds them. */
-  readonly added?: readonly string[]
-  /** Extra names the double must expose for `added` to take the replace path. */
-  readonly preset?: readonly string[]
 }
 
 const CASES: readonly Case[] = [
@@ -471,7 +465,7 @@ describe('every REQUIRED_* name is either replaced or declared exempt', () => {
     const label = `${testCase.service} (${testCase.methods.join(', ')})`
 
     it(`takes every method it declares: ${label}`, () => {
-      const names = [...new Set([...testCase.methods, ...(testCase.preset ?? [])])]
+      const names = [...testCase.methods]
       const service = serviceDouble(names, testCase.service)
       const before = snapshotOf(service, names)
 
@@ -479,12 +473,10 @@ describe('every REQUIRED_* name is either replaced or declared exempt', () => {
 
       const replaced = changedSlots(before, service)
       const kept = new Set(testCase.kept ?? [])
-      const added = new Set(testCase.added ?? [])
-
       // The identity that makes a silently dropped assignment fail: a name in
       // REQUIRED_* that the installer neither replaced nor declared as kept.
       const unaccounted = testCase.methods.filter(
-        name => !replaced.includes(name) && !kept.has(name) && !added.has(name),
+        name => !replaced.includes(name) && !kept.has(name),
       )
       assert.deepEqual(
         unaccounted,
@@ -532,10 +524,8 @@ describe('what a missing method actually does depends on who owns the check', ()
   // - `per-optional`: the adapter installs whichever names it finds and skips
   //   the rest, because none of them is required (`openWorkspacePath` pair).
   for (const testCase of CASES) {
-    if (testCase.added !== undefined) continue
-
     it(`handles a missing method as its policy says: ${testCase.service} (${testCase.policy})`, () => {
-      const full = [...new Set([...testCase.methods, ...(testCase.preset ?? [])])]
+      const full = [...testCase.methods]
       // Never remove a `kept` name: that one is required to be present and left
       // untouched, so dropping it says nothing about the adapter's policy.
       const kept = new Set(testCase.kept ?? [])

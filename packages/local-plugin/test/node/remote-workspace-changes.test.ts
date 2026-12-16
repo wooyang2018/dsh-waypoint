@@ -137,10 +137,13 @@ describe('remote workspace changes', () => {
     restore()
   })
 
-  it('skips the prefetch when the agent lacks the capability', async () => {
+  it('refuses the missing capability instead of silently skipping the prefetch', async () => {
     const hosts = fakeHosts({ supports: false })
     const cache = new RemoteChangesCache()
-    await prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET)
+    await assert.rejects(
+      () => prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET),
+      (error: any) => error.code === 'mirror/unsupported' && error.ui?.key === 'error.agentOutdated',
+    )
     assert.equal(cache.get('sess-1', TURN), undefined)
     assert.equal(hosts.summaryCalls.length, 0)
   })
@@ -169,7 +172,7 @@ describe('remote workspace changes', () => {
     assert.equal(hosts.summaryCalls.length, 1, 'the second call must short-circuit')
   })
 
-  it('swallows a failed prefetch so the event stream keeps flowing', async () => {
+  it('propagates a failed prefetch so the arrival path records the skipped event', async () => {
     const hosts = {
       supportsAgent() { return true },
       agentFor() {
@@ -177,14 +180,13 @@ describe('remote workspace changes', () => {
       },
     }
     const cache = new RemoteChangesCache()
-    // Must resolve, not reject: both arrival paths now await this mid-stream.
-    await prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET)
+    await assert.rejects(() => prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET), /offline/u)
     assert.equal(cache.get('sess-1', TURN), undefined)
   })
 
   it('gives up within the timeout instead of stalling the mirror', async () => {
-    // The mirror awaits this before projecting, so a host that never answers has
-    // to become "no card" rather than a stuck event stream.
+    // The mirror awaits this before projecting, so a host that never answers must
+    // be bounded by the timeout and surface the refusal.
     const hosts = {
       supportsAgent() { return true },
       agentFor() {
@@ -199,7 +201,7 @@ describe('remote workspace changes', () => {
     }
     const cache = new RemoteChangesCache()
     const started = Date.now()
-    await prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET)
+    await assert.rejects(() => prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET), /aborted/u)
     const elapsed = Date.now() - started
     assert.equal(cache.get('sess-1', TURN), undefined)
     assert.ok(elapsed < 7_000, `must be bounded by the prefetch timeout, took ${elapsed}ms`)

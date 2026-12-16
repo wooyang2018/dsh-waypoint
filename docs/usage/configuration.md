@@ -47,7 +47,7 @@
     mirrorMaxEvents: 5000
 ```
 
-远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键，其中只有 `remoteDshVersion`（空值表示跟随本地 DSH 版本）与旧别名 `mirrorSessions` 是注释掉的。
+远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键，其中只有 `remoteDshVersion`（空值表示跟随本地 DSH 版本）是注释掉的。
 
 一个 `~` 开头的路径在这里的展开规则值得注意：`stateDir` 这类本地路径按 **`DSH_HOME`** 展开，不是按操作系统 home。所以要指到真正的家目录要用绝对路径；`~/.dsh/remote` 会变成 `<DSH_HOME>/.dsh/remote`。远端路径（`remoteDshHome`）不做本地展开——它原样送到远端 shell，由那边展开。
 
@@ -77,13 +77,11 @@
 | `reconnectWindowMs` | `120000`（0–3 600 000） | **一段故障**允许持续多久之后停止自动重连。从第一次失败开始计时，不是从上次健康开始——所以几次小抖动不会累加成一次放弃。`0` = 永不放弃 | 一台你预期会重启、但重启要一两分钟的主机 |
 | `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `ask` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
 
-`reconnectWindowMs` 是最常被误解的一个，而且它取代了一个被误解更久的键。预算量的是**一段故障**的长度，因为那才是运维知道的事：「这台机器重启要一分钟」是一句关于时钟的话，而一分钟里能塞几次尝试取决于每次尝试本身多慢。旧的 `provisionRetryLimit: 3` 配 1 s / 2 s / 4 s 退避只有约七秒，比一次冷启动 `dsh web` 还短——于是从重启里回来的会在它等的那个进程绑上端口之前就放弃。
+`reconnectWindowMs` 量的是**一段故障**的长度，因为那才是运维知道的事：「这台机器重启要一分钟」是一句关于时钟的话，而一分钟里能塞几次尝试取决于每次尝试本身多慢。
 
 窗口用尽**不等于放弃**：主机进 `waiting`（不是 `error`），插件此后只按 `maxReconnectDelayMs` 低频探测一次 discovery，主机一回来就自动接上。点 **Connect** 仍然立即尝试。
 
-`provisionRetryLimit` 已经**整个删掉**了，不是默认设成 0。它在 1.x 的旧 profile 里可能还写着，会被 schema 忽略：一个次数上限表达不了「够不够一次重启」，留着只会让人以为它还在起作用。
-
-顺带一个旧键的行为已经变好：`agent.json` 写着 `port: null` / `stoppedAt`（一次优雅停机，或 `systemctl restart` 的半路）现在是独立的事实 `agent/stopped`，连接会去**重启**远端，而不是像从前那样把它当成「这台主机没装过」而跑一次完整的 `npm install`。
+`agent.json` 写着 `port: null` / `stoppedAt`（一次优雅停机，或 `systemctl restart` 的半路）是独立的事实 `agent/stopped`，连接会去**重启**远端，而不是把它当成「这台主机没装过」而跑一次完整的 `npm install`。
 
 `strictHostKeyChecking: ask` 在这个插件里是**不推荐**的：连接在后台起，没有人会看到那个提示，于是它表现为挂住而不是询问。
 
@@ -132,7 +130,7 @@
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `mirrorRemote` | `true` | 是否镜像远端工作区**与**会话进本地侧栏。关掉时连定时对账与手动同步都不跑 | 只想让侧栏完全看不到这台远端的任何行时关掉。**它没有「只要工作区行、不要会话」的粒度**——那是两个需求，而代码只有一个开关。旧名 `mirrorSessions` 仍然有效（会打一条弃用警告），但两个都写时以 `mirrorRemote` 为准 |
+| `mirrorRemote` | `true` | 是否镜像远端工作区**与**会话进本地侧栏。关掉时连定时对账与手动同步都不跑 | 只想让侧栏完全看不到这台远端的任何行时关掉。**它没有「只要工作区行、不要会话」的粒度**——那是两个需求，而代码只有一个开关。旧的 `mirrorSessions` 名称已移除，配置它会报错并提示改用 `mirrorRemote` |
 | `mirrorPollMs` | `1500`（500–30 000） | 镜像事件日志的轮询间隔 | 想更实时（降低，代价是更多往返）或更省（提高）。对账频率是 `max(5s, mirrorPollMs × 4)`，但那个定时器只在 `mirrorRemote` 为真时存在 |
 | `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像时重放的远端事件上限 | 长会话的历史落在窗口外时上调。**上限是 10 000，不是无限** |
 | `mirrorRemoteCatalog` | `true` | 镜像会话的 `/` 菜单与命令执行由远端作答 | 想对比原生行为，或某台主机不该收到命令流量时关掉 |
@@ -178,7 +176,7 @@
 |---|---|---|---|
 | `questionTimeoutMs` | `0`（0–86 400 000） | 桥接的 `ask_user_question` 等本地界面多久；`0` 表示无限等 | 需要一个"没人回答就别等了"的护栏时。超时后工具以 `ASK_UNANSWERED` 失败，与"用户收回问题"是不同的码 |
 | `approvalTimeoutMs` | `0`（0–86 400 000） | 桥接的审批等多久才答 `unavailable`；`0` 表示无限等 | 同上的护栏 |
-| `dualAnswer` | `both`（`both` / `local`） | 桥接的审批与提问在哪些界面出现：`both` 是镜像卡片**和**远端 Web UI 的卡片同时出现、先答者胜；`local` 回到本插件 1.6 之前的行为，由本地独占认领、远端浏览器根本看不到 | 只有当同一次确认被两个人各答一次（两个窗口分属不同人）不可接受时。探测不到宿主机 Gateway 的部署会自动退回 `local` |
+| `dualAnswer` | `both`（`both` / `local`） | 桥接的审批与提问在哪些界面出现：`both` 是镜像卡片**和**远端 Web UI 的卡片同时出现、先答者胜；`local` 由本地独占认领、远端浏览器看不到 | 只有当同一次确认被两个人各答一次（两个窗口分属不同人）不可接受时。探测不到宿主机 Gateway 的部署会自动退回 `local` |
 
 `dualAnswer` 的默认值是 `both`，理由与"镜像会话是什么"同一件事：它是**一段跑在另一台机器上的对话的投影**，所以那次待确认的决定在两处都成立，而这边无从知道用户此刻在看哪一个窗口。`local` 留在那里有两个用途：一是逃生阀，二是宿主机不提供 `typertGateway.hasLiveClient` 时的自动回退——那种情况下猜"能双发"会在某个浏览器里留下一张这边永远收不回的卡片。
 

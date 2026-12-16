@@ -20,6 +20,7 @@
 
 import type { RemoteQueueMutationRequest, RemoteSessionPending } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
+import { outdatedAgent } from '../remote/namespace-policy.ts'
 
 /** What the bridge needs from the mirror, as closures: it owns no state. */
 export interface PendingQueueDeps {
@@ -48,8 +49,9 @@ export class PendingQueueBridge {
    * Read one mirrored Session's pending input from the host that owns it.
    *
    * `undefined` is the ordinary answer for "read the replayed projection instead",
-   * and it covers three cases that need no distinction at the caller: not a mirror,
-   * a draft with no remote Session yet, and a host whose agent predates the route.
+   * and it covers a Session that is not a mirror, a draft with no remote Session
+   * yet, and a disconnected host. A connected agent that does not advertise the
+   * route is refused explicitly rather than mistaken for a disconnected one.
    * A failure to reach the host is not caught here — the caller reports it at debug
    * and keeps following, because freshness is what a failed read costs.
    *
@@ -59,7 +61,11 @@ export class PendingQueueBridge {
   async read(localSessionId: string): Promise<RemoteSessionPending | undefined> {
     const mirror = this.#mirrorFor(localSessionId)
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
-    if (!this.#hosts.supportsAgent(mirror.hostId, 'session.pending')) return undefined
+    const host = this.#hosts.list().find(item => item.id === mirror.hostId)
+    if (host?.phase !== 'connected') return undefined
+    if (!this.#hosts.supportsAgent(mirror.hostId, 'session.pending')) {
+      throw outdatedAgent('pending queue read', mirror.hostId, localSessionId)
+    }
     return this.#hosts.pendingState(mirror.hostId, mirror.remoteSessionId)
   }
 

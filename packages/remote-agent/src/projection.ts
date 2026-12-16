@@ -20,13 +20,8 @@ export interface WorkspaceLike {
   readonly path: string
   readonly title: string
   readonly sessionIds: readonly string[]
-  /**
-   * How many accounted Sessions the host archived.
-   *
-   * Optional so the projection stays usable for a caller that only has the
-   * registry's own record: a missing value is "not reported", never "zero".
-   */
-  readonly archivedSessionCount?: number
+  /** How many accounted Sessions the host archived. */
+  readonly archivedSessionCount: number
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -65,9 +60,7 @@ export function projectWorkspace(workspace: WorkspaceLike): RemoteWorkspace {
     path: workspace.path,
     title: workspace.title,
     sessionIds: [...workspace.sessionIds],
-    ...workspace.archivedSessionCount === undefined
-      ? {}
-      : { archivedSessionCount: workspace.archivedSessionCount },
+    archivedSessionCount: workspace.archivedSessionCount,
     createdAt: workspace.createdAt,
     updatedAt: workspace.updatedAt,
   }
@@ -78,9 +71,21 @@ export function projectWorkspaces(workspaces: readonly WorkspaceLike[]): RemoteW
   return workspaces.map(projectWorkspace)
 }
 
-/** Find the workspace owning a session id. */
+/** The workspace-membership fields needed to assign a Session to its owner. */
+export interface WorkspaceOwnerLike {
+  readonly id: string
+  readonly sessionIds: readonly string[]
+}
+
+/**
+ * Find the workspace owning a session id.
+ *
+ * Membership comes from the registry account itself, not from the grouping
+ * projection: an archived Session still belongs to its workspace even though
+ * the sidebar list excludes it.
+ */
 export function findWorkspaceId(
-  workspaces: readonly WorkspaceLike[],
+  workspaces: readonly WorkspaceOwnerLike[],
   sessionId: string,
 ): string | null {
   for (const workspace of workspaces) {

@@ -92,7 +92,7 @@ describe('cordis service replacement contract', () => {
         ? { hostId: 'host-test', remoteSessionId: 'remote-1', turn: summary.turn }
         : undefined,
     }
-    const hosts = { supportsAgent: () => false, agentFor: () => ({}) }
+    const hosts = { supportsAgent: () => true, agentFor: () => ({}) }
     let restore: (() => void) | undefined
     root.inject(['workspaceChanges'], (child) => {
       restore = installRemoteWorkspaceChanges(child, mirrors as never, hosts as never, cache)

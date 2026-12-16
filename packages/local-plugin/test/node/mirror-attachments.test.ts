@@ -268,23 +268,21 @@ describe('synchronizing a remote attachment into the local store', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('reports unsupported instead of failing when the host cannot serve the route', async () => {
+  it('refuses with the named error when the host cannot serve the route', async () => {
     const test = await mounted()
     try {
       test.setCapabilities(['health'])
-      const outcome = await syncRemoteAttachment(
-        test.ctx,
-        test.hosts,
-        'host-test',
-        'image',
-        { attachmentId: `sha256:${'c'.repeat(64)}` },
+      await assert.rejects(
+        () => syncRemoteAttachment(
+          test.ctx,
+          test.hosts,
+          'host-test',
+          'image',
+          { attachmentId: `sha256:${'c'.repeat(64)}` },
+        ),
+        (error: any) => error.code === 'mirror/unsupported' && error.ui?.key === 'error.agentOutdated',
       )
-      assert.equal(outcome.kind, 'unsupported')
       assert.equal(test.attachmentReads.length, 0, 'no request when the capability is absent')
-      assert.ok(
-        test.debugLines.some(line => line.includes('attachment.read')),
-        'the missing route is logged at debug, which is what acceptance 5 pins',
-      )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 

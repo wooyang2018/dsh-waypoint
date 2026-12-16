@@ -75,10 +75,8 @@ describe('archived counts on the workspace projection', () => {
     assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: 3 }), true)
   })
 
-  it('accepts its absence, which is what an older agent sends', () => {
-    // Absence must stay legal and must stay distinguishable from zero: the page
-    // renders "not reported" instead of claiming nothing is archived.
-    assert.equal(isRemoteWorkspace(base), true)
+  it('refuses a workspace that does not report its archive count', () => {
+    assert.equal(isRemoteWorkspace(base), false)
   })
 
   it('rejects a count that cannot describe sessions', () => {
@@ -87,10 +85,11 @@ describe('archived counts on the workspace projection', () => {
     assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: '2' }), false)
   })
 
-  it('keeps the archive set optional on a session list', () => {
-    const sessions = { sessions: [] }
+  it('requires the archive set on a session list', () => {
+    const sessions = { sessions: [], archivedSessionIds: [] as unknown[] }
     assert.equal(isListSessionsResult(sessions), true)
     assert.equal(isListSessionsResult({ ...sessions, archivedSessionIds: ['s1'] }), true)
+    assert.equal(isListSessionsResult({ sessions: [] }), false)
     assert.equal(isListSessionsResult({ ...sessions, archivedSessionIds: [1] }), false)
   })
 })

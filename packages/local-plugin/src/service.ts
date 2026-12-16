@@ -102,6 +102,7 @@ import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } fr
 import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
+import { outdatedAgent } from './remote/namespace-policy.ts'
 import { decideReconnect, isAwaitingReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
 import { singleFlight } from './mirror/inflight.ts'
@@ -1336,13 +1337,16 @@ export class RemoteHostsService {
     const client = await this.#requireClientSoon(id)
     try {
       const result = await client.listSessions(workspaceId)
+      if (result.archivedSessionIds === undefined) {
+        throw outdatedAgent('session archive list', id)
+      }
       return {
         sessions: includeSubagents
           ? result.sessions
           : result.sessions.filter(session => session.origin !== 'subagent'),
         // Carried through even when the Session list is filtered: the archive set
         // answers a question about *mirrors*, not about this page of summaries.
-        ...result.archivedSessionIds === undefined ? {} : { archivedSessionIds: result.archivedSessionIds },
+        archivedSessionIds: result.archivedSessionIds,
       }
     } catch (error) {
       throw this.#remoteFailure(id, error)
@@ -1670,8 +1674,10 @@ export class RemoteHostsService {
 
   /** Follow Schedule invalidation frames from one host. */
   async *followSchedule(id: string, signal: AbortSignal): AsyncGenerator<RemoteScheduleEventFrame> {
-    if (!this.supportsAgent(id, 'schedule.events')) return
     const client = await this.#requireClientSoon(id)
+    if (!this.supportsAgent(id, 'schedule.events')) {
+      throw outdatedAgent('Schedule events', id)
+    }
     try {
       yield* client.followSchedule(signal)
     } catch (error) {
@@ -2511,23 +2517,21 @@ export class RemoteHostsService {
    */
   async modelCatalog(id: string): Promise<ModelCatalogResult> {
     const client = await this.#requireClientSoon(id)
+    if (!this.supportsAgent(id, 'llm.catalog')) {
+      throw new LocalError('agent/unavailable', 'remote agent does not advertise llm.catalog; reinstall it', {
+        retryable: false,
+        ui: { key: 'error.agentOutdated' },
+      })
+    }
     const cached = this.#catalogs.get(id)
     if (cached !== undefined && Date.now() - cached.at < MODEL_CATALOG_TTL_MS) return cached.value
-    let value: ModelCatalogResult
     try {
-      value = await client.modelCatalog()
+      const value = await client.modelCatalog()
+      this.#catalogs.set(id, { at: Date.now(), value })
+      return value
     } catch (error) {
-      // An agent without the catalog route serves nothing; report an empty catalog rather
-      // than failing the whole Settings page.
-      const failure = this.#remoteFailure(id, error)
-      if (failure.details.remoteCode === 'route/not-found') {
-        value = { default: { provider: 'deepseek-official', model: 'deepseek-flash' }, routableProviders: [], groups: [], failures: [] }
-      } else {
-        throw failure
-      }
+      throw this.#remoteFailure(id, error)
     }
-    this.#catalogs.set(id, { at: Date.now(), value })
-    return value
   }
 
   /**
@@ -2936,7 +2940,7 @@ export class RemoteHostsService {
       readonly modelBaseUrl?: string | null
       readonly modelKeyConfigured?: boolean
       readonly modelKeyFingerprint?: string | null
-      readonly modelRouteIds?: readonly string[]
+      readonly modelRouteIds: readonly string[]
     },
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
@@ -3005,17 +3009,16 @@ export class RemoteHostsService {
    * something else wrote that row. Either way the catalog a mirrored Session
    * reads is not the one this profile promised.
    *
-   * `unreported` is the older-agent case (no route list, or nothing published to
-   * compare against) and is not a difference to act on: the caller reinstalls only
-   * on `mismatch`, so an agent that predates the field keeps working exactly as
-   * before. It used to answer `true` for all three cases, which read as "they
-   * match" when the comparison had not happened.
+   * `unreported` means there is nothing this profile published to compare
+   * against, and is not a difference to act on: the caller reinstalls only on
+   * `mismatch`. The field itself is required on the wire, so a missing route
+   * list is refused by health validation rather than treated as unreported.
    */
   async #compareModelRoutes(
     id: string,
-    reported: readonly string[] | undefined,
+    reported: readonly string[],
   ): Promise<'match' | 'unreported' | 'mismatch'> {
-    if (reported === undefined || reported.length === 0) return 'unreported'
+    if (reported.length === 0) return 'unreported'
     const expected = await this.#modelRoutesFor(this.#requireRecord(id)).catch(() => undefined)
     if (expected === undefined) {
       // Nothing was published, so the remote should show no mirrored ids. Any

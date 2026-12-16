@@ -94,21 +94,8 @@ export interface Config {
    * returns before scheduling the reconcile timer, and `syncHostNow()` refuses with
    * `error.mirrorDisabled`, so turning it off also stops workspace rows. It has no
    * "workspaces but not Sessions" granularity — that would be two keys.
-   *
-   * Formerly `mirrorSessions`, which named the Session half of what it does. The old
-   * name is still accepted — see {@link legacyMirrorSessions} — because this schema
-   * is not `.strict()`: dropping it silently would delete a user's "off" on upgrade,
-   * and a profile that had opt out would start mirroring again with no message.
    */
   readonly mirrorRemote?: boolean
-  /**
-   * The pre-rename spelling of {@link mirrorRemote}.
-   *
-   * `resolveConfig` reads it as a fallback and `apply` warns once when it is set.
-   * Kept in the schema rather than deleted so the value survives parsing at all, and
-   * kept out of `ResolvedConfig` so no code can read the dead name by accident.
-   */
-  readonly mirrorSessions?: boolean
   /** Publish remote loopback ports on local loopback for the sidebar browser. */
   readonly portForwarding?: boolean
   /** Poll interval for mirrored remote event logs. */
@@ -202,11 +189,6 @@ export const Config: z<Config> = z.object({
   mirrorLocalProviders: z.boolean().default(CONFIG_DEFAULTS.mirrorLocalProviders),
   mirrorProviderIds: z.array(z.string()).default([]),
   mirrorRemote: z.boolean().default(CONFIG_DEFAULTS.mirrorRemote),
-  // Accepted but never resolved directly: `resolveConfig` folds it into `mirrorRemote`
-  // so the two spellings cannot disagree in code. Deliberately no default — an absent
-  // value has to stay distinguishable from `false`, and this schema treats every field
-  // as optional anyway.
-  mirrorSessions: z.boolean(),
   portForwarding: z.boolean().default(CONFIG_DEFAULTS.portForwarding),
   mirrorPollMs: z.number().min(500).max(30_000).default(CONFIG_DEFAULTS.mirrorPollMs),
   mirrorMaxEvents: z.number().min(100).max(10_000).default(CONFIG_DEFAULTS.mirrorMaxEvents),
@@ -298,6 +280,9 @@ export function joinRemotePath(base: string, suffix: string): string {
 
 /** Materialize defaults. */
 export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
+  if (Object.hasOwn(config, 'mirrorSessions')) {
+    throw new Error('mirrorSessions was removed; use mirrorRemote instead')
+  }
   const strict = config.strictHostKeyChecking ?? CONFIG_DEFAULTS.strictHostKeyChecking
   if (strict !== 'yes' && strict !== 'no' && strict !== 'ask' && strict !== 'accept-new') {
     throw new Error(`invalid strictHostKeyChecking: ${JSON.stringify(strict)}`)
@@ -351,7 +336,7 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     modelCredentialRef: config.modelCredentialRef ?? CONFIG_DEFAULTS.modelCredentialRef,
     mirrorLocalProviders: config.mirrorLocalProviders ?? CONFIG_DEFAULTS.mirrorLocalProviders,
     mirrorProviderIds: [...config.mirrorProviderIds ?? []],
-    mirrorRemote: config.mirrorRemote ?? config.mirrorSessions ?? CONFIG_DEFAULTS.mirrorRemote,
+    mirrorRemote: config.mirrorRemote ?? CONFIG_DEFAULTS.mirrorRemote,
     portForwarding: config.portForwarding ?? CONFIG_DEFAULTS.portForwarding,
     mirrorPollMs: config.mirrorPollMs ?? CONFIG_DEFAULTS.mirrorPollMs,
     mirrorMaxEvents: config.mirrorMaxEvents ?? CONFIG_DEFAULTS.mirrorMaxEvents,

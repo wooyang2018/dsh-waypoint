@@ -193,10 +193,17 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
     }
     const support = mirrors.archiveSupport(target.hostId)
     if (support === 'unsupported') {
-      // An agent that cannot unarchive also cannot have archived this Session
-      // through this plugin, so restoring locally is the whole job.
-      await originalUnarchive(sessionId)
-      return
+      // A local restore would make the row look usable while the remote
+      // Session stayed archived and its gate kept rejecting every model step.
+      throw new LocalError(
+        'mirror/unsupported',
+        `the remote host cannot archive or restore a Session, so "${id}" was not restored`,
+        {
+          retryable: false,
+          ui: { key: 'error.remoteArchiveUnsupported' },
+          details: { localSessionId: id, hostId: target.hostId },
+        },
+      )
     }
     if (support === 'not-connected') {
       // Fail closed, and say which failure it is. A host that is merely down can

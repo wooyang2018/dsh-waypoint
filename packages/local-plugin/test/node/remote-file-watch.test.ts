@@ -29,6 +29,7 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
     async stat() { throw new Error('unused') },
     async list() { throw new Error('unused') },
     async *changes(_scope: unknown, _path: string, _signal: AbortSignal) { throw new Error('unused') },
+    async search() { return { matches: [] } },
   }
   const hosts = { supportsAgent: () => true, agentFor: () => client }
   const mirrors = {

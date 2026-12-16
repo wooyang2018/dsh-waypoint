@@ -31,6 +31,7 @@ describe('checkStockShape', () => {
       readBytes: async (_a: unknown, _b: unknown, _c: unknown, _d: unknown) => {},
       stat: async (_a: unknown, _b: unknown, _c: unknown) => {},
       list: async (_a: unknown, _b: unknown, _c: unknown) => {},
+      search: async (_a: unknown, _b: unknown, _c: unknown) => {},
       changes: function* (_a: unknown, _b: unknown, _c: unknown) { yield 1 },
     }
     assert.deepEqual(checkStockShape(service, WORKSPACE_FILE_METHOD_SIGNATURES), [])

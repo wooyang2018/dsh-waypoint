@@ -105,15 +105,8 @@ export interface RemoteFileStat {
   readonly version: string
   /** Byte size. Present for a regular file only: no size is defined for a directory here. */
   readonly bytes?: number
-  /**
-   * What the path is.
-   *
-   * Optional on purpose. A stat from an agent that predates this field stays
-   * readable, and an absent value means "not reported" rather than "file" — the
-   * local adapter supplies that reading, so an agent without it reproduces the
-   * behaviour it had before this field existed instead of failing validation.
-   */
-  readonly type?: RemotePathKind
+  /** What the path is. */
+  readonly type: RemotePathKind
 }
 
 /** One line window of a remote text file. */

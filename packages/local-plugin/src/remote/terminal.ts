@@ -165,10 +165,9 @@ export class RemoteTerminals {
     const record = this.#terminals.get(id)
     if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
     for await (const frame of this.#client(record.hostId).attachTerminal(id, signal)) {
-      // The agent's optional `info.reason` (`closed` / `idle`) rides inside
-      // `info` untouched. `WebTerminalInfo` has no such field, and a property it
-      // does not declare is carried rather than rejected, so a newer agent and an
-      // older Host build coexist; an agent that predates the field omits it.
+      // The agent's `info.reason` (`closed` / `idle`) rides inside `info`
+      // untouched. `WebTerminalInfo` has no such field, and a property it does
+      // not declare is carried rather than rejected.
       yield frame as unknown as TerminalFrame
     }
   }

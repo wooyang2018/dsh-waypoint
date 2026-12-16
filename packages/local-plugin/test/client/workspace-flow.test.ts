@@ -39,6 +39,7 @@ function remoteWorkspace(workspaceId: string, localWorkspaceId?: string): HostWo
     path: '/srv/app',
     title: 'app',
     sessionIds: [],
+    archivedSessionCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   }

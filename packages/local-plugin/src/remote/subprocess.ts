@@ -344,9 +344,8 @@ function collectedOf(
       state.stdout = Buffer.from(result.stdout, 'utf8')
       state.stderr = Buffer.from(
         // `SubprocessOutcome` has no field for a cause, so a deadline kill says
-        // so where a reader of the collected streams will see it. An agent that
-        // predates `timedOut` never sets it, and nothing is added.
-        result.timedOut === true
+        // so where a reader of the collected streams will see it.
+        result.timedOut
           ? `${result.stderr}${result.stderr === '' || result.stderr.endsWith('\n') ? '' : '\n'}`
             + `${TIMEOUT_DIAGNOSTIC}\n`
           : result.stderr,
