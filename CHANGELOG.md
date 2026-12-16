@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
 
 ### Added
 
@@ -28,6 +28,15 @@
   falling back to a local write.
 
 ### Fixed
+
+- **Records written by another build no longer block a mirrored workspace.**
+  A readable `mirrors.json` / `mirror-windows.json` from a different
+  `MIRROR_VERSION` is archived with its replay sidecar under
+  `$DSH_HOME/waypoint/discarded/` and rebuilt from the remote catalogue with
+  fresh local Session identities; only projections below the plugin's own
+  anchors root are retired. Damaged records stay refused and unmodified, and a
+  mapping is pruned only when both memory and the persisted Session archive
+  lack the local Session.
 
 - **A Schedule task can no longer be routed out of its mirrored workspace on
   Windows.** `relativeBelowAnchor` in `remote/schedule.ts` resolves and

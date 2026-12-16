@@ -32,7 +32,7 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 | Component | Version |
 |---|---|
 | [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested) |
-| Plugin | [**2.0.0**](https://www.npmjs.com/package/dsh-waypoint) |
+| Plugin | [**2.1.0**](https://www.npmjs.com/package/dsh-waypoint) |
 | Remote DSH runtime | [**0.3.0-rc.2**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested; new installs follow the local DSH version) |
 | Remote Node.js | [**22.19+**](https://nodejs.org/en/download) (one-click nvm + latest LTS install from the host card) |
 | Remote OS | Linux or macOS |
@@ -131,7 +131,7 @@ If npmjs.com still resolves an older `latest` tag for a newly published release,
 current version instead:
 
 ```text
-dsh-waypoint@2.0.0
+dsh-waypoint@2.1.0
 ```
 
 ### From a source checkout
