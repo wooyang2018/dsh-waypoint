@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -269,11 +269,18 @@ describe('mirror record pruning', () => {
       assert.equal(before.length, 2, 'both mirrored sessions must register')
       const doomed = before.find(entry => entry.remoteSessionId === second.sessionId)
       assert.ok(doomed !== undefined)
+      const kept = before.find(entry => entry.remoteSessionId === parent.sessionId)
+      assert.ok(kept !== undefined)
+      for (const entry of before) {
+        await mkdir(join(test.dshHome, 'sessions', 'bucket', entry.localSessionId), { recursive: true })
+      }
 
       // The record becomes permanently detached only when the local Session is
-      // gone AND the remote no longer reports it; a remote that still lists the
-      // Session is legitimately re-mirrored on the next sync.
+      // gone from both memory AND its persisted directory, AND the remote no
+      // longer reports it; a remote that still lists the Session is
+      // legitimately re-mirrored on the next sync.
       test.sessions.delete(doomed.localSessionId)
+      await rm(join(test.dshHome, 'sessions', 'bucket', doomed.localSessionId), { recursive: true, force: true })
       test.setRemote([parent])
       await test.service.sync()
 
@@ -301,6 +308,93 @@ describe('mirror record pruning', () => {
       const after = Object.values((await test.state()).sessions)
       assert.equal(after.length, 1, 'a live Session must keep its mirror record across syncs')
       assert.equal(after[0]?.localSessionId, before[0]?.localSessionId)
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('keeps a cold mapping when its persisted Session directory exists', async () => {
+    const test = harness()
+    const second = { ...parent, sessionId: 'session-parent-2' }
+    test.setRemote([parent, second])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    test.setSnapshot(second.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
+      const hot = before.find(entry => entry.remoteSessionId === parent.sessionId)
+      assert.ok(cold !== undefined && hot !== undefined)
+      // Only one local Session is hydrated; the other exists only as a persisted
+      // directory below this test's private DSH home.
+      test.sessions.delete(cold.localSessionId)
+      await test.service.dispose()
+      await mkdir(join(test.dshHome, 'sessions', 'bucket', cold.localSessionId), { recursive: true })
+      const reopened = test.newService()
+      await reopened.start()
+      try {
+        const after = Object.values((await test.state()).sessions)
+        assert.equal(after.length, 2, 'a memory miss is not proof the persisted Session was deleted')
+        assert.equal(
+          after.find(entry => entry.remoteSessionId === cold.remoteSessionId)?.localSessionId,
+          cold.localSessionId,
+          'the cold mapping keeps its local id',
+        )
+        assert.equal(
+          after.find(entry => entry.remoteSessionId === hot.remoteSessionId)?.localSessionId,
+          hot.localSessionId,
+        )
+      } finally { await reopened.dispose() }
+    } finally { await test.ctx.fiber.dispose() }
+  })
+
+  it('keeps mappings when the persisted archive cannot be read', async () => {
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      const record = before[0]
+      assert.ok(record !== undefined)
+      await test.service.dispose()
+      test.sessions.delete(record.localSessionId)
+      // A file where the `sessions` directory should be makes enumeration fail.
+      await rm(test.dshHome, { recursive: true, force: true })
+      await mkdir(test.dshHome, { recursive: true })
+      await writeFile(join(test.dshHome, 'sessions'), 'not a directory')
+      const reopened = test.newService()
+      await reopened.start()
+      try {
+        const after = Object.values((await test.state()).sessions)
+        assert.equal(after.length, 1, 'an unreadable archive is no evidence of deletion')
+        assert.equal(after[0]?.localSessionId, record.localSessionId)
+      } finally { await reopened.dispose() }
+    } finally { await test.ctx.fiber.dispose() }
+  })
+
+  it('drops a mapping whose local Session is gone from both memory and the persisted archive', async () => {
+    const test = harness()
+    const second = { ...parent, sessionId: 'session-parent-2' }
+    test.setRemote([parent, second])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    test.setSnapshot(second.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      const doomed = before.find(entry => entry.remoteSessionId === second.sessionId)
+      assert.ok(doomed !== undefined)
+      for (const entry of before) {
+        await mkdir(join(test.dshHome, 'sessions', 'bucket', entry.localSessionId), { recursive: true })
+      }
+      test.sessions.delete(doomed.localSessionId)
+      await rm(join(test.dshHome, 'sessions', 'bucket', doomed.localSessionId), { recursive: true, force: true })
+      test.setRemote([parent])
+      await test.service.sync()
+      const after = Object.values((await test.state()).sessions)
+      assert.equal(after.length, 1)
+      assert.equal(after[0]?.remoteSessionId, parent.sessionId)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 })

@@ -25,7 +25,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 /** Where a load ended up, so the owner can tell "first run" from "unreadable". */
 export interface MirrorRecordLoad<T> {
@@ -36,11 +36,11 @@ export interface MirrorRecordLoad<T> {
   /**
    * Which kind of failure this is, when there is one.
    *
-   * The two need different sentences and different actions: `damaged` is a file that
-   * will not parse (worth inspecting by hand), `version` is a readable file from
-   * another build (worth reinstalling rather than repairing). Collapsing them was the
-   * mistake the first version of this module made, and a reader told "corrupt" about a
-   * newer file goes looking for damage that is not there.
+   * They need different sentences and different actions: `damaged` is a file that
+   * is corrupt or has the wrong shape for this build (worth inspecting by hand),
+   * `version` is a readable file from another build whose mapping is a disposable
+   * cache (worth archiving and rebuilding, not repairing). A reader told "corrupt"
+   * about a newer file would go looking for damage that is not there.
    */
   readonly kind: 'damaged' | 'version' | undefined
   /** The document's own `version`, when it parsed far enough to carry one. */
@@ -96,11 +96,18 @@ export class MirrorRecordStore {
    * treating both as "empty" makes the next sync recreate every mirror — orphaning
    * the history still on disk. That is the failure a single `catch` used to produce.
    *
+   * Only a readable object with a numeric version different from
+   * `currentVersion` is `version` — the one failure the caller may discard and
+   * rebuild from. Malformed JSON, a missing version, or a current-version
+   * document whose shape is broken is `damaged` and stays refused.
+   *
    * @param parse validates one parsed document into this build's record shape.
+   * @param currentVersion the one record version this build writes and reads.
    * @returns the records and, when a present file failed, the reason.
    */
   async load<T>(
     parse: (raw: unknown) => Readonly<Record<string, T>> | undefined,
+    currentVersion: number,
   ): Promise<MirrorRecordLoad<T>> {
     let text: string
     try {
@@ -128,15 +135,23 @@ export class MirrorRecordStore {
         version: undefined,
       }
     }
-    const version = typeof parsed === 'object' && parsed !== null
+    const version = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? (parsed as { version?: unknown }).version
       : undefined
     const records = parse(parsed)
     if (records === undefined) {
+      if (typeof version === 'number' && Number.isFinite(version) && version !== currentVersion) {
+        return {
+          records: undefined,
+          failure: new Error(`record version ${String(version)} is not one this build can read`),
+          kind: 'version',
+          version,
+        }
+      }
       return {
         records: undefined,
-        failure: new Error(`record version ${String(version)} is not one this build can read`),
-        kind: 'version',
+        failure: new Error('record is not a valid document for this build'),
+        kind: 'damaged',
         version,
       }
     }
@@ -177,5 +192,57 @@ export class MirrorRecordStore {
    */
   async dispose(): Promise<void> {
     await this.#saveQueue.catch(() => undefined)
+  }
+
+  /**
+   * Move an unreadable-version record out of the way before rebuilding over it.
+   *
+   * Only a file whose format this build does not read reaches this method. The
+   * bytes are moved untouched into a fresh directory below `stateDir/discarded`
+   * so they stay available for inspection; the current format never reads them
+   * back. The destination is unique and never derived from the file's version.
+   *
+   * Companion files (the replay-table sidecar) move with the record. A missing
+   * companion is ignored; any other move error rolls back what already moved
+   * and rethrows, so the caller can keep refusing this record instead of
+   * leaving a half-discarded state behind.
+   *
+   * @param companions - absolute paths of sibling files to archive with the record.
+   * @returns absolute path of the archive directory that now holds the record.
+   */
+  async discardRecord(companions: readonly string[] = []): Promise<string> {
+    const archiveRoot = join(this.#options.stateDir, 'discarded')
+    const target = join(
+      archiveRoot,
+      `${new Date().toISOString().replace(/[:.]/gu, '-')}-${randomUUID().slice(0, 8)}`,
+    )
+    await mkdir(target, { recursive: true })
+    const moved: Array<{ from: string; to: string }> = []
+    try {
+      const recordTarget = join(target, RECORD_FILE)
+      await rename(this.recordPath, recordTarget)
+      moved.push({ from: this.recordPath, to: recordTarget })
+      for (const companion of companions) {
+        const companionTarget = join(target, basename(companion))
+        try {
+          await rename(companion, companionTarget)
+        } catch (error) {
+          if ((error as { code?: unknown }).code === 'ENOENT') continue
+          throw error
+        }
+        moved.push({ from: companion, to: companionTarget })
+      }
+      return target
+    } catch (error) {
+      for (const entry of moved.reverse()) {
+        try {
+          await rename(entry.to, entry.from)
+        } catch {
+          // The original stays in the archive; the caller reports the failure
+          // and refuses the record, so no write can overwrite what is left.
+        }
+      }
+      throw error
+    }
   }
 }

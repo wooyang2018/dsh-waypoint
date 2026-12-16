@@ -131,7 +131,10 @@ away. An earlier install that left such a path behind is cleared with `--repair`
 - Sessions over `mirrorMaxEvents` are mirrored from the first complete turn in the available tail;
   older history stays in the remote session.
 - On plugin restart the mirror registry is loaded from `mirrors.json` and synced in place. Nothing is
-  archived or recreated, and a Session archived before the restart stays archived.
+  archived or recreated, and a Session archived before the restart stays archived. A readable record
+  of a different `MIRROR_VERSION` is archived under `$DSH_HOME/waypoint/discarded/` and rebuilt from
+  the remote catalogue with fresh local Session ids; damaged or unreadable records are never
+  overwritten and keep mirroring paused.
 
 ## Tools
 

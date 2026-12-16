@@ -118,6 +118,8 @@
 | `preferences.json` | Agent 工具开关 | 每个模型步 | 纯本地 |
 | `test-visibility.json` | 测试可见性 | 同步 pass | 纯本地，但会让镜像消失 |
 
+版本不匹配时，`mirrors.json` 与 `mirror-windows.json` 不再是映射：`#load` 只把可读且版本号不同于 `MIRROR_VERSION` 的整份文件归档到 `discarded/<时间>-<后缀>/`，然后以当前版本的空状态从远端重新 seed，旧本地身份不会沿用。归档只供检查，任何构建都不读回；JSON 损坏、版本字段不是数字或当前版本形状不完整仍是损坏，保持拒绝且不覆盖。丢弃之后 `#retireDiscardedProjection` 只在本机归档并移除 `stateDir/anchors` 下的旧投影与注册行，原生本地工作区和远端会话不动（`packages/local-plugin/src/mirror/record-store.ts`、`packages/local-plugin/src/mirror/service.ts`）。
+
 `MirrorRecord` 的每个字段都值得单独记住，因为它们各是一个「本机对远端的断言」：
 
 - `hostId` / `remoteSessionId` / `localSessionId` / `anchor` —— 身份与落点；

@@ -80,7 +80,7 @@ import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
-import { classifyDirectory, remoteRootContains } from './anchor-path.ts'
+import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { MirrorRecordStore, type MirrorRecordsSnapshot } from './record-store.ts'
 import { ClientClaimState } from './client-claim.ts'
@@ -270,17 +270,21 @@ interface MirrorState {
  *
  * `undefined` is the refusal, and it is deliberately distinct from "no records":
  * the store reports a missing file separately, so a returned `undefined` here means
- * a file *was* present and describes a format this build does not understand. The
- * caller turns that into `#refuseRebuild`, because rebuilding over such a file
- * orphans every history still on disk.
+ * a file *was* present and does not describe this build's mapping. The record
+ * store uses the parsed numeric version to decide whether that is a disposable
+ * record from another build or damage this build must leave untouched.
  *
  * @param raw the parsed JSON document.
- * @returns the state it describes, or `undefined` for an unreadable version.
+ * @returns the state it describes, or `undefined` when the shape is invalid.
  */
 function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined
   const parsed = raw as Partial<MirrorState>
-  if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
+  if (
+    parsed.version !== MIRROR_VERSION
+    || typeof parsed.sessions !== 'object' || parsed.sessions === null || Array.isArray(parsed.sessions)
+    || typeof parsed.workspaces !== 'object' || parsed.workspaces === null || Array.isArray(parsed.workspaces)
+  ) {
     return undefined
   }
   return {
@@ -1289,6 +1293,8 @@ export class RemoteMirrorService {
   /** Injected Session constructor; absent means the real DSH chain. */
   readonly #sessionFactory: MirrorSessionFactory | undefined
   readonly #recordWriter: MirrorRecordWriter
+  /** DSH home whose persisted Sessions are evidence; absent means resolve it from the environment. */
+  readonly #dshHome: string | undefined
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
@@ -1445,12 +1451,15 @@ export class RemoteMirrorService {
   /**
    * `mirrors.json` exists and cannot be used, so this process must not map over it.
    *
-   * Set by {@link #load} when the file is unreadable, unparseable, or of a version
-   * this build does not understand. The state stays empty, which is the same value a
+   * Set by {@link #load} when the file is unreadable, damaged, of the current
+   * version with the wrong shape, or when a record of another version could not
+   * be moved into the archive. The state stays empty, which is the same value a
    * first run starts from — and that is exactly why the flag has to exist: an empty
    * state makes the next sync create a fresh local Session for every remote one,
    * leaving the previous logs on disk with nothing pointing at them. Instead the user
-   * is told and the file is left alone, so it can be inspected or repaired.
+   * is told and the file is left alone, so it can be inspected or repaired. A
+   * readable record of another version is not refused: {@link #load} archives it
+   * and lets this process rebuild.
    */
   #refuseRebuild = false
 
@@ -1464,6 +1473,7 @@ export class RemoteMirrorService {
     sessionFactory?: MirrorSessionFactory,
     platform: NodeJS.Platform = process.platform,
     recordWriter: MirrorRecordWriter = SYSTEM_RECORD_WRITER,
+    dshHome?: string,
   ) {
     this.#ctx = ctx
     this.#log = ctx.logger
@@ -1486,6 +1496,7 @@ export class RemoteMirrorService {
     this.#localFiles = localFiles
     this.#sessionFactory = sessionFactory
     this.#recordWriter = recordWriter
+    this.#dshHome = dshHome
     this.#claims = new ClientClaimState({ clock })
     // The record file's owner. `beforeWrite` is the one thing this class keeps: the
     // replay tables live on the records, so a save has to snapshot them first, and
@@ -1692,7 +1703,7 @@ export class RemoteMirrorService {
         await this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
     }))
-    await this.#saveCritical()
+    if (!this.#refuseRebuild) await this.#saveCritical()
     // The record file is what recovery depends on; the tables are advisory and
     // written through a merged, fail-soft queue, so they are flushed after it
     // rather than with it.
@@ -1915,18 +1926,8 @@ export class RemoteMirrorService {
    * Session, and the registry reports it.
    */
   async #pruneDetachedSessions(): Promise<void> {
-    const refs = Object.keys(this.#sessionRows)
-    if (refs.length === 0) return
-    // The registry answers for any Session it still holds, archived included. A
-    // miss means the local Session is gone for good, so the mirror record can
-    // never be opened again and only misleads lookups — `mirrorFor` keeps
-    // answering for an id nobody renders, and the composer model menu resolves a
-    // host for a Session that is not there.
-    //
-    // Guard the lookup itself: an unavailable registry must not be read as "every
-    // Session vanished", which would wipe the mirror history instead of tidying
-    // it. A partial prune (some hit, some missed) is already safe, and an
-    // all-miss pass is decided by the archive on disk rather than by the count.
+    const entries = Object.entries(this.#sessionRows)
+    if (entries.length === 0) return
     let sessions: Context['sessions']
     try {
       sessions = this.#sessions
@@ -1934,25 +1935,43 @@ export class RemoteMirrorService {
       this.#log.warn('dsh-waypoint: skipping mirror-record pruning: %s', String(error))
       return
     }
-    const survivors = Object.entries(this.#sessionRows)
-      .filter(([, record]) => sessions.get(record.localSessionId as SessionId) !== undefined)
-    const total = Object.keys(this.#sessionRows).length
-    if (survivors.length === total) return
-    if (survivors.length === 0) {
-      // Everything missed at once. That is normal after the Sessions were deleted
-      // outside DSH, but it is also what a not-yet-hydrated registry looks like,
-      // so only proceed when the persisted archive confirms the ids are really
-      // gone rather than merely absent from memory.
-      const gone = await this.#allSessionsDeletedOnDisk(refs)
-      if (!gone) {
-        this.#log.warn(
-          'dsh-waypoint: no mirrored Session resolved in memory; keeping %d record(s) because the archive still has them',
-          total,
-        )
-        return
+    // A miss in the live store only says the Session is not hydrated right now;
+    // it is not deletion. Check every missing record against the persisted
+    // Session archive before dropping its mapping, whether or not another
+    // mapping happens to be live in memory.
+    const live: Array<[string, MirrorRecord]> = []
+    const absent: Array<[string, MirrorRecord]> = []
+    for (const [ref, record] of entries) {
+      if (sessions.get(record.localSessionId as SessionId) !== undefined) live.push([ref, record])
+      else absent.push([ref, record])
+    }
+    if (absent.length === 0) return
+    const persisted = await this.#persistedSessionIdsOnDisk()
+    if (persisted === undefined) {
+      this.#log.warn(
+        'dsh-waypoint: keeping %d mirror record(s) whose local Session is not loaded; the persisted archive could not be read',
+        absent.length,
+      )
+      return
+    }
+    const survivors = [...live]
+    let keptCold = 0
+    for (const [ref, record] of absent) {
+      if (persisted.has(record.localSessionId)) {
+        survivors.push([ref, record])
+        keptCold += 1
       }
     }
-    const removed = total - survivors.length
+    const removed = entries.length - survivors.length
+    if (removed === 0) {
+      if (keptCold > 0) {
+        this.#log.debug(
+          'dsh-waypoint: kept %d mirror record(s) whose Session is persisted but not loaded',
+          keptCold,
+        )
+      }
+      return
+    }
     this.#sessionRows = Object.fromEntries(survivors)
     this.#log.warn(
       'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
@@ -1962,32 +1981,32 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Whether every one of these Session ids is absent from the persisted archive.
+   * The local Session ids that the persisted archive still holds.
    *
-   * Used only to justify pruning when memory reports no survivor: the archive is
-   * the durable record of which Sessions ever existed, so a miss there means the
-   * Session was genuinely deleted. A read that cannot be performed reports
-   * `false`, which keeps the records.
-   * @param refs - mirror record keys, whose records carry the local ids.
-   * @returns true only when the archive was read and holds none of the ids.
+   * DSH keeps one directory per Session below its `sessions` root. An absent
+   * directory is the only durable evidence that a Session is gone; an unreadable
+   * archive has no evidence either way and returns `undefined` so callers keep
+   * every record.
+   * @returns the directory-named Session ids, or undefined when the archive cannot be enumerated.
    */
-  async #allSessionsDeletedOnDisk(refs: readonly string[]): Promise<boolean> {
-    // DSH keeps one directory per Session, so the archive is a reliable list of
-    // Sessions that ever existed; a miss there means the Session was deleted.
-    const sessionsDir = join(resolveDshHome(), 'sessions')
-    let found: string[]
+  async #persistedSessionIdsOnDisk(): Promise<Set<string> | undefined> {
+    const sessionsDir = join(this.#dshHome ?? resolveDshHome(), 'sessions')
     try {
-      const entries = await readdir(sessionsDir, { recursive: true, withFileTypes: true })
-      found = entries.filter(entry => entry.isDirectory()).map(entry => entry.name)
+      // One directory per canonical cwd, then one per Session: the depth is
+      // fixed by DSH's storage layout, and only the second level names Session ids.
+      const ids = new Set<string>()
+      for (const bucket of await readdir(sessionsDir, { withFileTypes: true })) {
+        if (!bucket.isDirectory()) continue
+        for (const entry of await readdir(join(sessionsDir, bucket.name), { withFileTypes: true })) {
+          if (entry.isDirectory()) ids.add(entry.name)
+        }
+      }
+      // An empty archive is not evidence that every mapped Session was deleted;
+      // DSH may simply not have materialized anything yet.
+      return ids.size === 0 ? undefined : ids
     } catch {
-      return false
+      return undefined
     }
-    if (found.length === 0) return false
-    const present = new Set(found)
-    return refs.every(ref => {
-      const record = this.#sessionRows[ref]
-      return record === undefined || !present.has(record.localSessionId)
-    })
   }
 
   /**
@@ -9288,45 +9307,52 @@ export class RemoteMirrorService {
   /**
    * Load the record file, telling "there is none" apart from "there is a bad one".
    *
-   * Collapsing both into one empty `catch` is the expensive mistake: the state
-   * stays empty, so the next sync sees every remote Session as unknown and creates
-   * a *fresh* local Session for each. The old ones are still on disk and no longer
-   * mapped, which the user meets as history that vanished. A missing file
-   * really is a first run and rebuilding is right; a file this build cannot read is
-   * a file to say something about and to stop building mappings on top of.
-   *
-   * The three outcomes are distinguished by what `readFile` and the shape check can
-   * each report: `ENOENT` is the first run, a parse or shape failure is corruption,
-   * and anything else (a permission error, a directory where the file should be) is
-   * also something to name rather than to paper over.
+   * A missing file, a damaged file and a file of another version need three
+   * different outcomes. `ENOENT` is a first run. Malformed JSON, an unreadable
+   * file, or a current-version document with the wrong shape leaves the file
+   * alone and sets {@link #refuseRebuild} so nothing is written over the evidence.
+   * A readable document whose numeric version differs from {@link MIRROR_VERSION}
+   * is a disposable mapping of another build: its bytes and the replay sidecar
+   * move into the archive, old local projections are retired locally, and this
+   * service starts empty so the next sync seeds fresh local identities.
    */
   async #load(): Promise<void> {
-    const loaded = await this.#records$.load(parseMirrorState)
+    const loaded = await this.#records$.load(parseMirrorState, MIRROR_VERSION)
     if (loaded.failure !== undefined) {
-      // A present file this build cannot read is not "an old cache". Rebuilding over
-      // it loses the mapping the file describes, so say so and stop: the next write
-      // would otherwise replace it with the empty state.
-      //
-      // The two causes get different sentences because they need different actions.
-      // An unparseable file is damage; a readable file from another build is a
-      // version refusal, and describing that as damage sends the reader hunting for
-      // corruption that is not there.
-      if (loaded.kind === 'damaged') {
+      // A record of another version is a cache of that build's routing table, not
+      // data this build can carry forward. Keep its bytes in the archive, then
+      // start from nothing and let the next sync seed fresh local identities.
+      if (loaded.kind !== 'version') {
         this.#log.warn(
           'dsh-waypoint: could not read %s (%s); refusing to re-map every mirrored Session over it',
           this.#records$.recordPath,
           String(loaded.failure),
         )
-      } else {
+        this.#refuseRebuild = true
+        return
+      }
+      let archiveDir: string
+      try {
+        archiveDir = await this.#records$.discardRecord([windowsFile(this.#config.stateDir)])
+      } catch (error) {
         this.#log.warn(
-          'dsh-waypoint: %s was written by a build with record version %s and no sessions/workspaces this build '
-            + 'can read; refusing to re-map every mirrored Session over it',
+          'dsh-waypoint: could not move the record of version %s at %s into the archive (%s); refusing to re-map '
+            + 'every mirrored Session over it',
           this.#records$.recordPath,
           String(loaded.version),
+          String(error),
         )
+        this.#refuseRebuild = true
+        return
       }
-      this.#refuseRebuild = true
-      return
+      this.#log.warn(
+        'dsh-waypoint: moved the mirror record of version %s from %s to %s; rebuilding mappings from the remote '
+          + 'catalogue with new local Session ids',
+        String(loaded.version),
+        this.#records$.recordPath,
+        archiveDir,
+      )
+      await this.#retireDiscardedProjection()
     }
     if (loaded.records === undefined) return
     this.#document = {
@@ -9338,6 +9364,78 @@ export class RemoteMirrorService {
     // The replay tables live only in their own sidecar; `#adoptWindows` is what
     // reads them, and a record never carries one.
     await this.#adoptWindows()
+  }
+
+  /**
+   * Retire the local projections the discarded record used to own.
+   *
+   * Once the old record is archived, its local Session ids are no longer mapped.
+   * DSH would treat their persisted headers as ordinary local Sessions and show
+   * them beside the fresh mirrors. Only rows and Sessions below this plugin's
+   * own `anchors` directory are touched: real local workspaces are left alone,
+   * the remote keeps every Session, and DSH's own archive set is the only local
+   * hiding mechanism (there is no public delete). Every step is best effort so a
+   * registry failure cannot stop the new mappings from being built.
+   */
+  async #retireDiscardedProjection(): Promise<void> {
+    try {
+      const anchorsRoot = canonicalPath(join(this.#config.stateDir, 'anchors'))
+      const underOwnedAnchors = (path: unknown): boolean => {
+        if (typeof path !== 'string' || path === '') return false
+        const relative = relativeBelowAnchor(anchorsRoot, canonicalPath(path))
+        return relative !== undefined && relative !== ''
+      }
+      const seen = new Set<string>()
+      const archive = async (id: unknown): Promise<void> => {
+        const localId = String(id)
+        if (id === undefined || localId === '' || seen.has(localId)) return
+        seen.add(localId)
+        this.#localOnlyArchives.add(localId)
+        try {
+          await this.#workspaceRegistry.archiveSession(localId as SessionId, { stopActivity: true })
+        } catch (error) {
+          this.#log.warn('dsh-waypoint: could not archive discarded mirror Session %s locally: %s', localId, String(error))
+        } finally {
+          this.#localOnlyArchives.delete(localId)
+        }
+      }
+      const registry = this.#workspaceRegistry
+      if (typeof registry.list === 'function') {
+        for (const workspace of registry.list()) {
+          try {
+            if (!underOwnedAnchors(workspace.path)) continue
+            const ids = Array.isArray(workspace.sessionIds) ? [...workspace.sessionIds] : []
+            for (const id of ids) await archive(id)
+            this.#internalWorkspaceDeletes.add(String(workspace.id))
+            try {
+              await registry.delete(workspace.id)
+            } finally {
+              this.#internalWorkspaceDeletes.delete(String(workspace.id))
+            }
+          } catch (error) {
+            this.#log.warn('dsh-waypoint: could not retire discarded mirror workspace %s locally: %s', String(workspace.id), String(error))
+          }
+        }
+      } else {
+        this.#log.warn('dsh-waypoint: workspace registry cannot be listed; old mirror workspace rows may remain')
+      }
+      const persistence = this.#ctx.get('sessionPersistence' as never) as unknown as {
+        list?: () => Promise<readonly { readonly header?: { readonly id?: unknown; readonly cwd?: unknown } }[]>
+      } | undefined
+      if (typeof persistence?.list === 'function') {
+        try {
+          for (const snapshot of await persistence.list()) {
+            if (underOwnedAnchors(snapshot.header?.cwd)) await archive(snapshot.header?.id)
+          }
+        } catch (error) {
+          this.#log.warn('dsh-waypoint: could not list persisted Sessions while retiring discarded mirrors: %s', String(error))
+        }
+      } else {
+        this.#log.warn('dsh-waypoint: persisted Sessions cannot be listed; ungrouped discarded mirrors may remain visible as local Sessions')
+      }
+    } catch (error) {
+      this.#log.warn('dsh-waypoint: could not retire discarded mirror projection: %s', String(error))
+    }
   }
 
   /**
@@ -9422,6 +9520,10 @@ export class RemoteMirrorService {
    * outcome, which is what the critical/advisory split is for.
    */
   async #writeRecords(): Promise<void> {
+    // A record this build could not read is evidence, not an empty state to save
+    // over. Disposal and every critical save share this guard; a successful
+    // version discard leaves the flag false and writes the new document normally.
+    if (this.#refuseRebuild) return
     // Refresh the in-memory records first: `#restoredMapping` in THIS process reads
     // the table off the record, and `#requestWindowsSave` below snapshots the records
     // into the sidecar.
@@ -9484,6 +9586,7 @@ export class RemoteMirrorService {
    * is a warning and nothing else; the next `#requestWindowsSave` asks again.
    */
   #requestWindowsSave(): void {
+    if (this.#refuseRebuild) return
     this.#windowsDirty = true
     if (this.#windowsWrite !== undefined) return
     this.#windowsWrite = this.#drainWindowsSave().finally(() => {

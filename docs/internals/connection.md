@@ -133,7 +133,7 @@ return [
 
 - **协议版本是硬门**：`PROTOCOL_VERSION = 1`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
 - **agent 版本是「不同就换」**，见 §4。**DSH 运行时版本只告警**：远端更旧时主机卡片提供 **update remote DSH**（更新远端 DSH），由用户决定（`dshUpdateFor` in `packages/local-plugin/src/version.ts`）。
-- **镜像记录会被清理**：本地会话已经不存在的映射在同步时丢掉，但一次「全部未命中」的 pass 会先对着磁盘上的归档确认一遍，免得一个还没 hydrate 的注册表被误读成「所有东西都消失了」（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
+- **镜像记录会被清理**：本地会话已经不存在的映射在同步时丢掉；每条内存未命中的映射都先对着磁盘上的持久会话存档确认一遍，仍在磁盘上的保留、磁盘读不到时不剪，免得一个还没 hydrate 的注册表被误读成「所有东西都消失了」（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
 
 ## 6. 重启与重装的差别
 
