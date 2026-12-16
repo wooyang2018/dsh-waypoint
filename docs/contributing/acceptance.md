@@ -29,7 +29,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 ## 为什么环境必须先被认证
 
-有三种状态会让每一个结果失去意义，同时看起来像插件的缺陷，而每一种都只记在 [testing.md](testing.md#在真实主机上跑) 里当作一段要人自己记住的散文：
+有三种状态会让每一个结果失去意义，同时看起来像插件的缺陷：
 
 | 状态 | 症状 |
 |---|---|
@@ -101,7 +101,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 **driver 既不安装也不对账，所以它不能假设 agent 有某个能力。** 走能力门控控件的场景（`settings-workspaces` 重命名并移除远端注册）于是用 `agent.info` 断言它用到的那几项：旧 agent 以那条检查失败，而不是一个莫名其妙的点击超时。能力名只住在场景文件里，改动因此必须出现在 `scenarios.lock.json` 的 diff 里。
 
-版本那一半不靠场景自觉：`certify()` 在任何一步之前比对主机上的 agent 包与这次要装的插件归档，不一致就是 `environment-invalid`（[认证检查什么](#认证检查什么)；四处判据各自的来历在 [pitfalls.md](pitfalls.md#一条写了两遍而没人执行的规矩)），所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击。也正因如此，driver 刻意**不**开 `autoProvision: true`：另一个 DSH 客户端管着同一台主机时，那次对账会把远端重启、把这一趟的隧道带走（[pitfalls.md](pitfalls.md#另一个-dsh-客户端会在故障场景里抢同一台主机)记的正是这种抢主机）。要一台当前的 agent，就先按受支持的入口部署它——`node scripts/dev/install-local.mjs`，不是手工放一个包（[testing.md](testing.md#在真实主机上跑)）。
+版本那一半不靠场景自觉：`certify()` 在任何一步之前比对主机上的 agent 包与这次要装的插件归档，不一致就是 `environment-invalid`（[认证检查什么](#认证检查什么)；四处判据各自的来历在 [pitfalls.md](pitfalls.md#一条写了两遍而没人执行的规矩)），所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击。也正因如此，driver 刻意**不**开 `autoProvision: true`：另一个 DSH 客户端管着同一台主机时，那次对账会把远端重启、把这一趟的隧道带走（[pitfalls.md](pitfalls.md#另一个-dsh-客户端会在故障场景里抢同一台主机)记的正是这种抢主机）。要一台当前的 agent，就先按受支持的入口部署它——见 [development.md](development.md#把本地构建装进-profile)，不是手工放一个包。
 
 ## 已有的场景
 
@@ -380,7 +380,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 `session-routing` 与 `compaction-card` 不在这一层，因为两者都不需要主机：fixture 已经回答了每一次远端调用。它们住在 `test/node/`，由 `pnpm test` 在三个 CI job 里跑。这个目录只留给**真的**需要一台机器的东西——`pnpm test` 的 glob 不匹配 `*.e2e.ts`，所以留在这里就是永不在 CI 里跑。
 
-`testing.md` 里的第 5 层就是上表第一行，其余几层（`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport`）留在那里，因为它们是单元层的检查。
+上表第一行 `remote-forward.e2e.ts` 是端口转发的端到端检查；`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport` 是单元层的检查。
 
 ### 冷会话，以及为什么一个写必须能到达它
 
@@ -437,4 +437,4 @@ pnpm test:e2e:attachments
 
 第一条里的显示名是这条路径最容易漏的一处：浏览器的 file part 只带收据，所以名字必须从收据命名的那条引用上读。`remote-catalog.test.ts` 提交浏览器提交的同一形状，没有 `name`。
 
-相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](../usage/operations.md)
+相关页：[development.md](development.md)、[operations.md](../usage/operations.md)

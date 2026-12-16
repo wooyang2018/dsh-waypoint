@@ -248,7 +248,7 @@ node scripts/dev/install-local.mjs --profile web
 pnpm verify
 ```
 
-该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：每一层证明了什么见 [docs/contributing/testing.md](docs/contributing/testing.md)，场景运行前如何认证主机见 [docs/contributing/acceptance.md](docs/contributing/acceptance.md)。
+该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：场景运行前如何认证主机、各驱动能证明什么，见 [docs/contributing/acceptance.md](docs/contributing/acceptance.md)。
 
 ```sh
 node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
@@ -300,8 +300,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 **`docs/contributing/` 贡献与发版**
 
-- [开发](docs/contributing/development.md)——工作区布局、构建脚本与文档门禁
-- [测试](docs/contributing/testing.md)——从隔离沙箱到真实主机运行的每一层验证
+- [开发](docs/contributing/development.md)——工作区布局、本地测试与构建命令、文档门禁
 - [验收运行](docs/contributing/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
 - [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)——迁移被测的 DSH 发布，包括每次挪基线都要对 `app.asar` 重核的桌面外壳能力表
 - [踩坑记录与历史决策](docs/contributing/pitfalls.md)——已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项；动某处机制之前先查一眼

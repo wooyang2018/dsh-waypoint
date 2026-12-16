@@ -133,6 +133,6 @@ node scripts/dev/install-local.mjs
 | 端口转发、右侧栏浏览器打不开远端页面 | [port-forwarding.md](../internals/port-forwarding.md) |
 | 想让对话里的模型自己去管主机和会话 | [operations.md](operations.md) 的 Agent tools 一段 |
 
-正常的日常使用到此为止。再往下要改代码或排查更深一层故障时：机制地图见 [architecture.md](../internals/architecture.md)，验证分层见 [testing.md](../contributing/testing.md)，真实主机上的验收见 [acceptance.md](../contributing/acceptance.md)。
+正常的日常使用到此为止。再往下要改代码或排查更深一层故障时：机制地图见 [architecture.md](../internals/architecture.md)，本地测试与构建见 [development.md](../contributing/development.md)，真实主机上的验收见 [acceptance.md](../contributing/acceptance.md)。
 
 相关页：[operations.md](operations.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[model-credentials.md](../internals/model-credentials.md)

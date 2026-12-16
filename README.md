@@ -404,8 +404,8 @@ pnpm verify
 
 The suite covers protocol/SSE/cursor/write contracts, installer rendering, proxy forwarding, the mirror
 state machine, and the client bundle. The real-host layers — the end-to-end runs and the acceptance
-harness — never run in CI: [docs/contributing/testing.md](docs/contributing/testing.md) describes what each one proves and
-[docs/contributing/acceptance.md](docs/contributing/acceptance.md) how a host is certified before a scenario may run.
+harness — never run in CI: [docs/contributing/acceptance.md](docs/contributing/acceptance.md) describes
+what they cover and how a host is certified before a scenario may run.
 
 ```sh
 node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
@@ -490,8 +490,8 @@ look.
 
 **`docs/contributing/` — contributing and releasing**
 
-- [Development](docs/contributing/development.md) — workspace layout, build scripts, and the documentation gate
-- [Testing](docs/contributing/testing.md) — every verification layer, from the isolated sandbox to real-host runs
+- [Development](docs/contributing/development.md) — workspace layout, build and local test commands, and the
+  documentation gate
 - [Acceptance runs](docs/contributing/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
 - [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md) — moving the tested DSH release,

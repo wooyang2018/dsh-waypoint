@@ -179,4 +179,4 @@ Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`pr
 
 终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
 
-相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[mirror-host-resolution.md](mirror-host-resolution.md)（一条路径归哪台主机）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[testing.md](../contributing/testing.md#审查与变更面)（`scripts/e2e-review/` 怎么跑）。
+相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[mirror-host-resolution.md](mirror-host-resolution.md)（一条路径归哪台主机）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[run.mjs](../../scripts/e2e-review/run.mjs)（`scripts/e2e-review/` 怎么跑）。

@@ -111,7 +111,7 @@ node scripts/dev/install-local.mjs --profile web
 
 Hand-placing an agent package on a host is reverted by re-provisioning, so it measures a build that
 is not running. `desktop` is that profile; `web` and `headless` are not.
-See [docs/contributing/testing.md](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run.
+See [docs/contributing/acceptance.md](docs/contributing/acceptance.md#为什么环境必须先被认证) before an acceptance run.
 
 **An acceptance run must measure one build on both sides of the tunnel.** Before any local
 verification — an acceptance suite, an end-to-end script, a scenario run against a real host —
@@ -246,14 +246,13 @@ built `./projection`.
 
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays
-available for review. The manifest format, when to hide at creation versus after the run, and the
-focused mirror regression checks are in [docs/contributing/testing.md](docs/contributing/testing.md).
+available for review. The manifest format and the two supported timings are in
+[docs/internals/workspaces.md](docs/internals/workspaces.md#7-测试可见性条目).
 
 CI runs a `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`, plus
 `verify-macos` and `verify-windows` jobs that run the package suites there against the committed
 lockfile. The acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs in
-any of them; that split is described in [docs/contributing/testing.md](docs/contributing/testing.md) and
-[docs/contributing/acceptance.md](docs/contributing/acceptance.md).
+any of them; that split is described in [docs/contributing/acceptance.md](docs/contributing/acceptance.md).
 
 ## Adapting to a new DSH release
 
@@ -304,7 +303,7 @@ against a real page.
 
 1. **The opening says who the reader is, what question the page answers, and where to go next.** A
    page that starts in the middle of its subject has no entry point. `development.md` and
-   `testing.md` open this way; the pages that did not are the ones nobody can skim.
+   `acceptance.md` open this way; the pages that did not are the ones nobody can skim.
 2. **One `##` answers one question, and its title works as a search key.** A heading that names a
    topic the body already repeats everywhere (`## 故障`, `## 转发`) is unsearchable — every hit is a
    false one. A heading that states the rule is (`## 一个故障场景要声明什么`). An agent navigates by
@@ -312,8 +311,8 @@ against a real page.
 3. **Anything that varies is not written into prose.** Counts, lists and current state point at
    their one authority: the directory, the lock file, the table itself. The repository states this
    rule twice and then broke it — `acceptance.md`'s scenario table drifted two rows from the disk,
-   and `testing.md` claimed 18 skipped cases above a table of 14. Both read as facts. When a count
-   is worth stating, state the command that recounts it.
+   and a deleted testing page claimed 18 skipped cases above a table of 14. Both read as facts. When
+   a count is worth stating, state the command that recounts it.
 4. **Every claim carries a landing point**: a symbol name, a file, a test name, or a command. This
    is what `check-docs-links.mjs` enforces for links, `check-doc-symbols.mjs` for `` `#member` ``
    citations, and what `pitfalls.md`'s four-part entry — *what was seen → root cause → where it is
@@ -371,10 +370,6 @@ The documents an agent reaches for while working in this repository:
   a `cwd` into a host.
 - `docs/internals/local-state-ownership.md` — what a mirrored Session keeps locally, what a rebuild
   loses, the six conflict sources, and the questions to answer before adding local state.
-- `docs/contributing/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
-  [Running against a real host](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run:
-  the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
-  in this plugin.
 - `docs/contributing/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
   runs, what the `agent`/`host`/`ui` drivers can prove, why a judged check needs a citation to an
   artifact that exists, and which behaviours the deleted Playwright suite owned that still have **no**
@@ -382,8 +377,8 @@ The documents an agent reaches for while working in this repository:
   `node scripts/acceptance/suite.mjs --target <ssh-alias>` (or `pnpm acceptance:suite`); it needs a
   reachable host, never runs in CI, and the scenario files are hash-locked so an expectation change
   shows up as a reviewable diff.
-- `docs/contributing/development.md` — workspace layout, build scripts, the documentation gate, and the Windows
-  package-manager shims this repository has to work around.
+- `docs/contributing/development.md` — workspace layout, build scripts, test project layout, the documentation
+  gate, and the Windows package-manager shims this repository has to work around.
 - `docs/contributing/adapting-to-dsh-releases.md` — moving to a new DSH release.
 - `docs/contributing/pitfalls.md` — the fixed bugs, the measured-and-overturned conclusions, the rejected
   alternatives, and the knowingly-not-built list. Read it before changing a mechanism: the internals pages

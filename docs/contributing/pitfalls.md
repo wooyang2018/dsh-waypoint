@@ -66,13 +66,13 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 ### 一条写了两遍而没人执行的规矩
 
-「一次验收运行必须在隧道两端测量同一个构建」写在 `AGENTS.md` 与 `testing.md` 里，而**没有任何东西执行它**，所以它成立的时长恰好等于操作者下一次重读那一页之前。它的失败是静默的而不是红的：插件来自本 checkout，agent 却是另一个 DSH 客户端最后推上去的那份，于是两半之间的协议漂移在报告它的那一半读成产品缺陷——而那个运行看起来完全正常。
+「一次验收运行必须在隧道两端测量同一个构建」曾写在 `AGENTS.md` 里，而**没有任何东西执行它**，所以它成立的时长恰好等于操作者下一次重读那一页之前。它的失败是静默的而不是红的：插件来自本 checkout，agent 却是另一个 DSH 客户端最后推上去的那份，于是两半之间的协议漂移在报告它的那一半读成产品缺陷——而那个运行看起来完全正常。
 
 **根因**：它当时是一条**偏好**，不是一条**判据**。「先确认两端是同一个构建」没有说清比较哪两个文件，所以谁也写不出代码；而最容易想到的那个文件（`agent.json`）恰好是错的。
 
 **四处容易实现反的选择**，每一处都是这条门禁今天取的那个形状：
 
-- **判包，不判 `agent.json`。** 状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写；磁盘上那个 tarball 才是它对账时推的构建。两处都读，但只有包作准，状态文件对不上只报 warning——那正是 `testing.md` 的「桌面应用覆盖了你正在测的 agent」指纹。
+- **判包，不判 `agent.json`。** 状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写；磁盘上那个 tarball 才是它对账时推的构建。两处都读，但只有包作准，状态文件对不上只报 warning。
 - **期望值取自插件归档，不是 `assets/` 目录。** 驱动装的是最新的 `packages/local-plugin/*.tgz`，插件推给主机的是**那个归档里**的 agent 条目，版本从条目名读。`assets/` 会随 `pnpm build` 刷新，而只有 `release-plugin.mjs` 才把插件重新打一遍，所以「重 build 但没重打包」的 checkout 带的是上一份 agent——拿 `assets/` 去比，恰好会把这种构建判成干净的。
 - **由运行器填，不写进场景文件。** 一个环境事实属于**这次运行**，而不属于碰巧注意到它的那个场景；写进每个场景，等于让同一个常量在几十个文件里各自漂移。场景自己写仍然优先（钉一个旧构建是它唯一合法的用法，且会以 `scenarios.lock.json` 的 diff 进评审），写 `false` 是「测部署本身」的退出。
 - **`autoProvision: true` 降级为 warning，而其余形状一律拒绝。** 那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实；保留拒绝会让唯一能自愈的形状变得不可用。harness 默认的 `autoProvision: false` 不在此列：那里这一趟什么都不装，旧 agent 会旧到底。
@@ -111,9 +111,8 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 ### 手工装的远端 profile 让每次 resume 都失败
 
-这条的完整症状、两个手装痕迹的检查命令，以及为什么它读起来像「附件被拒」，写在 [testing.md 的「手工装的远端 profile」](testing.md#手工装的远端-profile-会让每次-resume-都失败)——那不是坑，是每个端到端运行之前要做的一次核对，所以它在测试那一页。
+验收运行会在认证阶段拒绝手装痕迹，规则与症状见 [acceptance.md](acceptance.md#为什么环境必须先被认证)；这里只记它变成规则的那一句：agent 只经 pnpm 由 `provisionRemoteAgent` 安装，`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这类手装痕迹并告警点名主机。
 
-**这里只留它变成规则的那一句**：agent 只经 pnpm 由 `provisionRemoteAgent` 安装；`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这两个手装痕迹并告警点名主机。
 
 ### 把 `lib` 的 `DOM` 开给 Node 工程
 
@@ -571,4 +570,4 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 | `remote-agent` 三处 SSE 缓冲上限 `2_048` 合并成一个常量 | `AsyncQueue` 构造器的默认参数、`followLiveSession` 与 `followAssistantFrames` 各自传值 | 三个值相同不是一条规则：它们分别是「任意流的默认容量」与两条具体流的容量，改一条流只该动那一条。`check-limit-duplication.mjs` 只比较**两侧同名**的 `const`，这三个都在 agent 一侧且不进它的视野，所以没有检查会因为这次合并而变绿——合并唯一的收益是少两个字面量，代价是把局部改动放大成全局改动 |
 | `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
 
-相关页：[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。
+相关页：[development.md](development.md)（构建、打包与文档门禁）、[acceptance.md](acceptance.md)（真实主机验收怎么跑）。
