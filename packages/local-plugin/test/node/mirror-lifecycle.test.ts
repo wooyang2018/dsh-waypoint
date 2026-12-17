@@ -311,7 +311,7 @@ describe('mirror record pruning', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('keeps a cold mapping when its persisted Session directory exists', async () => {
+  it('rebuilds a cold mapping under a fresh id when its persisted Session still occupies the old id', async () => {
     const test = harness()
     const second = { ...parent, sessionId: 'session-parent-2' }
     test.setRemote([parent, second])
@@ -334,11 +334,16 @@ describe('mirror record pruning', () => {
       try {
         const after = Object.values((await test.state()).sessions)
         assert.equal(after.length, 2, 'a memory miss is not proof the persisted Session was deleted')
-        assert.equal(
-          after.find(entry => entry.remoteSessionId === cold.remoteSessionId)?.localSessionId,
+        const remapped = after.find(entry => entry.remoteSessionId === cold.remoteSessionId)
+        assert.ok(remapped !== undefined)
+        assert.notEqual(
+          remapped.localSessionId,
           cold.localSessionId,
-          'the cold mapping keeps its local id',
+          'DSH would refuse to create a second Session under the persisted id',
         )
+        assert.ok(reopened.mirrorFor(remapped.localSessionId) !== undefined, 'the rebuilt mirror is mounted under its new id')
+        assert.equal(reopened.mirrorFor(cold.localSessionId), undefined, 'the occupied id is not mapped to the rebuilt mirror')
+        assert.ok(test.archivedSessionIds.includes(cold.localSessionId), 'only the old local projection is archived')
         assert.equal(
           after.find(entry => entry.remoteSessionId === hot.remoteSessionId)?.localSessionId,
           hot.localSessionId,
