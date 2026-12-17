@@ -294,6 +294,18 @@ export interface MirrorRuntime {
    */
   backfilledSpans: { first: number; last: number }[]
   /**
+   * The compaction transaction currently open in the local log, with the
+   * coordinates its synthetic failure close must repeat when the remote
+   * summary cannot be represented locally.
+   */
+  activeCompaction?: { compactionId: string; sourceCommandId?: string; turn: number | null }
+  /**
+   * Compaction transactions this mount closed with a synthetic error because
+   * their summary could not be replayed; their remaining checkpoint/end events
+   * must be skipped rather than closing the transaction twice.
+   */
+  suppressedCompactions?: Set<string>
+  /**
    * Remote seqs this mirror deliberately did not project.
    *
    * Two things land here: an event whose local append threw (a poison event

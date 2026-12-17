@@ -148,6 +148,8 @@ import type {
 import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seedableInboxEvents,
   attachmentIdentity,
   canonicalPath,
+  compactionShadowMissing,
+  compactionShadowSpan,
   declaresTimedQuestions,
   isCompactionCheckpoint,
   eventRole,
@@ -164,6 +166,7 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seed
   latestTitle,
   localPathReferences,
   localQuestionHeader,
+  localRangeSpan,
   localSpan,
   messageIdentityOf,
   messageRpcId,
@@ -174,6 +177,7 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seed
   safe,
   toSeedEvent,
   toMirrorSelection,
+  unrepresentableRemoteEvent,
   unplaceableCheckpoint,
 } from './events.ts'
 /*
@@ -434,6 +438,34 @@ function replaceSpanOf(event: RemoteSessionEvent): { startSeq: number; endSeq: n
   if (!Number.isSafeInteger(op.startSeq) || !Number.isSafeInteger(op.endSeq)) return undefined
   if (op.startSeq > op.endSeq) return undefined
   return { startSeq: op.startSeq, endSeq: op.endSeq }
+}
+
+/**
+ * The remote range a compaction event refers to: a checkpoint's replacement
+ * bounds, or a summary/prune's shadowedRange.
+ *
+ * @param event - remote event about to be replayed.
+ * @returns the range in remote coordinates, or undefined when the event has none.
+ */
+function compactionSpanOf(event: RemoteSessionEvent): { startSeq: number; endSeq: number } | undefined {
+  return isCompactionCheckpoint(event) ? replaceSpanOf(event) : compactionShadowSpan(event)
+}
+
+const SYNTHETIC_COMPACTION_END_ERROR = 'dsh-waypoint: compaction history unavailable'
+
+/** The compaction transaction id an event belongs to, when it names one. */
+function compactionIdOf(event: RemoteSessionEvent): string | undefined {
+  const data = event.data
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
+  if (event.type.startsWith('compaction/')) {
+    const id = (data as { compactionId?: unknown }).compactionId
+    return typeof id === 'string' && id !== '' ? id : undefined
+  }
+  if (!isCompactionCheckpoint(event)) return undefined
+  const source = (data as { source?: unknown }).source
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
+  const id = (source as { compactionId?: unknown }).compactionId
+  return typeof id === 'string' && id !== '' ? id : undefined
 }
 
 /**
@@ -7087,8 +7119,9 @@ export class RemoteMirrorService {
     const present = new Set(snapshot.events.map(event => event.seq))
     const candidates: Array<{ event: RemoteSessionEvent; span: { startSeq: number; endSeq: number } }> = []
     for (const event of snapshot.events) {
-      if (!isCompactionCheckpoint(event)) continue
-      const span = replaceSpanOf(event)
+      if (!isCompactionCheckpoint(event)
+        && event.type !== 'compaction/summary' && event.type !== 'compaction/prune') continue
+      const span = compactionSpanOf(event)
       if (span === undefined) continue
       if (missingRemoteRanges(span, present, this.#config.mirrorMaxEvents)?.length === 0) continue
       candidates.push({ event, span })
@@ -7170,8 +7203,20 @@ export class RemoteMirrorService {
       )
     }
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
-    const filtered = seedable.filter(event =>
+    const afterCheckpoints = seedable.filter(event =>
       !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
+    const replayMap = new Map(afterCheckpoints.map((event, index) => [event.seq, index]))
+    const suppressedCompactions = new Set<string>()
+    for (const event of afterCheckpoints) {
+      if (event.type !== 'compaction/summary' || !unrepresentableRemoteEvent(event, replayMap)) continue
+      const id = compactionIdOf(event)
+      if (id !== undefined) suppressedCompactions.add(id)
+    }
+    const filtered = afterCheckpoints.filter(event => {
+      if (unrepresentableRemoteEvent(event, replayMap)) return false
+      const id = compactionIdOf(event)
+      return id === undefined || !suppressedCompactions.has(id)
+    })
     // Whether the remote agent can ask a *timed* question decides whether the
     // local `userQuestions` projection can ever track this Session at all: that
     // fold ignores every `tool/call` until a `request/header` declares an
@@ -7687,6 +7732,7 @@ export class RemoteMirrorService {
       noiseWarned: false,
       diverged: undefined,
     } satisfies MirrorRuntime
+    this.#restoreCompactionState(runtime)
     if (beyondRecord !== undefined) {
       this.#log.warn(
         'dsh-waypoint: %s holds mirrored content from local seq %s past lastSeq %s; moving the '
@@ -8249,17 +8295,31 @@ export class RemoteMirrorService {
       // only that one is there.
       return 'past-gap' as const
     }
-    if (isCompactionCheckpoint(event) && replaceSpanOf(event) !== undefined
-      && (!replacementResolves(event, runtime.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
-      && !this.#spanAlreadyBackfilled(runtime, event)) {
+    const compactionId = compactionIdOf(event)
+    if (compactionId !== undefined && runtime.suppressedCompactions?.has(compactionId)) {
+      this.#skipEvent(runtime, event.seq)
+      return 'skipped' as const
+    }
+    const backfillSpan = compactionSpanOf(event)
+    const needsBackfill = backfillSpan !== undefined && (
+      compactionShadowMissing(event, runtime.remoteToLocalSeq)
+      || (isCompactionCheckpoint(event)
+        && (!replacementResolves(event, runtime.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
+        && !this.#spanAlreadyBackfilled(runtime, event))
+    )
+    if (needsBackfill) {
       const complete = await this.#backfillCompactionSpan(runtime, event)
       if (!complete) {
-        // The span was only partly appended; the fetched events that landed stay
-        // mapped and accounted for, but this checkpoint must not be placed over
-        // half its range. Drop it as a consumed event with no local node.
+        if (event.type === 'compaction/summary') this.#suppressCompaction(runtime, event)
         this.#skipEvent(runtime, event.seq)
         return 'skipped' as const
       }
+    }
+    if ((event.type === 'compaction/summary' || event.type === 'compaction/prune')
+      && unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)) {
+      if (event.type === 'compaction/summary') this.#suppressCompaction(runtime, event)
+      this.#skipEvent(runtime, event.seq)
+      return 'skipped' as const
     }
     // Where the local log stood before this event. `#appendEvent` appends through the
     // Session, so the delta is exactly "did a node get placed".
@@ -8370,7 +8430,8 @@ export class RemoteMirrorService {
   ): void {
     if (grew) return
     if (runtime.skippedRemoteSeqs.has(event.seq)) return
-    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
+    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
+      || unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)) {
       // A source the table names is dropped by design, and saying so at debug is
       // right. A source it does *not* name is dropped on the structural half of the
       // rule — a declared `ContextForm` — which is the one path where a producer
@@ -8565,6 +8626,7 @@ export class RemoteMirrorService {
     let mappedSeq: number | undefined
     try {
       if (!isInjectedContext(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
+        && !unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)
         && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,
@@ -8577,6 +8639,19 @@ export class RemoteMirrorService {
       runtime.applyingRemote = false
     }
     this.#recordProjectedEvent(runtime, event, before, mappedSeq)
+    const placed = mappedSeq !== undefined || localSeq(runtime.session) > before
+    if (event.type === 'compaction/start' && placed) {
+      const data = event.data as { compactionId?: unknown; sourceCommandId?: unknown; turn?: unknown }
+      if (typeof data.compactionId === 'string') {
+        runtime.activeCompaction = {
+          compactionId: data.compactionId,
+          ...typeof data.sourceCommandId === 'string' ? { sourceCommandId: data.sourceCommandId } : {},
+          turn: typeof data.turn === 'number' ? data.turn : null,
+        }
+      }
+    } else if (event.type === 'compaction/end' && placed) {
+      runtime.activeCompaction = undefined
+    }
     if (event.type === 'model/selection') {
       // The host's own record of the choice has arrived, so the in-flight value
       // this side was showing is no longer needed — and keeping it would let a
@@ -8663,28 +8738,102 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Rebuild a compaction checkpoint whose replace span lies outside this mount's
-   * proved range by fetching the missing remote events first.
+   * Close one compaction transaction locally when its remote summary cannot be
+   * represented, and suppress the rest of that transaction while it replays.
    *
-   * Runs inside the projection lock, before `#appendEvent` chooses whether the
-   * checkpoint can be placed. A host without the page capability is refused when
-   * the missing range is fetched; a failed, incomplete, over-budget or deliberately skipped range appends
-   * nothing and lets the checkpoint take today's drop. Everything fetched is
-   * validated and staged before a single local append, but `Session.append` is
-   * append-only and cannot be rolled back: if a later append fails, the prefix
-   * that already landed is accounted for (the record's local watermark, and a
-   * proved range ending before the failed event) and never claimed as the whole
-   * span, so the checkpoint is still dropped instead of placed over half a card.
+   * `compaction/start` was already appended when the summary arrived, so simply
+   * dropping the summary would leave an open lock that every following turn
+   * crosses. The synthetic error end is the one legal way to close it without a
+   * summary; the checkpoint and the remote end for the same id are then skipped.
    *
-   * @param runtime - the mirror about to project the checkpoint.
-   * @param checkpoint - the compaction checkpoint event.
-   * @returns false only when a partial prefix of the span was appended and a
-   *   later event failed, so the caller must drop the checkpoint rather than
-   *   place it over the partial range.
+   * @param runtime - the mirror whose transaction is being closed.
+   * @param event - the unrepresentable summary event.
    */
-  async #backfillCompactionSpan(runtime: MirrorRuntime, checkpoint: RemoteSessionEvent): Promise<boolean> {
+  #suppressCompaction(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+    const data = event.data as { compactionId?: unknown }
+    const compactionId = typeof data.compactionId === 'string' ? data.compactionId : undefined
+    if (compactionId === undefined) return
+    ;(runtime.suppressedCompactions ??= new Set()).add(compactionId)
+    const active = runtime.activeCompaction
+    if (active === undefined || active.compactionId !== compactionId) return
+    runtime.applyingRemote = true
+    try {
+      const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
+      append('compaction/end', {
+        compactionId: active.compactionId,
+        ...active.sourceCommandId === undefined ? {} : { sourceCommandId: active.sourceCommandId },
+        turn: active.turn,
+        error: SYNTHETIC_COMPACTION_END_ERROR,
+      })
+      runtime.activeCompaction = undefined
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: could not close unrepresentable compaction %s of %s: %s',
+        compactionId,
+        runtime.record.remoteSessionId,
+        error instanceof Error ? error.message : String(error),
+      )
+    } finally {
+      runtime.applyingRemote = false
+    }
+  }
+
+  /**
+   * Reconstruct open/suppressed compaction state from the local log on mount.
+   *
+   * A crash after the projection appends its synthetic error end but before the
+   * mirror record saves the new watermark leaves no process state behind. The
+   * log itself is durable: a synthetic error end both proves the transaction was
+   * suppressed and mirrors the open start it closed.
+   *
+   * @param runtime - the freshly constructed runtime for this local Session.
+   */
+  #restoreCompactionState(runtime: MirrorRuntime): void {
+    let open: MirrorRuntime['activeCompaction']
+    const suppressed = new Set<string>()
+    const events = runtime.session.snapshotEvents() as Iterable<{ type?: unknown; data?: unknown }>
+    for (const event of events) {
+      const data = event.data
+      if (typeof event.type !== 'string' || typeof data !== 'object' || data === null || Array.isArray(data)) continue
+      const record = data as { compactionId?: unknown; sourceCommandId?: unknown; turn?: unknown; error?: unknown }
+      if (typeof record.compactionId !== 'string') continue
+      if (event.type === 'compaction/start') {
+        open = {
+          compactionId: record.compactionId,
+          ...typeof record.sourceCommandId === 'string' ? { sourceCommandId: record.sourceCommandId } : {},
+          turn: typeof record.turn === 'number' ? record.turn : null,
+        }
+      } else if (event.type === 'compaction/end') {
+        if (record.error === SYNTHETIC_COMPACTION_END_ERROR) suppressed.add(record.compactionId)
+        if (open?.compactionId === record.compactionId) open = undefined
+      }
+    }
+    runtime.activeCompaction = open
+    runtime.suppressedCompactions = suppressed
+  }
+
+  /**
+   * Rebuild a compaction span whose replace/shadow range lies outside this
+   * mount's proved range by fetching the missing remote events first.
+   *
+   * Runs inside the projection lock, before the citing summary/prune/checkpoint
+   * is appended. A host without the page capability is refused when the missing
+   * range is fetched; a failed, incomplete, over-budget or deliberately skipped
+   * range appends nothing and returns false so the caller drops the citing event
+   * (and closes an open compaction consistently where necessary). Everything
+   * fetched is validated and staged before a single local append, but
+   * `Session.append` is append-only and cannot be rolled back: if a later
+   * append fails, the prefix that already landed is accounted for (the record's
+   * local watermark, and a proved range ending before the failed event) and
+   * never claimed as the whole span.
+   *
+   * @param runtime - the mirror about to project the citing event.
+   * @param source - the compaction event whose remote span is missing.
+   * @returns whether the full span is now represented locally.
+   */
+  async #backfillCompactionSpan(runtime: MirrorRuntime, source: RemoteSessionEvent): Promise<boolean> {
     if (runtime.stopped || this.#disposed) return true
-    const span = replaceSpanOf(checkpoint)
+    const span = compactionSpanOf(source)
     if (span === undefined) return true
     const hostId = runtime.record.hostId
     const remoteSessionId = runtime.record.remoteSessionId
@@ -8697,7 +8846,7 @@ export class RemoteMirrorService {
           remoteSessionId,
           String(seq),
         )
-        return true
+        return false
       }
     }
     const present = new Set(runtime.remoteToLocalSeq.keys())
@@ -8711,11 +8860,11 @@ export class RemoteMirrorService {
         remoteSessionId,
         budget,
       )
-      return true
+      return false
     }
     if (ranges.length === 0) return true
     const fetched = await this.#fetchRemoteSpanEvents(hostId, remoteSessionId, ranges, budget)
-    if (fetched === undefined) return true
+    if (fetched === undefined) return false
     // Every event the checkpoint names must now be accounted for: already mapped,
     // or fetched in full. Anything else means the page could not prove the span.
     const fetchedSeqs = new Set(fetched.map(event => event.seq))
@@ -8728,28 +8877,36 @@ export class RemoteMirrorService {
           remoteSessionId,
           String(seq),
         )
-        return true
+        return false
       }
     }
-    const selected = fetched.filter(event =>
+    const selectedBeforeReplayFilter = fetched.filter(event =>
       !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
     // A surface replacement can only be laid over a log that holds at least one
     // node from the span; a span made only of injected context or local-only
     // records has nothing to replace and is dropped rather than appended.
+    const prospectiveAll = new Map(runtime.remoteToLocalSeq)
+    let prospectiveLocal = localSeq(runtime.session)
+    for (const event of selectedBeforeReplayFilter) {
+      if (!prospectiveAll.has(event.seq)) prospectiveAll.set(event.seq, prospectiveLocal)
+      prospectiveLocal += 1
+    }
+    const selected = selectedBeforeReplayFilter.filter(event =>
+      !unrepresentableRemoteEvent(event, prospectiveAll))
     const prospective = new Map(runtime.remoteToLocalSeq)
     let nextLocal = localSeq(runtime.session)
     for (const event of selected) {
       if (!prospective.has(event.seq)) prospective.set(event.seq, nextLocal)
       nextLocal += 1
     }
-    if (localSpan(checkpoint, prospective) === undefined) {
+    if (localRangeSpan(span.startSeq, span.endSeq, prospective) === undefined) {
       this.#log.debug(
         'dsh-waypoint: compaction span %s–%s of %s holds no placeable local node; keeping the command line only',
         String(span.startSeq),
         String(span.endSeq),
         remoteSessionId,
       )
-      return true
+      return false
     }
     try {
       for (const event of selected) {
@@ -8764,7 +8921,7 @@ export class RemoteMirrorService {
         remoteSessionId,
         error instanceof Error ? error.message : String(error),
       )
-      return true
+      return false
     }
     let appended = 0
     for (const event of selected) {
@@ -8798,7 +8955,7 @@ export class RemoteMirrorService {
             this.#recordBackfilledSpan(runtime, { startSeq: span.startSeq, endSeq: event.seq - 1 })
           }
         }
-        return appended === 0
+        return false
       } finally {
         runtime.applyingRemote = false
       }

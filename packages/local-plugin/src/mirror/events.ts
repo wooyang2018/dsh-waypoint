@@ -244,6 +244,10 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * recorded.
  */
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
+  // The mirror closes an unrepresentable compaction transaction with a
+  // synthetic error end; a crash after that append but before the record
+  // watermark is saved must not make it look like remote content.
+  'compaction/end',
   'request/header',
   'session/title',
   'session/title-llm-request',
@@ -494,6 +498,7 @@ import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { isLocalAbsolutePath } from './anchor-path.ts'
+import { isUnrepresentableEvent, remapEventData } from './replay-references.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
 /** The one write path for plugin records, injectable for test doubles. */
@@ -544,6 +549,22 @@ export function localSpan(
 ): { startSeq: number; endSeq: number } | undefined {
   if (typeof event.surfaceOp !== 'object') return undefined
   const { startSeq, endSeq } = event.surfaceOp
+  return localRangeSpan(startSeq, endSeq, remoteToLocal)
+}
+
+/**
+ * Locate a remote sequence range in this log, as the part of it the mirror reproduced.
+ *
+ * @param startSeq - first remote seq in the range.
+ * @param endSeq - last remote seq in the range.
+ * @param remoteToLocal - the mirror's seq map for this Session.
+ * @returns the smallest and largest mapped local seq in the range, or nothing when disjoint.
+ */
+export function localRangeSpan(
+  startSeq: number,
+  endSeq: number,
+  remoteToLocal: ReadonlyMap<number, number>,
+): { startSeq: number; endSeq: number } | undefined {
   if (!Number.isSafeInteger(startSeq) || !Number.isSafeInteger(endSeq)) return undefined
   if (startSeq > endSeq) return undefined
   let low: number | undefined
@@ -555,6 +576,24 @@ export function localSpan(
   }
   if (low === undefined || high === undefined) return undefined
   return low <= high ? { startSeq: low, endSeq: high } : undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Whether replaying this remote event would leave a payload DSH cannot accept.
+ *
+ * @param event - remote event about to be replayed.
+ * @param remoteToLocal - the mirror's seq map for this Session.
+ * @returns whether the event must be omitted rather than appended.
+ */
+export function unrepresentableRemoteEvent(
+  event: RemoteSessionEvent,
+  remoteToLocal: ReadonlyMap<number, number>,
+): boolean {
+  return isUnrepresentableEvent(event, remoteToLocal)
 }
 
 export function remapRemoteEvent(
@@ -591,54 +630,17 @@ export function remapRemoteEvent(
       ? 'append'
       : { op: 'replace', startSeq: span.startSeq, endSeq: span.endSeq }
 
-  const data = degraded === undefined
-    ? feedbackEventData(event, localSessionId).data
-      ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
-    : mergeDegraded(
-      feedbackEventData(event, localSessionId).data
-        ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data),
-      degraded,
-    )
+  const remappedData = feedbackEventData(event, localSessionId).data
+    ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
+  const data = remapEventData(event.type, remappedData, remoteToLocal).data
+  const finalData = degraded === undefined ? data : mergeDegraded(data, degraded)
 
   return {
     ...event,
     ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
     ...surfaceOp === undefined ? {} : { surfaceOp },
-    ...data === event.data ? {} : { data },
-    ...commandDoneData(event, remoteToLocal),
+    ...finalData === event.data ? {} : { data: finalData },
   } as RemoteSessionEvent
-}
-
-/**
- * Rewrite a `command/done` payload's `sourceEventSeq` into this log's numbering.
- *
- * `commands.execute` records the remote seq of the authoritative domain event a
- * successful command points at, and the chat command node adopts that value as
- * the node it should follow. In a mirror the numbers describe the *remote* log,
- * so passing one through unchanged makes the node cite whatever local event
- * happens to carry that seq — a silent, wrong correlation.
- *
- * An unmappable value is dropped rather than replaced: the command node's own
- * `seq`/`time` still place it correctly, and a missing `sourceEventSeq` only
- * means "no richer presentation". Guessing would be worse than omitting.
- *
- * @param event - event about to be appended locally.
- * @param remoteToLocal - the mirror's seq map for this Session.
- * @returns a `data` override, or nothing when this event is not a command settlement.
- */
-export function commandDoneData(
-  event: RemoteSessionEvent,
-  remoteToLocal: ReadonlyMap<number, number>,
-): { data?: unknown } {
-  if (event.type !== 'command/done') return {}
-  const data = event.data
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return {}
-  const record = data as { sourceEventSeq?: unknown }
-  if (typeof record.sourceEventSeq !== 'number') return {}
-  const mapped = remoteToLocal.get(record.sourceEventSeq)
-  const rest = { ...record }
-  delete rest.sourceEventSeq
-  return { data: mapped === undefined ? rest : { ...rest, sourceEventSeq: mapped } }
 }
 
 /**
@@ -985,7 +987,51 @@ export function unplaceableCheckpoint(
   event: RemoteSessionEvent,
   remoteToLocal: ReadonlyMap<number, number>,
 ): boolean {
-  return isCompactionCheckpoint(event) && !replacementResolves(event, remoteToLocal)
+  if (!isCompactionCheckpoint(event)) return false
+  if (!replacementResolves(event, remoteToLocal)) return true
+  if (event.sourceEventSeqs !== undefined && event.sourceEventSeqs.length > 0
+    && event.sourceEventSeqs.some(seq => !remoteToLocal.has(seq))) return true
+  if (typeof event.surfaceOp === 'object') {
+    const { startSeq, endSeq } = event.surfaceOp
+    if (!remoteToLocal.has(startSeq) || !remoteToLocal.has(endSeq)) return true
+  }
+  return false
+}
+
+/**
+ * The remote range a compaction summary or prune shadows.
+ *
+ * @param event - remote event about to be replayed.
+ * @returns the range in remote coordinates, when the event carries one.
+ */
+export function compactionShadowSpan(
+  event: RemoteSessionEvent,
+): { startSeq: number; endSeq: number } | undefined {
+  if (event.type !== 'compaction/summary' && event.type !== 'compaction/prune') return undefined
+  const data = event.data
+  if (!isRecord(data) || !isRecord(data.shadowedRange)) return undefined
+  const startSeq = data.shadowedRange.start
+  const endSeq = data.shadowedRange.end
+  if (typeof startSeq !== 'number' || typeof endSeq !== 'number') return undefined
+  if (!Number.isSafeInteger(startSeq) || !Number.isSafeInteger(endSeq) || startSeq > endSeq) return undefined
+  return { startSeq, endSeq }
+}
+
+/**
+ * Whether a compaction summary or prune names remote surface nodes not mapped yet.
+ *
+ * @param event - remote event about to be replayed.
+ * @param remoteToLocal - the mirror's seq map for this Session.
+ * @returns whether the missing span must be fetched before the event is placed.
+ */
+export function compactionShadowMissing(
+  event: RemoteSessionEvent,
+  remoteToLocal: ReadonlyMap<number, number>,
+): boolean {
+  if (event.type !== 'compaction/summary' && event.type !== 'compaction/prune') return false
+  const data = event.data
+  if (!isRecord(data) || !Array.isArray(data.shadowedSeqs)) return false
+  return data.shadowedSeqs.some(seq => typeof seq === 'number' && Number.isSafeInteger(seq) && !remoteToLocal.has(seq))
 }
 
 export function appendRemoteEvent(
@@ -1026,18 +1072,24 @@ export function appendRemoteEvent(
       surfaceOp: event.surfaceOp ?? 'append',
       ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
     }
-    append(event.type, event.data, opts)
+    return appendedSeq(append(event.type, event.data, opts))
   } else if (event.ignorable === true) {
     // A remote plugin record has to arrive as a *record*, not as an ordinary event
     // carrying a `plugin:` type. `pluginRecordOf` refuses anything without
     // `ignorable: true`, so a bare `append` produces a log that reads as replayed
     // while every projection folded from those records stays permanently empty —
     // the `worktree` projection is one, and nothing reports the difference.
+    const before = session.seq
     commitPluginRecord(session, event.type, event.data, recordWriter)
+    return session.seq > before ? session.seq - 1 : undefined
   } else {
-    append(event.type, event.data)
+    return appendedSeq(append(event.type, event.data))
   }
-  return undefined
+}
+
+/** Read the local seq a `Session.append` call reports, when the implementation returns one. */
+function appendedSeq(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
 }
 
 /**
@@ -1098,12 +1150,13 @@ export function toSeedEvent(
   const sourceEventSeqs = event.sourceEventSeqs
     ?.map(source => map.get(source))
     .filter((source): source is number => source !== undefined)
+  const remappedData = feedbackEventData(event, localSessionId)?.data
+    ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
   return {
     seq,
     type: event.type,
     time: event.time,
-    data: feedbackEventData(event, localSessionId)?.data
-      ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data),
+    data: remapEventData(event.type, remappedData, map).data,
     ...surfaceOp === undefined ? {} : { surfaceOp },
     ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
     // A seeded remote plugin record is still a record, and the envelope field is

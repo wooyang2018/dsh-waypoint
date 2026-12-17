@@ -136,6 +136,8 @@ node scripts/check/check-dsh-version.mjs
 
 有三个测试断言了版本，必须跟着改：`packages/installer/test/installer.test.ts`（解析出来的默认值）、`packages/local-plugin/test/node/provisioner.test.ts`（`FALLBACK_REMOTE_DSH_VERSION`）、`packages/local-plugin/test/node/peer-range.test.ts`（支持的元组，在次版本线移动时）。`packages/installer/test/errors.test.ts`、`packages/installer/test/progress-needles.test.ts`、`packages/local-plugin/test/node/host-discovery.test.ts`、`packages/local-plugin/test-e2e/remote-forward.e2e.ts` 与 `scripts/acceptance/drivers/host.mjs` 只需要保持一致，不必改数字。
 
+如果新发布带新的 session 格式迁移包或新增同日志引用字段，`packages/local-plugin/test/node/replay-references-contract.test.ts` 会以该版本的 `remapV3References`/审计 switch 为 oracle 失败：把 `packages/local-plugin/src/mirror/replay-references.ts` 的引用表和对应真实 V4 校验用例一起更新，不要退回“把所有数字都重映射”的通用遍历。版本门禁与这份契约测试都通过后，再按下面的顺序验证。
+
 ```sh
 pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin.mjs
 ```

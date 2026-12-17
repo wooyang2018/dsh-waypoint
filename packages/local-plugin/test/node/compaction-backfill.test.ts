@@ -172,10 +172,10 @@ describe('compaction backfill on the replay path', () => {
       const op = checkpoint[0]?.surfaceOp
       assert.ok(typeof op === 'object' && op !== null, 'it is a replacement, not an append')
       assert.equal(op.op, 'replace')
-      // The seeded turn is local 0–2; the transaction's start and summary take
-      // local 3–4; the three fetched events land at local 5–7, which is exactly
-      // what the checkpoint replaces.
-      assert.deepEqual(op, { op: 'replace', startSeq: 5, endSeq: 7 },
+      // The seeded turn is local 0–2; the transaction's start takes local 3; the
+      // fetched span lands at local 4–6 before the summary that cites it, and
+      // that span is exactly what the checkpoint replaces.
+      assert.deepEqual(op, { op: 'replace', startSeq: 4, endSeq: 6 },
         'the replacement bounds are local, and cover only the backfilled span')
       assert.ok(events.some(event => event.type === 'compaction/summary'), 'the card text landed')
       const done = events.find(event => event.type === 'command/done')

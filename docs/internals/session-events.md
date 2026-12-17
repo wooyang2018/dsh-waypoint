@@ -159,7 +159,7 @@ runtime.record.lastSeq = event.seq + 1
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
-判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only`，再加上 `plugin:dsh-waypoint/` 这一条**本插件自己的**命名空间）。注意这里**不是**整个 `plugin:` 前缀：别的 owner 写的 `plugin:` 记录是远端事实，必须重放，`eventRole` 与 `isOwnPluginRecord` 在这一点上是一致的。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
+判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only`，再加上 `plugin:dsh-waypoint/` 这一条**本插件自己的**命名空间）。注意这里**不是**整个 `plugin:` 前缀：别的 owner 写的 `plugin:` 记录是远端事实，必须重放，`eventRole` 与 `isOwnPluginRecord` 在这一点上是一致的。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。`compaction/end` 也在表里：无法表示远端压缩摘要时，本机会追加一条带固定错误文本的结束事件来关闭已打开的 `compaction/start`。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
 
 ### 每个洞都落成一条记录
 
@@ -169,7 +169,7 @@ runtime.record.lastSeq = event.seq + 1
 
 `#noteProjection`（`packages/local-plugin/src/mirror/service.ts`）覆盖相反的失败：一条推进了 `lastSeq` 却什么也没在本地追加的事件。流水线里没有别的东西能看见它，而一个悄悄落后的镜像看起来正好与一个安静的远端一模一样——所以它是一条带事件类型与本地 seq 的警告。这两条记录合起来的意义是：**这条路径上不存在"什么都没发生"**，要么有事件，要么有一条解释。
 
-它有两类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被 `isInjectedContext` 或 `unplaceableCheckpoint` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
+它有三类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被 `isInjectedContext`、`unplaceableCheckpoint` 或 `unrepresentableRemoteEvent` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
 
 `#appendPlaceholder` 使用注入的 `MirrorRecordWriter`：生产实现调用 DSH 的 `appendPluginRecord`，测试夹具提供自己的写入器记录到测试日志。写入失败只退化成一条警告，不按对象形状猜测 Session 是否是测试替身。**一条丢失的洞记录不该让镜像停下**，但它也不该安静：一个连"历史有个洞"都写不下来的日志，下一次挂载会从头重放，而那次重放会再遇到同一个洞。
 
@@ -290,11 +290,13 @@ runtime.record.lastSeq = event.seq + 1
 
 所以挂载与每次 poll 只做一件事：**发现 latch 就报一次**（`#noticeLatchedGoal`，每个 runtime 一次，不是每 tick 一次）。触发点是本地可观测的，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠停了——`current: null` 既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开。健康镜像的代价只是一次投影读。
 
-摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
+摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedTokenCount`、`provider`、`model`、`usage` 原样通过，而 `shadowedSeqs`/`shadowedRange` 由 `remapEventData`（`packages/local-plugin/src/mirror/replay-references.ts`）翻译成本地编号。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 
 ### 区间在本地编号里算
 
-`remapRemoteEvent`（`packages/local-plugin/src/mirror/events.ts`）翻译 `sourceEventSeqs`，而 `localSpan` 写出替换的边界——一个远端区间对本地表面投影毫无意义。命令节点的 `sourceEventSeq` 与压缩区间都走这条翻译，因为它们回答同一个问题："这个远端位置在本地是哪一条事件"。
+`remapRemoteEvent`（`packages/local-plugin/src/mirror/events.ts`）翻译 `sourceEventSeqs`，而 `localSpan` 写出替换的边界——一个远端区间对本地表面投影毫无意义。`replay-references.ts` 是 payload 内审计引用的唯一表：标题 `messageSeqs`、压缩 `shadowedRange`/`shadowedSeqs`、`image/offload.targets[].seq`、`command/done.sourceEventSeq` 与 `developer/message.headerSeq`；`remapRemoteEvent` 与 `toSeedEvent` 都调用它。`test/node/replay-references-contract.test.ts` 用 DSH 自己的 `remapV3References` 作 oracle 并检查审计类型清单，未来 DSH 新增引用字段时测试会先失败，而不是在用户日志里才暴露。
+
+压缩事件还有一个生命周期约束：`compaction/summary` 的 shadow 区间若尚未映射，`#projectEventLocked` 会在追加它之前调用 `#backfillCompactionSpan`；种子阶段也把 summary/prune 纳入 span 合并。确实无法补全时，本机用 `compaction/end`（`error` 为固定文本、`compactionId` 相同）关闭已打开的 start，并跳过同 id 的 checkpoint 与远端 end；`#restoreCompactionState` 在挂载时从本地日志的合成 end 重建被抑制的 id 与仍打开的 start，因此崩溃或重挂载不会留下半套压缩事务。
 
 ### 为什么区间是交集，而不是一对端点
 

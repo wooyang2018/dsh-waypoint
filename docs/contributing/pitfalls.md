@@ -291,6 +291,14 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **现在的规则**：持久化的表覆盖「镜像真正见过的事件」，那比「最近一次快照」更接近这两类决策需要的范围；够不到的范围由既有的「打开会话再试一次」路径拒绝，绝不近似。
 
+### 事件 data 里的序号也要随镜像翻译
+
+打开镜像会话时，网关报 `SessionFormatError: title messageSeqs must name an earlier event`，工作区直接加载失败。日志本身并不缺内容：远端日志的标题事件在 `data.messageSeqs` 里记着远端 `user/message` 的 seq，镜像丢弃注入上下文、又在本机追加标题 pin 之后，本地序号已经整体错位；回放只翻译了 `surfaceOp`、`sourceEventSeqs` 与 `command/done.sourceEventSeq`，这些写在 payload 里的同日志引用被原样留下，于是标题引用了无关事件或它自己。同一类引用还在 `compaction/summary`、`compaction/prune` 的 `shadowedRange`/`shadowedSeqs` 与 `image/offload` 的 `targets[].seq` 里；压缩补全如果先于 shadow 区间落盘，也会把远端编号写进本地摘要。
+
+**现在的规则**：`remapRemoteEvent` 与 `toSeedEvent` 共用 `mirror/replay-references.ts` 的 `remapEventData`，按 DSH V4 审计清单翻译 payload 内的引用：标题 `messageSeqs`、压缩 shadow 范围与序列、图片卸载目标、`command/done.sourceEventSeq`，并防御性剥离 `developer/message.headerSeq`；映射后失去必需引用的事件（非用户标题、标题请求、无目标的卸载）整条丢弃，不写半套引用。压缩的 summary/prune 若引用尚未落盘的 shadow 区间，由 `#projectEventLocked` 在追加前触发 `#backfillCompactionSpan`，种子阶段也把 summary/prune 纳入 span 合并；确实无法补全的 summary 用带固定错误文本的 `compaction/end` 关闭已打开的 start，并跳过同一 `compactionId` 的 checkpoint/end，种子则过滤整个事务。`compaction/end` 因此进入 `MIRROR_WRITES_TOO`，`#restoreCompactionState` 在重挂载时从合成 end 恢复被抑制的事务与仍打开的 start。`appendRemoteEvent` 返回 `Session.append` 的实际序号，标题 pin 等同步本地追加不再让远端事件的映射偏移。本机 7 个已受损日志用标题请求中保存的原始提示文本反推本地映射，备份在 `~/.dsh/repairs/` 后只改审计字段，修复后以真实 V4 校验重扫为零。
+
+**谁在守**：`test/node/replay-references-contract.test.ts` 以锁定的 `@deepseek-ai/dsh-session-format-v3-to-v4` 的 `remapV3References` 为 oracle，并检查上游审计 switch 里的每种事件类型都有本机处理器；未来 DSH 新增引用字段时这里先失败。`test/node/mirror-embedded-references.test.ts` 覆盖种子/实时/补全标题引用、部分与全部映射缺失、不可表示事件丢弃、图片卸载目标、压缩事务失败关闭与重挂载状态，并用真实 `restoreReleasedV4Artifact` 校验生成日志；`test/node/compaction-backfill.test.ts` 与 `test/node/compaction-replay.test.ts` 守住补全顺序、精确映射和压缩引用。
+
 ### 共享形状不等于共享含义
 
 `runtime-context.ts` 用 `source.kind !== 'user'` 规则丢掉注入的上下文，而压缩检查点是一条 `source.kind === 'user'` 的 `user/message`，用的是**相同**的 `surfaceOp` 形状。那条规则抓错了对象，于是一次压缩之后压缩卡片消失。

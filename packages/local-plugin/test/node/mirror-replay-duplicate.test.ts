@@ -79,7 +79,7 @@ const goal = (
 const automaticTitle = (seq: number, title: string): RawEvent => ({
   seq,
   type: 'session/title',
-  data: { title, messageSeqs: [], source: { kind: 'fallback' } },
+  data: { title, messageSeqs: [1], source: { kind: 'fallback' } },
 })
 
 /** A history whose goal is created and then completed. */

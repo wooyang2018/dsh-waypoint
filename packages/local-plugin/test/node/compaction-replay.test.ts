@@ -255,6 +255,18 @@ describe('compaction in a mirrored Session', () => {
       // Remote 1..3 are local 0..2: one lower, because the splice was dropped.
       assert.deepEqual(op, { op: 'replace', startSeq: 0, endSeq: 2 }, 'both bounds are local')
       assert.notEqual(op.endSeq, 3, 'an unremapped bound would point at the turn end')
+      const summaryLanded = local.find(event => event.type === 'compaction/summary')
+      assert.ok(summaryLanded !== undefined, 'the summary landed')
+      const summaryData = summaryLanded.data as {
+        shadowedRange?: { start?: number; end?: number }
+        shadowedSeqs?: number[]
+      }
+      assert.deepEqual(
+        summaryData.shadowedRange,
+        { start: 0, end: 2 },
+        'the summary shadow range is local too',
+      )
+      assert.deepEqual(summaryData.shadowedSeqs, [0, 2], 'and its shadowed seqs are local')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
