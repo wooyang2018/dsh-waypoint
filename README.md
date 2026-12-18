@@ -448,6 +448,9 @@ look.
   archive, rename and fork
 - [Upward events and compaction](docs/internals/session-events.md) — the two streams and one poll, sequence
   mapping, gaps, and how a compaction card is rebuilt
+- [Replay protocol](docs/internals/replay-protocol.md) — the technical philosophy of mirror replay:
+  three-way state ownership, crash windows, local-write identity, compaction transactions, and
+  the DSH version contract
 - [Session adapters](docs/internals/session-adapters.md) — the remote namespace classification, downward
   prompts, approvals, questions, and the host-answered `/` menu
 - [Files and terminals](docs/internals/files-and-terminals.md) — how file listing, search, Git, the `@` menu and

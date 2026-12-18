@@ -274,6 +274,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [远端工作区](docs/internals/workspaces.md)——锚点是什么、同步 pass、三种状态，以及移除与恢复
 - [镜像会话](docs/internals/sessions.md)——本地会话如何诞生、门面 Agent、seed，以及归档、重命名与 fork
 - [上行事件与压缩](docs/internals/session-events.md)——两条流加一个 poll、序号映射、空洞，以及压缩卡片如何重建
+- [分布式日志投影协议](docs/internals/replay-protocol.md)——影子镜像重放的技术理念：三方状态、崩溃窗口、本地写入身份、压缩事务与 DSH 版本契约
 - [会话适配器](docs/internals/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
 - [文件与终端](docs/internals/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
 - [端口转发](docs/internals/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server

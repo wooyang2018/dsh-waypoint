@@ -29,7 +29,7 @@
 
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
-import type { MirrorRuntime } from './types.ts'
+import type { ReplayState } from './replay/state.ts'
 
 /**
  * Extend the verified replay range over one remote event this mount consumed.
@@ -51,7 +51,7 @@ import type { MirrorRuntime } from './types.ts'
  * @param remoteSeq - the event's remote seq.
  * @returns true when the range grew.
  */
-export function extendReplayWindow(runtime: MirrorRuntime, remoteSeq: number): boolean {
+export function extendReplayWindow(runtime: ReplayState, remoteSeq: number): boolean {
   const window = runtime.replayWindow
   if (window === undefined || remoteSeq !== window.last + 1) return false
   runtime.replayWindow = { first: window.first, last: remoteSeq }
@@ -82,7 +82,7 @@ export function extendReplayWindow(runtime: MirrorRuntime, remoteSeq: number): b
  * @param runtime - mirror being realigned.
  * @param nextSeq - the remote seq the snapshot says comes next.
  */
-export function adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): void {
+export function adoptSnapshotSequence(runtime: ReplayState, nextSeq: number): void {
   for (const seq of [...runtime.remoteToLocalSeq.keys()]) {
     if (seq >= nextSeq) runtime.remoteToLocalSeq.delete(seq)
   }
@@ -121,7 +121,7 @@ export function adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): 
  * @param event - the remote event about to be replayed.
  * @returns false when the event must be dropped instead of placed.
  */
-export function spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
+export function spanInsideWindow(runtime: ReplayState, event: RemoteSessionEvent): boolean {
   const window = runtime.replayWindow
   if (window === undefined) return true
   const span = event.surfaceOp

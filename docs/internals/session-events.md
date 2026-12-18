@@ -1,6 +1,6 @@
 # 上行事件流与压缩卡片
 
-这页写给要改镜像读取路径的人：本地镜像怎么从远端把事件拉过来、序号怎么对齐、一个洞为什么必须写下来而不是跳过、序号映射表为什么必须持久化，以及一次 `/compact` 的卡片怎么从重放证据里重建。
+这页写给要改镜像读取路径的人：本地镜像怎么从远端把事件拉过来、序号怎么对齐、一个洞为什么必须写下来而不是跳过、序号映射表为什么必须持久化，以及一次 `/compact` 的卡片怎么从重放证据里重建。背后的三方状态原则、崩溃窗口和版本契约先看 [分布式日志投影协议](replay-protocol.md)。
 
 ## 本页导航
 
@@ -296,7 +296,7 @@ runtime.record.lastSeq = event.seq + 1
 
 `remapRemoteEvent`（`packages/local-plugin/src/mirror/events.ts`）翻译 `sourceEventSeqs`，而 `localSpan` 写出替换的边界——一个远端区间对本地表面投影毫无意义。`replay-references.ts` 是 payload 内审计引用的唯一表：标题 `messageSeqs`、压缩 `shadowedRange`/`shadowedSeqs`、`image/offload.targets[].seq`、`command/done.sourceEventSeq` 与 `developer/message.headerSeq`；`remapRemoteEvent` 与 `toSeedEvent` 都调用它。`test/node/replay-references-contract.test.ts` 用 DSH 自己的 `remapV3References` 作 oracle 并检查审计类型清单，未来 DSH 新增引用字段时测试会先失败，而不是在用户日志里才暴露。
 
-压缩事件还有一个生命周期约束：`compaction/summary` 的 shadow 区间若尚未映射，`#projectEventLocked` 会在追加它之前调用 `#backfillCompactionSpan`；种子阶段也把 summary/prune 纳入 span 合并。确实无法补全时，本机用 `compaction/end`（`error` 为固定文本、`compactionId` 相同）关闭已打开的 start，并跳过同 id 的 checkpoint 与远端 end；`#restoreCompactionState` 在挂载时从本地日志的合成 end 重建被抑制的 id 与仍打开的 start，因此崩溃或重挂载不会留下半套压缩事务。
+压缩事件还有一个生命周期约束：`compaction/summary` 的 shadow 区间若尚未映射，`#projectEventLocked` 会在追加它之前调用 `#backfillCompactionSpan`；种子阶段也把 summary/prune 纳入 span 合并。确实无法补全时，本机用 `compaction/end`（`error` 为固定文本、`compactionId` 相同）关闭已打开的 start，并跳过同 id 的 checkpoint 与远端 end；`CompactionLedger.fromLocalEvents` 在挂载时从本地日志的合成 end 重建被抑制的 id 与仍打开的 start，因此崩溃或重挂载不会留下半套压缩事务。
 
 ### 为什么区间是交集，而不是一对端点
 

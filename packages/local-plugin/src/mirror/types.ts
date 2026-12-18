@@ -24,8 +24,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
-import type { RemoteAssistantFrame, RemoteSessionPending } from '@dsh-waypoint/protocol'
+import type { RemoteSessionPending } from '@dsh-waypoint/protocol'
 import type { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
+import type { ReplayState } from './replay/state.ts'
 
 /** One remote model choice, as the mirror forwards it. */
 export interface MirrorModelSelection {
@@ -266,83 +267,16 @@ export interface MirrorRuntime {
   waiters: Array<() => void>
 
   // --- Position and replay: the remote↔local numbering and its proof. ---
-  remoteToLocalSeq: Map<number, number>
   /**
-   * The contiguous remote range `remoteToLocalSeq` was restored for, when the
-   * table was rebuilt from the record instead of from this process's own seed.
-   *
-   * A restored table covers the tail of the remote log and nothing before it, so
-   * a layering decision must not be taken outside this range: a replacement whose
-   * span reaches past `first` would be shrunk to the part of the log that happens
-   * to be mapped, and a fork cut asked for below `first` would translate to no
-   * remote seq at all. Both are answered by refusing rather than guessing.
-   *
-   * `last` is not fixed at restore time: it follows the events this mount
-   * consumes, one contiguous seq at a time (see `#consumed`). Everything above
-   * the restored end was placed by this process, so it is proved.
+   * All mutable replay tables: sequence mapping, verified windows, skipped
+   * seqs, pending assistant ends and the compaction ledger. This is the single
+   * owner; service code only orchestrates effects around `ReplayEngine`.
    */
-  replayWindow?: { readonly first: number; readonly last: number }
-  /**
-   * Historical remote ranges this mount proved by backfilling their events.
-   *
-   * `replayWindow` describes the contiguous tail a re-attach restored; a
-   * compaction checkpoint whose span reaches before that tail used to be refused
-   * even after its missing events had been fetched from the host's explicit page
-   * route. Each entry is a remote range whose every event this mount has seen
-   * (mapped, or filtered by design), so a replacement wholly inside one can be
-   * placed without stretching `replayWindow` backwards.
-   */
-  backfilledSpans: { first: number; last: number }[]
-  /**
-   * The compaction transaction currently open in the local log, with the
-   * coordinates its synthetic failure close must repeat when the remote
-   * summary cannot be represented locally.
-   */
-  activeCompaction?: { compactionId: string; sourceCommandId?: string; turn: number | null }
-  /**
-   * Compaction transactions this mount closed with a synthetic error because
-   * their summary could not be replayed; their remaining checkpoint/end events
-   * must be skipped rather than closing the transaction twice.
-   */
-  suppressedCompactions?: Set<string>
-  /**
-   * Remote seqs this mirror deliberately did not project.
-   *
-   * Two things land here: an event whose local append threw (a poison event
-   * must not freeze every later one), and a remote `turn/end` for a turn this
-   * mirror already closed itself. Both are consumed when remapping
-   * `sourceEventSeqs`, so an event citing a skipped seq degrades instead of
-   * pointing at a node that never existed.
-   */
-  skippedRemoteSeqs: Set<number>
+  replay: ReplayState
   applyingRemote: boolean
   latestTurn: number
   awaitingTurn: number | null
-  /**
-   * Local sequence of each projected `workspace/changes` event, and the turn it
-   * announced.
-   *
-   * The native change card is addressed by `(sessionId, seq)`, and that seq is
-   * the LOCAL one — the card reads it off the event it is rendering. The remote
-   * recorder, however, is addressed by its own seq, which the mirror does not
-   * keep in the local log. This map is the bridge: it records the pairing while
-   * the mapping is still fresh, so a later summary read can reverse it without
-   * scanning the whole log.
-   */
-  changesTurns: Map<number, number>
-
   // --- Streaming assistant: frame-level state and its durable de-duplication. ---
-  /**
-   * Assistant end frames waiting for the local seq their remote seq maps to.
-   *
-   * An end frame carries the **remote** seq, and the mapping may not have reached
-   * it yet, so it waits here until `#flushAssistantEnd` can translate it. Bounded
-   * because it can only be emptied from there: a seq the mirror skips never
-   * appears in `remoteToLocalSeq`, so its entry would otherwise live as long as
-   * the mount — and a later re-adoption of that number would emit a stale end for
-   * a turn that already finished.
-   */
-  pendingAssistantEnds: Map<number, RemoteAssistantFrame>
   assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
   durableAssistantSteps: Set<string>
 

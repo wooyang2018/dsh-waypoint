@@ -36,6 +36,7 @@
 | [远端工作区](internals/workspaces.md) | 锚点是什么、为什么是空的；同步 pass；三种状态；移除与恢复 | 开发者、运维 |
 | [镜像会话](internals/sessions.md) | 本地会话怎么诞生、门面 Agent 是什么、seed 窗口怎么截，以及归档、重命名、fork 为什么必须打到远端 | 开发者 |
 | [上行事件与压缩](internals/session-events.md) | 两条流加一个 poll、游标推进、空洞的五种状态、序号映射为什么落盘、压缩卡片怎么重建 | 改镜像读取路径的人 |
+| [分布式日志投影协议](internals/replay-protocol.md) | 影子镜像重放的技术理念：三方状态、崩溃窗口、本地写入身份、压缩事务与 DSH 版本契约 | 改镜像重放或设计恢复机制的人 |
 | [会话适配器](internals/session-adapters.md) | Remote 命名空间分类（什么转发、什么拒绝、什么留本地）、下行提示、审批桥、提问桥、`/` 菜单 | 改适配器的人 |
 | [文件与终端](internals/files-and-terminals.md) | 文件列表、搜索、Git、`@` 菜单与 PTY 怎么到达远端机器 | 开发者 |
 | [端口转发](internals/port-forwarding.md) | 点一个 loopback 链接怎么打开远端 dev server，以及它做不到什么 | 开发者 |

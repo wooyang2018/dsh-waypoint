@@ -84,12 +84,16 @@ import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './an
 import { ApprovalBridge } from './approval-bridge.ts'
 import { MirrorRecordStore, type MirrorRecordsSnapshot } from './record-store.ts'
 import { ClientClaimState } from './client-claim.ts'
+import { markPlaced, spanInsideWindow } from './event-projector.ts'
 import {
-  adoptSnapshotSequence,
-  extendReplayWindow,
-  markPlaced,
-  spanInsideWindow,
-} from './event-projector.ts'
+  CompactionLedger,
+  SYNTHETIC_COMPACTION_END_ERROR,
+  compactionIdOf,
+  compactionShadowMissing,
+  compactionSpanOf,
+} from './replay/compaction.ts'
+import { ReplayEngine } from './replay/engine.ts'
+import { createReplayState } from './replay/state.ts'
 import { ProjectionLock } from './projection-lock.ts'
 import {
   forwardFilePart,
@@ -148,8 +152,6 @@ import type {
 import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seedableInboxEvents,
   attachmentIdentity,
   canonicalPath,
-  compactionShadowMissing,
-  compactionShadowSpan,
   declaresTimedQuestions,
   isCompactionCheckpoint,
   eventRole,
@@ -438,34 +440,6 @@ function replaceSpanOf(event: RemoteSessionEvent): { startSeq: number; endSeq: n
   if (!Number.isSafeInteger(op.startSeq) || !Number.isSafeInteger(op.endSeq)) return undefined
   if (op.startSeq > op.endSeq) return undefined
   return { startSeq: op.startSeq, endSeq: op.endSeq }
-}
-
-/**
- * The remote range a compaction event refers to: a checkpoint's replacement
- * bounds, or a summary/prune's shadowedRange.
- *
- * @param event - remote event about to be replayed.
- * @returns the range in remote coordinates, or undefined when the event has none.
- */
-function compactionSpanOf(event: RemoteSessionEvent): { startSeq: number; endSeq: number } | undefined {
-  return isCompactionCheckpoint(event) ? replaceSpanOf(event) : compactionShadowSpan(event)
-}
-
-const SYNTHETIC_COMPACTION_END_ERROR = 'dsh-waypoint: compaction history unavailable'
-
-/** The compaction transaction id an event belongs to, when it names one. */
-function compactionIdOf(event: RemoteSessionEvent): string | undefined {
-  const data = event.data
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
-  if (event.type.startsWith('compaction/')) {
-    const id = (data as { compactionId?: unknown }).compactionId
-    return typeof id === 'string' && id !== '' ? id : undefined
-  }
-  if (!isCompactionCheckpoint(event)) return undefined
-  const source = (data as { source?: unknown }).source
-  if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
-  const id = (source as { compactionId?: unknown }).compactionId
-  return typeof id === 'string' && id !== '' ? id : undefined
 }
 
 /**
@@ -2062,7 +2036,7 @@ export class RemoteMirrorService {
     // separately.
     const runtime = this.#runtimes.get(localSessionId)
     if (runtime === undefined) return undefined
-    const turn = runtime.changesTurns.get(localSeq)
+    const turn = runtime.replay.changesTurns.get(localSeq)
     if (turn === undefined) return undefined
     return {
       hostId: runtime.record.hostId,
@@ -6225,8 +6199,8 @@ export class RemoteMirrorService {
     }
     let exact: number | undefined
     let below: { remoteSeq: number; localSeq: number } | undefined
-    const window = runtime.replayWindow
-    for (const [remoteSeq, mappedLocal] of runtime.remoteToLocalSeq) {
+    const window = runtime.replay.replayWindow
+    for (const [remoteSeq, mappedLocal] of runtime.replay.remoteToLocalSeq) {
       // A restored table covers the tail of the remote log only. Outside that
       // range the absence of an entry means "not known", not "not there", so a
       // cut below it has to be refused rather than approximated.
@@ -6785,7 +6759,7 @@ export class RemoteMirrorService {
     // Nothing will translate these now, and the runtime is about to be dropped:
     // leaving them behind keeps frames alive past the only code that could send
     // them.
-    runtime.pendingAssistantEnds.clear()
+    runtime.replay.pendingAssistantEnds.clear()
     if (runtime.timer !== undefined) clearTimeout(runtime.timer)
     runtime.stream?.abort()
     runtime.assistant?.abort()
@@ -7344,7 +7318,7 @@ export class RemoteMirrorService {
     )
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined || runtime.stopped) return undefined
-    if (restored !== undefined) runtime.replayWindow = restored.window
+    if (restored !== undefined) runtime.replay.replayWindow = restored.window
     // Re-add must replay the suffix produced while this workspace was removed,
     // including completed sessions which no longer have a live event stream.
     await this.#replaySnapshot(runtime, snapshot)
@@ -7577,29 +7551,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Extend the verified replay range over one remote event this mount consumed.
-   *
-   * `replayWindow` bounds what a fork boundary and a replacement span are proved
-   * against, and the table a re-attach restores ends at the newest event the
-   * restore could verify. Everything this mount consumes afterwards has been
-   * proved by construction, so the range has to grow with it: with the upper end
-   * frozen, a fork asked for at a message that arrived after the re-attach fell
-   * outside the range and was answered by the "last remote event shown" rule —
-   * a cut one turn earlier than the user pointed at, silently — and a remote
-   * `/compact` spanning those events was dropped as unprovable.
-   *
-   * Only a contiguous step extends the range. A gap means the events in between
-   * were never seen here (the snapshot skipped ahead, or the log moved), and the
-   * range must not start claiming them.
-   *
-   * @param runtime - mirror that consumed the event.
-   * @param remoteSeq - the event's remote seq.
-   */
-  #consumed(runtime: MirrorRuntime, remoteSeq: number): void {
-    extendReplayWindow(runtime, remoteSeq)
-  }
-
-  /**
    * Rebuild a replay table from the record, and prove it against both logs.
    *
    * The positional table a re-attach can build — `local[i] ↔ remote[i]` over the
@@ -7659,7 +7610,7 @@ export class RemoteMirrorService {
    * @returns false when the event must be dropped instead of placed.
    */
   #spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
-    return spanInsideWindow(runtime, event)
+    return spanInsideWindow(runtime.replay, event)
   }
 
   /**
@@ -7673,7 +7624,7 @@ export class RemoteMirrorService {
    */
   #rememberReplayWindows(): void {
     for (const runtime of this.#runtimes.values()) {
-      const pairs = replayWindowPairs(runtime.remoteToLocalSeq, MIRROR_REPLAY_WINDOW)
+      const pairs = replayWindowPairs(runtime.replay.remoteToLocalSeq, MIRROR_REPLAY_WINDOW)
       if (pairs === undefined) delete runtime.record.replayWindow
       else runtime.record.replayWindow = pairs
     }
@@ -7731,15 +7682,17 @@ export class RemoteMirrorService {
       lastError: null,
       waiters: [],
       // Position and replay.
-      remoteToLocalSeq,
-      backfilledSpans: [],
-      skippedRemoteSeqs: new Set(),
+      replay: createReplayState(record, {
+        remoteToLocalSeq,
+        changesTurns: new Map(seededChanges),
+        compaction: CompactionLedger.fromLocalEvents(
+          session.snapshotEvents() as Iterable<{ readonly type?: unknown; readonly data?: unknown }>,
+        ),
+      }),
       applyingRemote: false,
       latestTurn,
       awaitingTurn: null,
-      changesTurns: new Map(seededChanges),
       // Streaming assistant.
-      pendingAssistantEnds: new Map(),
       assistantAttempt: undefined,
       durableAssistantSteps: new Set(),
       // Pending sends, queue and in-flight model pick.
@@ -7756,7 +7709,6 @@ export class RemoteMirrorService {
       noiseWarned: false,
       diverged: undefined,
     } satisfies MirrorRuntime
-    this.#restoreCompactionState(runtime)
     if (beyondRecord !== undefined) {
       this.#log.warn(
         'dsh-waypoint: %s holds mirrored content from local seq %s past lastSeq %s; moving the '
@@ -8237,9 +8189,7 @@ export class RemoteMirrorService {
     // record of where the mirror stood, and printing the new value twice says
     // nothing.
     const previous = runtime.record.lastSeq
-    adoptSnapshotSequence(runtime, nextSeq)
-    this.#markPlaced(runtime.record, runtime.session)
-    runtime.record.lastSeq = nextSeq
+    new ReplayEngine(runtime.replay).adoptSnapshot(nextSeq, runtime.session.seq)
     this.#log.warn(
       'dsh-waypoint: remote log for %s jumped to seq %s (was %s); realigned from the snapshot',
       runtime.record.remoteSessionId,
@@ -8309,8 +8259,9 @@ export class RemoteMirrorService {
     // Re-read both guards inside the lock: another pass may have consumed this seq
     // or advanced the floor past it while this one waited for a lane.
     if (runtime.stopped || this.#disposed) return 'duplicate' as const
-    if (event.seq < runtime.record.lastSeq) return 'duplicate' as const
-    if (event.seq !== runtime.record.lastSeq) {
+    const incoming = new ReplayEngine(runtime.replay).incoming(event.seq)
+    if (incoming === 'duplicate') return 'duplicate' as const
+    if (incoming === 'past-gap') {
       // A gap is not a failure, and `lastError` is the field that says "the mirror's
       // last reported failure" — the poll clears it on every successful pass and uses
       // it to suppress a repeating warning, so writing a gap there made a healthy
@@ -8320,15 +8271,15 @@ export class RemoteMirrorService {
       return 'past-gap' as const
     }
     const compactionId = compactionIdOf(event)
-    if (compactionId !== undefined && runtime.suppressedCompactions?.has(compactionId)) {
+    if (compactionId !== undefined && runtime.replay.compaction.isSuppressed(compactionId)) {
       this.#skipEvent(runtime, event.seq)
       return 'skipped' as const
     }
     const backfillSpan = compactionSpanOf(event)
     const needsBackfill = backfillSpan !== undefined && (
-      compactionShadowMissing(event, runtime.remoteToLocalSeq)
+      compactionShadowMissing(event, runtime.replay.remoteToLocalSeq)
       || (isCompactionCheckpoint(event)
-        && (!replacementResolves(event, runtime.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
+        && (!replacementResolves(event, runtime.replay.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
         && !this.#spanAlreadyBackfilled(runtime, event))
     )
     if (needsBackfill) {
@@ -8340,7 +8291,7 @@ export class RemoteMirrorService {
       }
     }
     if ((event.type === 'compaction/summary' || event.type === 'compaction/prune')
-      && unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)) {
+      && unrepresentableRemoteEvent(event, runtime.replay.remoteToLocalSeq)) {
       if (event.type === 'compaction/summary') this.#suppressCompaction(runtime, event)
       this.#skipEvent(runtime, event.seq)
       return 'skipped' as const
@@ -8396,9 +8347,7 @@ export class RemoteMirrorService {
    * @param event - the remote event.
    */
   #advancePosition(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
-    this.#consumed(runtime, event.seq)
-    runtime.record.lastSeq = event.seq + 1
-    this.#markPlaced(runtime.record, runtime.session)
+    new ReplayEngine(runtime.replay).advance(event.seq, runtime.session.seq)
   }
 
   /**
@@ -8412,15 +8361,7 @@ export class RemoteMirrorService {
    * @param remoteSeq - the event's remote seq.
    */
   #skipEvent(runtime: MirrorRuntime, remoteSeq: number): void {
-    runtime.skippedRemoteSeqs.add(remoteSeq)
-    // This seq will never enter `remoteToLocalSeq`, so anything waiting on it can
-    // never be translated. Dropping it here is what keeps the table bounded; the
-    // end frame is lost either way, and the alternative is an entry that outlives
-    // the mount and could fire on a later re-adoption of this number.
-    runtime.pendingAssistantEnds.delete(remoteSeq)
-    this.#consumed(runtime, remoteSeq)
-    runtime.record.lastSeq = remoteSeq + 1
-    this.#markPlaced(runtime.record, runtime.session)
+    new ReplayEngine(runtime.replay).skip(remoteSeq, runtime.session.seq)
   }
 
   /**
@@ -8453,9 +8394,9 @@ export class RemoteMirrorService {
     grew: boolean,
   ): void {
     if (grew) return
-    if (runtime.skippedRemoteSeqs.has(event.seq)) return
-    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
-      || unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)) {
+    if (runtime.replay.skippedRemoteSeqs.has(event.seq)) return
+    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.replay.remoteToLocalSeq)
+      || unrepresentableRemoteEvent(event, runtime.replay.remoteToLocalSeq)) {
       // A source the table names is dropped by design, and saying so at debug is
       // right. A source it does *not* name is dropped on the structural half of the
       // rule — a declared `ContextForm` — which is the one path where a producer
@@ -8649,12 +8590,12 @@ export class RemoteMirrorService {
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
-      if (!isInjectedContext(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
-        && !unrepresentableRemoteEvent(event, runtime.remoteToLocalSeq)
+      if (!isInjectedContext(event) && !unplaceableCheckpoint(event, runtime.replay.remoteToLocalSeq)
+        && !unrepresentableRemoteEvent(event, runtime.replay.remoteToLocalSeq)
         && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,
-          remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs, runtime.record.localSessionId),
+          remapRemoteEvent(event, runtime.replay.remoteToLocalSeq, runtime.replay.skippedRemoteSeqs, runtime.record.localSessionId),
           runtime,
           this.#recordWriter,
         )
@@ -8664,17 +8605,8 @@ export class RemoteMirrorService {
     }
     this.#recordProjectedEvent(runtime, event, before, mappedSeq)
     const placed = mappedSeq !== undefined || localSeq(runtime.session) > before
-    if (event.type === 'compaction/start' && placed) {
-      const data = event.data as { compactionId?: unknown; sourceCommandId?: unknown; turn?: unknown }
-      if (typeof data.compactionId === 'string') {
-        runtime.activeCompaction = {
-          compactionId: data.compactionId,
-          ...typeof data.sourceCommandId === 'string' ? { sourceCommandId: data.sourceCommandId } : {},
-          turn: typeof data.turn === 'number' ? data.turn : null,
-        }
-      }
-    } else if (event.type === 'compaction/end' && placed) {
-      runtime.activeCompaction = undefined
+    if (placed && (event.type === 'compaction/start' || event.type === 'compaction/end')) {
+      runtime.replay.compaction.observe(event)
     }
     if (event.type === 'model/selection') {
       // The host's own record of the choice has arrived, so the in-flight value
@@ -8746,19 +8678,9 @@ export class RemoteMirrorService {
     before: number,
     mappedSeq: number | undefined,
   ): void {
-    const after = localSeq(runtime.session)
-    if (event.type === 'workspace/changes') {
-      const turn = (event.data as { turn?: unknown } | undefined)?.turn
-      const local = mappedSeq ?? (after > before ? after - 1 : undefined)
-      if (typeof turn === 'number' && local !== undefined) runtime.changesTurns.set(local, turn)
-    }
-    if (mappedSeq !== undefined) {
-      runtime.remoteToLocalSeq.set(event.seq, mappedSeq)
-      this.#flushAssistantEnd(runtime, event.seq)
-    } else if (after > before) {
-      runtime.remoteToLocalSeq.set(event.seq, after - 1)
-      this.#flushAssistantEnd(runtime, event.seq)
-    }
+    const flushed = new ReplayEngine(runtime.replay)
+      .recordProjected(event, before, localSeq(runtime.session), mappedSeq)
+    if (flushed !== undefined) this.#flushAssistantEnd(runtime, flushed)
   }
 
   /**
@@ -8777,9 +8699,8 @@ export class RemoteMirrorService {
     const data = event.data as { compactionId?: unknown }
     const compactionId = typeof data.compactionId === 'string' ? data.compactionId : undefined
     if (compactionId === undefined) return
-    ;(runtime.suppressedCompactions ??= new Set()).add(compactionId)
-    const active = runtime.activeCompaction
-    if (active === undefined || active.compactionId !== compactionId) return
+    const active = runtime.replay.compaction.suppress(compactionId)
+    if (active === undefined) return
     runtime.applyingRemote = true
     try {
       const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
@@ -8789,7 +8710,7 @@ export class RemoteMirrorService {
         turn: active.turn,
         error: SYNTHETIC_COMPACTION_END_ERROR,
       })
-      runtime.activeCompaction = undefined
+      runtime.replay.compaction.closedSynthetically()
     } catch (error) {
       this.#log.warn(
         'dsh-waypoint: could not close unrepresentable compaction %s of %s: %s',
@@ -8800,40 +8721,6 @@ export class RemoteMirrorService {
     } finally {
       runtime.applyingRemote = false
     }
-  }
-
-  /**
-   * Reconstruct open/suppressed compaction state from the local log on mount.
-   *
-   * A crash after the projection appends its synthetic error end but before the
-   * mirror record saves the new watermark leaves no process state behind. The
-   * log itself is durable: a synthetic error end both proves the transaction was
-   * suppressed and mirrors the open start it closed.
-   *
-   * @param runtime - the freshly constructed runtime for this local Session.
-   */
-  #restoreCompactionState(runtime: MirrorRuntime): void {
-    let open: MirrorRuntime['activeCompaction']
-    const suppressed = new Set<string>()
-    const events = runtime.session.snapshotEvents() as Iterable<{ type?: unknown; data?: unknown }>
-    for (const event of events) {
-      const data = event.data
-      if (typeof event.type !== 'string' || typeof data !== 'object' || data === null || Array.isArray(data)) continue
-      const record = data as { compactionId?: unknown; sourceCommandId?: unknown; turn?: unknown; error?: unknown }
-      if (typeof record.compactionId !== 'string') continue
-      if (event.type === 'compaction/start') {
-        open = {
-          compactionId: record.compactionId,
-          ...typeof record.sourceCommandId === 'string' ? { sourceCommandId: record.sourceCommandId } : {},
-          turn: typeof record.turn === 'number' ? record.turn : null,
-        }
-      } else if (event.type === 'compaction/end') {
-        if (record.error === SYNTHETIC_COMPACTION_END_ERROR) suppressed.add(record.compactionId)
-        if (open?.compactionId === record.compactionId) open = undefined
-      }
-    }
-    runtime.activeCompaction = open
-    runtime.suppressedCompactions = suppressed
   }
 
   /**
@@ -8862,7 +8749,7 @@ export class RemoteMirrorService {
     const hostId = runtime.record.hostId
     const remoteSessionId = runtime.record.remoteSessionId
     for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
-      if (runtime.skippedRemoteSeqs.has(seq)) {
+      if (runtime.replay.skippedRemoteSeqs.has(seq)) {
         this.#log.debug(
           'dsh-waypoint: not backfilling compaction span %s–%s of %s: seq %s was deliberately skipped',
           String(span.startSeq),
@@ -8873,7 +8760,7 @@ export class RemoteMirrorService {
         return false
       }
     }
-    const present = new Set(runtime.remoteToLocalSeq.keys())
+    const present = new Set(runtime.replay.remoteToLocalSeq.keys())
     const budget = this.#config.mirrorMaxEvents
     const ranges = missingRemoteRanges(span, present, budget)
     if (ranges === undefined) {
@@ -8909,7 +8796,7 @@ export class RemoteMirrorService {
     // A surface replacement can only be laid over a log that holds at least one
     // node from the span; a span made only of injected context or local-only
     // records has nothing to replace and is dropped rather than appended.
-    const prospectiveAll = new Map(runtime.remoteToLocalSeq)
+    const prospectiveAll = new Map(runtime.replay.remoteToLocalSeq)
     let prospectiveLocal = localSeq(runtime.session)
     for (const event of selectedBeforeReplayFilter) {
       if (!prospectiveAll.has(event.seq)) prospectiveAll.set(event.seq, prospectiveLocal)
@@ -8917,7 +8804,7 @@ export class RemoteMirrorService {
     }
     const selected = selectedBeforeReplayFilter.filter(event =>
       !unrepresentableRemoteEvent(event, prospectiveAll))
-    const prospective = new Map(runtime.remoteToLocalSeq)
+    const prospective = new Map(runtime.replay.remoteToLocalSeq)
     let nextLocal = localSeq(runtime.session)
     for (const event of selected) {
       if (!prospective.has(event.seq)) prospective.set(event.seq, nextLocal)
@@ -8956,7 +8843,7 @@ export class RemoteMirrorService {
       try {
         mappedSeq = appendRemoteEvent(
           runtime.session,
-          remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
+          remapRemoteEvent(event, runtime.replay.remoteToLocalSeq, runtime.replay.skippedRemoteSeqs),
           runtime,
           this.#recordWriter,
         )
@@ -9003,7 +8890,7 @@ export class RemoteMirrorService {
    * @param span - remote replace bounds whose every seq was fetched or held.
    */
   #recordBackfilledSpan(runtime: MirrorRuntime, span: { startSeq: number; endSeq: number }): void {
-    const ranges = [...(runtime.backfilledSpans ?? []), { first: span.startSeq, last: span.endSeq }]
+    const ranges = [...(runtime.replay.backfilledSpans ?? []), { first: span.startSeq, last: span.endSeq }]
       .sort((left, right) => left.first - right.first)
     const merged: { first: number; last: number }[] = []
     for (const range of ranges) {
@@ -9014,7 +8901,7 @@ export class RemoteMirrorService {
         merged.push({ ...range })
       }
     }
-    runtime.backfilledSpans = merged
+    runtime.replay.backfilledSpans = merged
   }
 
   /**
@@ -9030,7 +8917,7 @@ export class RemoteMirrorService {
   #spanAlreadyBackfilled(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
     const span = replaceSpanOf(event)
     if (span === undefined) return false
-    return (runtime.backfilledSpans ?? []).some(
+    return (runtime.replay.backfilledSpans ?? []).some(
       range => span.startSeq >= range.first && span.endSeq <= range.last,
     )
   }
@@ -9218,11 +9105,11 @@ export class RemoteMirrorService {
   }
 
   #flushAssistantEnd(runtime: MirrorRuntime, remoteSeq: number): void {
-    const pending = runtime.pendingAssistantEnds.get(remoteSeq)
+    const pending = runtime.replay.pendingAssistantEnds.get(remoteSeq)
     if (pending === undefined) return
-    const localSeq = runtime.remoteToLocalSeq.get(remoteSeq)
+    const localSeq = runtime.replay.remoteToLocalSeq.get(remoteSeq)
     if (localSeq === undefined) return
-    runtime.pendingAssistantEnds.delete(remoteSeq)
+    runtime.replay.pendingAssistantEnds.delete(remoteSeq)
     if (pending.outcome?.kind !== 'committed') {
       this.#emitAssistant(runtime, pending)
       return
@@ -9266,7 +9153,7 @@ export class RemoteMirrorService {
           this.#setRunning(runtime, true)
           const start = frame as RemoteAssistantFrame & { startedAfterSeq?: number }
           const startedAfterSeq = typeof start.startedAfterSeq === 'number'
-            ? runtime.remoteToLocalSeq.get(start.startedAfterSeq) ?? Math.max(0, runtime.session.seq - 1)
+            ? runtime.replay.remoteToLocalSeq.get(start.startedAfterSeq) ?? Math.max(0, runtime.session.seq - 1)
             : Math.max(0, runtime.session.seq - 1)
           runtime.assistantAttempt = {
             attemptId: start.attemptId,
@@ -9319,16 +9206,16 @@ export class RemoteMirrorService {
           this.#emitAssistant(runtime, endFrame)
           continue
         }
-        const localSeq = runtime.remoteToLocalSeq.get(outcome.seq)
+        const localSeq = runtime.replay.remoteToLocalSeq.get(outcome.seq)
         if (localSeq === undefined) {
           // Bounded, like `reportedTruncations` in `remote/fs.ts`: the table is
           // emptied by a mapping that may never arrive, and a stream that keeps
           // producing ends would otherwise grow it for the life of the mount.
-          if (runtime.pendingAssistantEnds.size >= PENDING_ASSISTANT_ENDS_LIMIT) {
-            const oldest = runtime.pendingAssistantEnds.keys().next()
-            if (!oldest.done) runtime.pendingAssistantEnds.delete(oldest.value)
+          if (runtime.replay.pendingAssistantEnds.size >= PENDING_ASSISTANT_ENDS_LIMIT) {
+            const oldest = runtime.replay.pendingAssistantEnds.keys().next()
+            if (!oldest.done) runtime.replay.pendingAssistantEnds.delete(oldest.value)
           }
-          runtime.pendingAssistantEnds.set(outcome.seq, endFrame)
+          runtime.replay.pendingAssistantEnds.set(outcome.seq, endFrame)
           continue
         }
         this.#emitAssistant(runtime, {

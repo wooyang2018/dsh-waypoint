@@ -243,16 +243,6 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * that log and a local node would replay into the mirror as a fact the host never
  * recorded.
  */
-const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
-  // The mirror closes an unrepresentable compaction transaction with a
-  // synthetic error end; a crash after that append but before the record
-  // watermark is saved must not make it look like remote content.
-  'compaction/end',
-  'request/header',
-  'session/title',
-  'session/title-llm-request',
-])
-
 /**
  * What one event type is to the mirror.
  *
@@ -498,6 +488,7 @@ import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { isLocalAbsolutePath } from './anchor-path.ts'
+import { MIRROR_WRITES_TOO } from './replay/local-writes.ts'
 import { isUnrepresentableEvent, remapEventData } from './replay-references.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
@@ -576,10 +567,6 @@ export function localRangeSpan(
   }
   if (low === undefined || high === undefined) return undefined
   return low <= high ? { startSeq: low, endSeq: high } : undefined
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /**
@@ -996,42 +983,6 @@ export function unplaceableCheckpoint(
     if (!remoteToLocal.has(startSeq) || !remoteToLocal.has(endSeq)) return true
   }
   return false
-}
-
-/**
- * The remote range a compaction summary or prune shadows.
- *
- * @param event - remote event about to be replayed.
- * @returns the range in remote coordinates, when the event carries one.
- */
-export function compactionShadowSpan(
-  event: RemoteSessionEvent,
-): { startSeq: number; endSeq: number } | undefined {
-  if (event.type !== 'compaction/summary' && event.type !== 'compaction/prune') return undefined
-  const data = event.data
-  if (!isRecord(data) || !isRecord(data.shadowedRange)) return undefined
-  const startSeq = data.shadowedRange.start
-  const endSeq = data.shadowedRange.end
-  if (typeof startSeq !== 'number' || typeof endSeq !== 'number') return undefined
-  if (!Number.isSafeInteger(startSeq) || !Number.isSafeInteger(endSeq) || startSeq > endSeq) return undefined
-  return { startSeq, endSeq }
-}
-
-/**
- * Whether a compaction summary or prune names remote surface nodes not mapped yet.
- *
- * @param event - remote event about to be replayed.
- * @param remoteToLocal - the mirror's seq map for this Session.
- * @returns whether the missing span must be fetched before the event is placed.
- */
-export function compactionShadowMissing(
-  event: RemoteSessionEvent,
-  remoteToLocal: ReadonlyMap<number, number>,
-): boolean {
-  if (event.type !== 'compaction/summary' && event.type !== 'compaction/prune') return false
-  const data = event.data
-  if (!isRecord(data) || !Array.isArray(data.shadowedSeqs)) return false
-  return data.shadowedSeqs.some(seq => typeof seq === 'number' && Number.isSafeInteger(seq) && !remoteToLocal.has(seq))
 }
 
 export function appendRemoteEvent(

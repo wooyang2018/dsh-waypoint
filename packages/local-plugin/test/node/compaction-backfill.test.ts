@@ -18,7 +18,7 @@ import { describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { adoptSnapshotSequence, spanInsideWindow } from '../../src/mirror/event-projector.ts'
-import type { MirrorRuntime } from '../../src/mirror/types.ts'
+import { createReplayState, type ReplayState } from '../../src/mirror/replay/state.ts'
 import { DEFAULT_CAPABILITIES, harness, parent } from '../support/mirror-fixture.ts'
 
 type RawEvent = Omit<RemoteSessionEvent, 'time'>
@@ -225,11 +225,11 @@ describe('compaction backfill on the replay path', () => {
         'an incomplete span must never place a partial compaction card')
       assert.equal(events.some(event => JSON.stringify(event.data).includes('span-4')), false,
         'the failed append left nothing behind')
-      assert.ok(runtime.remoteToLocalSeq.has(SPAN.start),
+      assert.ok(runtime.replay.remoteToLocalSeq.has(SPAN.start),
         'the prefix that did land stays mapped')
-      assert.equal(runtime.remoteToLocalSeq.has(SPAN.start + 1), false,
+      assert.equal(runtime.replay.remoteToLocalSeq.has(SPAN.start + 1), false,
         'the failed event is not mapped')
-      assert.deepEqual(runtime.backfilledSpans, [{ first: SPAN.start, last: SPAN.start }],
+      assert.deepEqual(runtime.replay.backfilledSpans, [{ first: SPAN.start, last: SPAN.start }],
         'only the whole appended prefix is recorded as proved')
       assert.equal(runtime.record.localSeqAtLastSeq, local.seq,
         'the record accounts for the prefix already in the transcript')
@@ -587,33 +587,12 @@ describe('compaction backfill on the live stream path', () => {
 })
 
 describe('proved backfilled ranges', () => {
-  function runtime(overrides: Partial<MirrorRuntime> = {}): MirrorRuntime {
+  function runtime(overrides: Partial<ReplayState> = {}): ReplayState {
     const record = { hostId: 'h', remoteSessionId: 'r', localSessionId: 'l', lastSeq: 0 } as never
     return {
-      record,
-      session: { seq: 0, snapshotEvents: () => [] } as never,
-      agent: {} as never,
-      timer: undefined,
-      stream: undefined,
-      assistant: undefined,
-      remoteToLocalSeq: new Map<number, number>(),
-      skippedRemoteSeqs: new Set<number>(),
-      backfilledSpans: [],
-      pendingAssistantEnds: new Map(),
-      assistantAttempt: undefined,
-      durableAssistantSteps: new Set(),
-      latestTurn: 0,
-      awaitingTurn: null,
-      applyingRemote: false,
-      running: false,
-      stopped: false,
-      lastError: null,
-      pollFailures: 0,
-      notFoundStreak: 0,
-      pendingUsers: [],
-      waiters: [],
+      ...createReplayState(record),
       ...overrides,
-    } as unknown as MirrorRuntime
+    }
   }
 
   const withSpan = (startSeq: number, endSeq: number) =>

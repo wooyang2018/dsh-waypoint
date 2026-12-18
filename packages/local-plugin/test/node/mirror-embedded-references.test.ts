@@ -131,11 +131,11 @@ describe('sequence references embedded in mirrored event payloads', () => {
       const runtime = test.service.runtimeForLocalSession(test.record.localSessionId)
       assert.ok(runtime !== undefined)
       assert.equal(
-        runtime.remoteToLocalSeq.get(2),
+        runtime.replay.remoteToLocalSeq.get(2),
         remoteTitle.seq,
         'the remote title maps to its own local event, not the pin appended after it',
       )
-      assert.equal(runtime.remoteToLocalSeq.get(3), firstRequest.seq)
+      assert.equal(runtime.replay.remoteToLocalSeq.get(3), firstRequest.seq)
 
       const secondWave: RawEvent[] = [
         ...firstWave,
@@ -396,9 +396,9 @@ describe('sequence references embedded in mirrored event payloads', () => {
       await second.start()
       const runtime = second.runtimeForLocalSession(test.record.localSessionId)
       assert.ok(runtime !== undefined)
-      assert.equal(runtime.suppressedCompactions?.has('c-1'), true,
+      assert.equal(runtime.replay.compaction.suppressed.has('c-1'), true,
         'reattach recovers the suppressed transaction from the local log')
-      assert.equal(runtime.activeCompaction, undefined,
+      assert.equal(runtime.replay.compaction.active, undefined,
         'the synthetic error end leaves no open compaction to close again')
     } finally {
       if (second === undefined) await test.service.dispose()
