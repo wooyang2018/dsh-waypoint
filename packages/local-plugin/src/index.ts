@@ -95,6 +95,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   ))
   const terminals = new RemoteTerminals(ctx, service, mirrors)
   ctx.effect(
+    () => ctx.on('dsh-waypoint/security-changed', state => {
+      if (!state.effective.allowRemoteTerminal) void terminals.dispose()
+    }),
+    'dsh-waypoint: close remote terminals when security policy disables them',
+  )
+  ctx.effect(
     () => async () => {
       await terminals.dispose()
       try {

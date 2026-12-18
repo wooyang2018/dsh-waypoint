@@ -144,6 +144,8 @@ function harness(options: {
   readonly replaceThrows?: boolean
   /** `true` exposes the desktop shell's `dshDesktop.browser` product bridge. */
   readonly desktop?: boolean
+  /** When present, answers the security capability snapshot used by the interceptor. */
+  readonly allowPortForwarding?: boolean
 } = {}): Harness {
   const calls: string[] = []
   const windows: FakeWindow[] = []
@@ -210,6 +212,15 @@ function harness(options: {
         },
       }
     },
+    ...options.allowPortForwarding === undefined
+      ? {}
+      : {
+          security: async () => ({
+            settings: { allowPortForwarding: options.allowPortForwarding, allowRemoteTerminal: true, allowLocalModelCredentials: true },
+            effective: { allowPortForwarding: options.allowPortForwarding, allowRemoteTerminal: true, allowLocalModelCredentials: true },
+            locked: { allowPortForwarding: false, allowLocalModelKeyCopy: false },
+          }),
+        },
   }
 
   /** Services reachable through `ctx.get`, which does not require `inject`. */
@@ -335,6 +346,20 @@ describe('the first click already forwards', () => {
       'window.close',
       'navigate:http://localhost:5173/docs',
     ])
+  })
+})
+
+describe('a loopback click when port forwarding is disabled by security settings', () => {
+  it('leaves the native click alone and never publishes a port', async () => {
+    const h = harness({ allowPortForwarding: false })
+    await h.tick()
+    const { event, prevented, stopped } = click('http://localhost:5173/app')
+    h.fire(event)
+    await h.settle()
+    assert.equal(prevented(), false, 'the click must not be hijacked when forwarding is off')
+    assert.equal(stopped(), false)
+    assert.equal(h.calls.some(call => call.startsWith('publish:')), false)
+    assert.equal(h.calls.some(call => call.startsWith('window.open:')), false)
   })
 })
 

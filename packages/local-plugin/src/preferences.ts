@@ -23,6 +23,11 @@ import {
   type AgentToolGroup,
   type AgentToolSettings,
 } from './agent-tools.ts'
+import {
+  readSecuritySettings,
+  SECURITY_SETTINGS_DEFAULT,
+  type SecuritySettings,
+} from './security-settings.ts'
 
 /** Current on-disk schema version. */
 export const PREFERENCES_VERSION = 1
@@ -30,12 +35,14 @@ export const PREFERENCES_VERSION = 1
 /** Load result: the switches plus non-fatal problems to log. */
 export interface PreferencesLoad {
   readonly agentTools: AgentToolSettings
+  readonly security: SecuritySettings
   readonly warnings: readonly string[]
 }
 
 interface PreferencesFile {
   readonly version: number
   readonly agentTools?: Partial<AgentToolSettings>
+  readonly security?: Partial<SecuritySettings>
 }
 
 /** A copy of the shipped defaults. */
@@ -85,7 +92,7 @@ export class PreferencesStore {
       raw = await readFile(this.file, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { agentTools: defaults(), warnings: [] }
+        return { agentTools: defaults(), security: { ...SECURITY_SETTINGS_DEFAULT }, warnings: [] }
       }
       throw error
     }
@@ -96,30 +103,50 @@ export class PreferencesStore {
     } catch (error) {
       return {
         agentTools: defaults(),
+        security: { ...SECURITY_SETTINGS_DEFAULT },
         warnings: [`preferences ${this.file} is not valid JSON (${String(error)}); using defaults`],
       }
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { agentTools: defaults(), warnings: [`preferences ${this.file} is not a JSON object; using defaults`] }
+      return {
+        agentTools: defaults(),
+        security: { ...SECURITY_SETTINGS_DEFAULT },
+        warnings: [`preferences ${this.file} is not a JSON object; using defaults`],
+      }
     }
 
     const document = parsed as Partial<PreferencesFile>
     const warnings: string[] = []
     if (document.version !== PREFERENCES_VERSION) {
       warnings.push(`preferences ${this.file} has unsupported version ${String(document.version)}; using defaults`)
-      return { agentTools: defaults(), warnings }
+      return { agentTools: defaults(), security: { ...SECURITY_SETTINGS_DEFAULT }, warnings }
     }
-    return { agentTools: readAgentTools(document.agentTools, warnings), warnings }
+    return {
+      agentTools: readAgentTools(document.agentTools, warnings),
+      security: readSecuritySettings(document.security, warnings),
+      warnings,
+    }
   }
 
   /** Replace the stored switches; writes are serialized and atomic. */
-  async save(agentTools: AgentToolSettings): Promise<void> {
+  async save(
+    agentTools: AgentToolSettings,
+    security: SecuritySettings = SECURITY_SETTINGS_DEFAULT,
+  ): Promise<void> {
     const run = async (): Promise<void> => {
-      await this.#write({ version: PREFERENCES_VERSION, agentTools: {
-        hosts: agentTools.hosts,
-        workspaces: agentTools.workspaces,
-        sessions: agentTools.sessions,
-      } })
+      await this.#write({
+        version: PREFERENCES_VERSION,
+        agentTools: {
+          hosts: agentTools.hosts,
+          workspaces: agentTools.workspaces,
+          sessions: agentTools.sessions,
+        },
+        security: {
+          allowPortForwarding: security.allowPortForwarding,
+          allowRemoteTerminal: security.allowRemoteTerminal,
+          allowLocalModelCredentials: security.allowLocalModelCredentials,
+        },
+      })
     }
     const task = this.#queue.then(run, run)
     this.#queue = task.then(() => undefined, () => undefined)

@@ -21,6 +21,7 @@ import { claimForwardWindow, deliverNewTab, discardClaimedWindow } from './open-
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
 import { AgentToolsCard } from './panel-agent-tools.tsx'
+import { SecurityCard } from './panel-security.tsx'
 import panelCss from './panel.css'
 
 /** How often the page re-reads host state. */
@@ -160,6 +161,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * back into this one.
    */
   async function openWebUi(host: HostView): Promise<void> {
+    if (state?.security !== undefined && !state.security.effective.allowPortForwarding) return
     const key = `web:${host.id}`
     // Nothing below this line may call `window.open`: the first `await` follows.
     const held = typeof window === 'undefined' ? undefined : claimForwardWindow()
@@ -369,6 +371,15 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
         </div>
       )}
 
+      {state?.security !== undefined && (
+        <SecurityCard
+          api={api}
+          t={t}
+          security={state.security}
+          onChanged={refresh}
+        />
+      )}
+
       <section className="dshwp-card">
         <div className="dshwp-section-title">
           <h3>{t('settings.hosts')}</h3>
@@ -396,6 +407,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
               onHostChanged={refresh}
               catalogs={catalogsRef.current}
               onClearModelSource={() => { setPendingModelSource(null) }}
+              security={state?.security}
               now={now}
             />
           ))}

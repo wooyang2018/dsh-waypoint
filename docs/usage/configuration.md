@@ -146,6 +146,18 @@
 |---|---|---|---|
 | `portForwarding` | `true` | 点击转发 dev server 端口的总开关 | 完全不想要这个功能时关掉；它同时是唯一能整体禁用的方式（没有对应的 agent 工具） |
 
+### 2.7 安全能力偏好
+
+以下三个开关不在 profile YAML 里，而是由设置页“远程开发 → 安全能力”写入 `$DSH_HOME/waypoint/preferences.json`，保存后立即生效。它们默认都为 `true`，保持原有行为；关闭只约束本机插件通过远端 Agent 的行为，不代表移除了远端能力。
+
+| 偏好键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `allowPortForwarding` | `true` | 是否允许发布远端 loopback 端口以打开 dev server 或远端 Web UI | 不需要逐端口转发时关闭；必须与 `portForwarding` 同时为真才生效 |
+| `allowRemoteTerminal` | `true` | 是否允许在镜像会话中创建、输入和 attach 远端 PTY | 不需要远端交互式终端时关闭；会关闭已跟踪的远端终端 |
+| `allowLocalModelCredentials` | `true` | 是否允许把本地模型 key 写入远端或运行本地模型代理 | 不希望本地模型凭据进入远端时关闭；关闭后会停止本地代理、断开代理主机，并重写已连接直连主机的远端环境以移除插件写入的 key |
+
+`portForwarding: false` 与 `copyModelKey: false` 是配置层的硬约束，设置页无法绕过它们。`allowLocalModelCredentials: false` 时，主机即使之前选过 Local proxy 或 Remote direct，也会改用远端自身凭据；远端没有自有凭据时模型调用会失败。
+
 ## 3. 远端 agent
 
 这些键写在远端 profile 的 `dsh-waypoint-agent` 条目下。**改它们需要重装远端 agent**，因为远端进程启动时才读这份配置。

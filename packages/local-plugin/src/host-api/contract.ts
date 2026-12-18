@@ -10,6 +10,7 @@
 
 import type { HostView, ModelSource, PortForwardRuntime, SshDiscoveryResult } from '../hosts/types.ts'
 import type { AgentToolSettings } from '../agent-tools.ts'
+import type { SecuritySettings, SecurityState } from '../security-settings.ts'
 import type { UiText } from '../messages.ts'
 import type {
   AcceptedResult,
@@ -39,6 +40,8 @@ export const HOST_API_PATH = '/api/dsh-waypoint'
 /** Endpoint names. */
 export type HostApiEndpoint =
   | 'state'
+  | 'security'
+  | 'security-settings'
   | 'agent-tools'
   | 'target/validate'
   | 'host/discover'
@@ -266,6 +269,8 @@ export interface RemoteHostsState {
    * without inventing a state: the card simply stays absent.
    */
   readonly agentTools?: AgentToolSettings
+  /** Optional capability switches; absent when an older host serves the page. */
+  readonly security?: SecurityState
 }
 
 /** Result of parsing a destination. */
@@ -421,6 +426,8 @@ export type HostApiResult<T> =
 /** Payloads accepted by each endpoint. */
 export interface HostApiPayloads {
   state: undefined
+  security: undefined
+  'security-settings': Partial<SecuritySettings>
   'agent-tools': {
     hosts?: boolean
     workspaces?: boolean
@@ -523,6 +530,8 @@ export interface HostApiPayloads {
 /** Values returned by each endpoint. */
 export interface HostApiValues {
   state: RemoteHostsState
+  security: SecurityState
+  'security-settings': SecurityState
   'agent-tools': AgentToolSettings
   'target/validate': ValidatedTarget
   'host/discover': SshDiscoveryResult

@@ -79,7 +79,10 @@ export type LocalErrorCode =
   | 'subagent/receipt-lost'
   | 'directory/unreadable'
   | 'port/invalid'
+  | 'port/disabled'
   | 'port/forward-failed'
+  | 'terminal/disabled'
+  | 'model/credentials-disabled'
   | 'internal'
 
 /** Error carrying a stable code and JSON-safe details. */

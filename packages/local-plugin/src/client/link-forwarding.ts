@@ -89,6 +89,19 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
   const targets = new Map<string, MirrorTarget>()
   const inFlight = new Map<string, Promise<MirrorTarget>>()
   const guard: SidebarGuard = { sidebarProven: false }
+  // Fail open until the Host answers: existing tests and older hosts that do
+  // not expose the capability snapshot keep the pre-existing forwarding path.
+  let forwardingAllowed = true
+
+  const refreshSecurity = async (): Promise<void> => {
+    try {
+      const snapshot = await api.security?.()
+      if (snapshot !== undefined) forwardingAllowed = snapshot.effective.allowPortForwarding
+    } catch {
+      // An unreachable Host leaves the previous answer; publishPort enforces
+      // the same policy again on the click path.
+    }
+  }
 
   /**
    * Ask the Host once, sharing the answer with every concurrent caller.
@@ -132,6 +145,7 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
         if (targets.size > 32 && !targets.has(sessionId)) targets.clear()
         void lookup(sessionId)
       }
+      void refreshSecurity()
       timer = schedule(tick, REFRESH_MS)
     }
 
@@ -139,6 +153,7 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
       // A middle click and a keyboard-activated link never reach here as a plain
       // click, and the browser's own behaviour for them is preferable.
       if (event.defaultPrevented || event.button !== 0) return
+      if (!forwardingAllowed) return
       const anchor = anchorFrom(event)
       if (anchor === null) return
 

@@ -97,6 +97,14 @@ import {
   type AgentToolGroup,
   type AgentToolSettings,
 } from './agent-tools.ts'
+import {
+  resolveSecurityState,
+  SECURITY_SETTING_KEYS,
+  SECURITY_SETTINGS_DEFAULT,
+  type SecuritySettingKey,
+  type SecuritySettings,
+  type SecurityState,
+} from './security-settings.ts'
 import { PreferencesStore } from './preferences.ts'
 import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } from './credentials/proxy.ts'
 import { readLocalModelConfig } from './model/collect.ts'
@@ -249,6 +257,14 @@ declare module '@deepseek-ai/cordis' {
      */
     'dsh-waypoint/agent-tools-changed'(): void
     /**
+     * A security-capability switch was saved and applied.
+     *
+     * Listeners use this to stop runtime resources a switch just disallowed,
+     * such as closing remote terminals when `allowRemoteTerminal` goes off.
+     * @mode sync
+     */
+    'dsh-waypoint/security-changed'(state: SecurityState): void
+    /**
      * A connected Host's Schedule registry changed. Re-emitted locally so the
      * browser's stock Schedule manager refetches its merged catalog.
      * @mode sync
@@ -288,6 +304,8 @@ export interface HostsState {
    * group switched off costs no schema tokens.
    */
   readonly agentTools: AgentToolSettings
+  /** Optional capability switches and their effective values. */
+  readonly security: SecurityState
 }
 
 /** Outcome of installing one host-side adapter that replaces service methods. */
@@ -453,6 +471,8 @@ export class RemoteHostsService {
   #workingDirectoryRouting: AdapterRoutingState = { status: 'bypassed' }
   /** Which remote-tool groups the model may see, loaded at start and saved from Settings. */
   #agentTools: AgentToolSettings = { ...AGENT_TOOL_SETTINGS_DEFAULT }
+  /** Capability switches loaded at start and saved from Settings. */
+  #security: SecuritySettings = { ...SECURITY_SETTINGS_DEFAULT }
   readonly #records = new Map<string, HostRecord>()
   readonly #runtime = new Map<string, HostRuntime>()
   readonly #tunnels = new Map<string, Tunnel>()
@@ -596,6 +616,7 @@ export class RemoteHostsService {
     const preferences = await this.#preferences.load()
     for (const warning of preferences.warnings) this.ctx.logger.warn('dsh-waypoint: %s', warning)
     this.#agentTools = preferences.agentTools
+    this.#security = preferences.security
     for (const record of loaded.hosts) {
       this.#records.set(record.id, record)
       this.#runtime.set(record.id, idleRuntime())
@@ -618,7 +639,16 @@ export class RemoteHostsService {
       fileRouting: this.#fileRouting,
       workingDirectoryRouting: this.#workingDirectoryRouting,
       agentTools: this.agentTools(),
+      security: this.securityState(),
     }
+  }
+
+  /** The saved capability switches and the values actually in force. */
+  securityState(): SecurityState {
+    return resolveSecurityState(this.#security, {
+      portForwarding: this.config.portForwarding,
+      copyModelKey: this.config.copyModelKey,
+    })
   }
 
   /** A copy of the current Agent tools switches. */
@@ -656,7 +686,7 @@ export class RemoteHostsService {
       next[group] = value
     }
     if (!changed) return { ...next }
-    await this.#preferences.save(next)
+    await this.#preferences.save(next, this.#security)
     this.#agentTools = next
     // Announce after the value is durable, so a listener that reads
     // `agentToolsEnabled()` sees what was just saved rather than the previous value.
@@ -664,6 +694,71 @@ export class RemoteHostsService {
     // file is already the truth, and the next connect re-applies it.
     this.ctx.emit('dsh-waypoint/agent-tools-changed')
     return { ...next }
+  }
+
+  /**
+   * Persist capability switches and apply their runtime consequences.
+   *
+   * Saving happens before any side effect, so a failed write leaves both the
+   * stored and the running policy unchanged. Disabling a capability stops the
+   * resources it governs immediately; enabling one never reconnects a host or
+   * recreates a terminal that was closed.
+   *
+   * @param patch - one or more switch values.
+   * @returns the saved snapshot after side effects have been applied.
+   */
+  async setSecuritySettings(patch: Partial<SecuritySettings>): Promise<SecurityState> {
+    this.#assertAlive()
+    const next: { -readonly [K in SecuritySettingKey]: boolean } = { ...this.#security }
+    let changed = false
+    for (const key of SECURITY_SETTING_KEYS) {
+      const value = patch[key]
+      if (value === undefined) continue
+      if (typeof value !== 'boolean') {
+        throw new LocalError('request/invalid', `security.${key} must be a boolean`)
+      }
+      if (next[key] !== value) changed = true
+      next[key] = value
+    }
+    if (!changed) return this.securityState()
+    await this.#preferences.save(this.#agentTools, next)
+    this.#security = next
+    const state = this.securityState()
+    await this.#applySecurityChanges(state)
+    this.ctx.emit('dsh-waypoint/security-changed', state)
+    return state
+  }
+
+  /** Stop or detach resources that a new policy no longer allows. */
+  async #applySecurityChanges(state: SecurityState): Promise<void> {
+    if (!state.effective.allowPortForwarding) {
+      // Stop every forward child immediately. The persisted port list stays on
+      // the host record so enabling the switch later can rebuild it lazily.
+      await Promise.all([...this.#forwards.keys()].map(id => this.#stopForwards(id)))
+    }
+    if (state.effective.allowLocalModelCredentials) return
+    await this.#proxy?.stop()
+    this.#proxy = undefined
+    this.#proxyAddress = undefined
+    this.#directModel = undefined
+    this.#directModelAttempted = false
+    for (const id of [...this.#records.keys()]) {
+      const runtime = this.#runtimeFor(id)
+      if (runtime.phase !== 'connected') continue
+      if (runtime.modelProxy) {
+        // A live reverse tunnel belongs to the proxy path; disconnect instead
+        // of silently rewriting the host to a different model source.
+        await this.disconnect(id).catch(error => {
+          this.ctx.logger.warn('dsh-waypoint: could not disconnect proxy host %s after disabling local credentials: %s', id, String(error))
+        })
+      } else if (runtime.modelDirect) {
+        // The plugin wrote the local key into this host's unit/environment.
+        // Rewrite that environment without a local credential and reconnect.
+        await this.#applyModelEnvironment(id).catch(error => {
+          this.ctx.logger.warn('dsh-waypoint: could not remove local model credentials from %s: %s', id, String(error))
+        })
+      }
+    }
   }
 
   /**
@@ -709,6 +804,7 @@ export class RemoteHostsService {
 
   /** Profile-wide default used by records that never chose explicitly. */
   #defaultModelSource(): ModelSource {
+    if (!this.securityState().effective.allowLocalModelCredentials) return 'direct'
     return this.config.credentialProxy ? 'proxy' : 'direct'
   }
 
@@ -958,6 +1054,12 @@ export class RemoteHostsService {
     this.#assertAlive()
     const record = this.#requireRecord(id)
     if (source === 'proxy') {
+      if (!this.securityState().effective.allowLocalModelCredentials) {
+        throw new LocalError('model/credentials-disabled', 'local model credentials are disabled by security settings', {
+          retryable: false,
+          ui: { key: 'error.localModelCredentialsDisabled' },
+        })
+      }
       // Fail before persisting: otherwise a host would be left pointing at a
       // proxy that cannot start, and every later connect would fail too.
       const key = await this.#resolveModelKey?.().catch(() => undefined)
@@ -1605,6 +1707,7 @@ export class RemoteHostsService {
 
   /** Whether the connected agent advertises one capability. */
   supportsAgent(id: string, capability: import('@dsh-waypoint/protocol').AgentCapability): boolean {
+    if (capability === 'terminal' && !this.securityState().effective.allowRemoteTerminal) return false
     return this.#runtimeFor(id).hostInfo?.capabilities.includes(capability) === true
   }
 
@@ -2025,6 +2128,12 @@ export class RemoteHostsService {
 
   /** Resolve the same-host handoff URL for the remote Web UI behind this host's tunnel. */
   async webUrl(id: string): Promise<{ readonly url: string }> {
+    if (!this.securityState().effective.allowPortForwarding) {
+      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings', {
+        retryable: false,
+        ui: { key: 'error.portForwardingDisabled' },
+      })
+    }
     const client = await this.#requireClientSoon(id)
     const connected = this.#connected(id)
     if (connected === undefined) throw new LocalError('host/not-connected', `host ${id} is not connected`)
@@ -2135,9 +2244,10 @@ export class RemoteHostsService {
    */
   async publishPort(id: string, remotePort: number): Promise<PortForwardRuntime> {
     this.#assertAlive()
-    if (!this.config.portForwarding) {
-      throw new LocalError('port/invalid', 'port forwarding is disabled by configuration', {
-        ui: { key: 'error.portInvalid' },
+    if (!this.securityState().effective.allowPortForwarding) {
+      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings or profile configuration', {
+        retryable: false,
+        ui: { key: 'error.portForwardingDisabled' },
       })
     }
     this.#requireRecord(id)
@@ -2239,7 +2349,7 @@ export class RemoteHostsService {
    * @returns how many were attempted.
    */
   async #restoreForwards(id: string, limit = 2): Promise<number> {
-    if (!this.config.portForwarding) return 0
+    if (!this.securityState().effective.allowPortForwarding) return 0
     const record = this.#records.get(id)
     const wanted = record?.publishedPorts ?? []
     if (wanted.length === 0) return 0
@@ -2264,6 +2374,12 @@ export class RemoteHostsService {
 
   /** The body of one publication, run once per (host, port) while it is unsettled. */
   async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {    const children = this.#forwards.get(id)
+    if (!this.securityState().effective.allowPortForwarding) {
+      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings or profile configuration', {
+        retryable: false,
+        ui: { key: 'error.portForwardingDisabled' },
+      })
+    }
     const live = children?.size ?? 0
     if (!children?.has(remotePort) && live >= MAX_FORWARDS) {
       throw new LocalError('port/invalid', `at most ${String(MAX_FORWARDS)} ports can be published per host`, {
@@ -2325,6 +2441,10 @@ export class RemoteHostsService {
           },
         })
         launched.tunnel = tunnel
+        if (!this.securityState().effective.allowPortForwarding) {
+          await tunnel.stop()
+          return this.#forwardRow(id, remotePort)
+        }
         if (launched.exited !== undefined) {
           this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(launched.exited)))
           return this.#forwardRow(id, remotePort)
@@ -2431,7 +2551,7 @@ export class RemoteHostsService {
    */
   forwards(id: string): readonly PortForwardRuntime[] {
     this.#requireRecord(id)
-    if (this.#connected(id) !== undefined) void this.#restoreForwards(id)
+    if (this.#connected(id) !== undefined && this.securityState().effective.allowPortForwarding) void this.#restoreForwards(id)
     return this.#runtimeFor(id).forwards
   }
 
@@ -3047,6 +3167,11 @@ export class RemoteHostsService {
     proxyToken: string | undefined
     direct: { readonly baseUrl: string; readonly apiKey: string } | undefined
   }> {
+    if (!this.securityState().effective.allowLocalModelCredentials) {
+      // Neither path may copy a key or keep a reverse tunnel while disabled.
+      // The remote keeps whatever credentials it owns.
+      return { proxy: undefined, proxyToken: undefined, direct: undefined }
+    }
     const source = this.#modelSourceFor(record)
     if (source === 'proxy') {
       const proxy = await this.#ensureModelProxy()
@@ -3216,6 +3341,7 @@ export class RemoteHostsService {
    * @returns the overlay text, or undefined when nothing should be published.
    */
   async #modelRoutesFor(record: HostRecord): Promise<string | undefined> {
+    if (!this.securityState().effective.allowLocalModelCredentials) return undefined
     if (!this.config.mirrorLocalProviders) return undefined
     if (this.#modelSourceFor(record) !== 'proxy') return undefined
     const mirrored = await this.#mirroredProviders(record.id)
@@ -3257,6 +3383,7 @@ export class RemoteHostsService {
    * second listener and without any request body ever being re-interpreted.
    */
   async #ensureModelProxy(): Promise<CredentialProxyAddress | undefined> {
+    if (!this.securityState().effective.allowLocalModelCredentials) return undefined
     if (this.#proxyAddress !== undefined) return this.#proxyAddress
     const key = await this.#resolveLocalModelKey()
     if (key === undefined) return undefined

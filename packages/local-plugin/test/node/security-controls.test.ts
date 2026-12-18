@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+
+import { RemoteTerminals } from '../../src/remote/terminal.ts'
+import type { RemoteProvisioner } from '../../src/remote/provisioner.ts'
+import { resolveSecurityState } from '../../src/security-settings.ts'
+import { hostServiceFixture } from '../support/host-service-fixture.ts'
+
+describe('port-forwarding security switch', () => {
+  it('stops active forwards, refuses new work, and does not rebuild on re-enable', async () => {
+    const fixture = await hostServiceFixture({ planLocalPort: async () => 45_173 })
+    try {
+      assert.deepEqual(fixture.service.state().security.effective, {
+        allowPortForwarding: true,
+        allowRemoteTerminal: true,
+        allowLocalModelCredentials: true,
+      })
+      await fixture.service.connect(fixture.hostId)
+      const published = await fixture.service.publishPort(fixture.hostId, 5_173)
+      assert.equal(published.phase, 'listening')
+      assert.equal(fixture.forwards.length, 1)
+
+      const state = await fixture.service.setSecuritySettings({ allowPortForwarding: false })
+      assert.equal(state.effective.allowPortForwarding, false)
+      assert.equal(fixture.service.state().security.effective.allowPortForwarding, false)
+      assert.equal(fixture.forwards[0]?.stopCount(), 1, 'the active forward child must be stopped immediately')
+      assert.deepEqual(fixture.service.view(fixture.hostId).forwards, [])
+      await assert.rejects(
+        fixture.service.publishPort(fixture.hostId, 5_174),
+        (error: { code?: string }) => error.code === 'port/disabled',
+      )
+      await assert.rejects(
+        fixture.service.webUrl(fixture.hostId),
+        (error: { code?: string }) => error.code === 'port/disabled',
+      )
+
+      await fixture.service.setSecuritySettings({ allowPortForwarding: true })
+      assert.equal(fixture.forwards.length, 1, 're-enabling must not create a new forward by itself')
+    } finally {
+      await fixture.close()
+    }
+  })
+})
+
+describe('remote-terminal security switch', () => {
+  it('withdraws the terminal capability from the connected host when disabled', async () => {
+    const fixture = await hostServiceFixture({
+      capabilities: ['health', 'file.watch', 'web.url', 'terminal'],
+    })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), true)
+      await fixture.service.setSecuritySettings({ allowRemoteTerminal: false })
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), false)
+      await fixture.service.setSecuritySettings({ allowRemoteTerminal: true })
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), true)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('reports no shells/terminals and refuses create, input, and attach', async () => {
+    const hosts = {
+      securityState: () => resolveSecurityState({
+        allowPortForwarding: true,
+        allowRemoteTerminal: false,
+        allowLocalModelCredentials: true,
+      }, { portForwarding: true, copyModelKey: true }),
+      supportsAgent: () => true,
+      agentFor: () => { throw new Error('security refusal must happen before contacting the agent') },
+    }
+    const terminals = new RemoteTerminals({} as never, hosts as never, {} as never)
+    assert.deepEqual(terminals.shells('session-1'), [])
+    assert.deepEqual(await terminals.list('session-1'), [])
+    await assert.rejects(
+      terminals.create('session-1', {}),
+      (error: { code?: string }) => error.code === 'terminal/disabled',
+    )
+    await assert.rejects(
+      terminals.input('terminal-1', { type: 'write', sequence: 1, data: 'ls\n' }),
+      (error: { code?: string }) => error.code === 'terminal/disabled',
+    )
+    const frames = terminals.attach('terminal-1', new AbortController().signal)
+    await assert.rejects(
+      frames.next(),
+      (error: { code?: string }) => error.code === 'terminal/disabled',
+    )
+  })
+})
+
+describe('local model credential security switch', () => {
+  it('removes plugin-supplied local credentials and refuses the proxy source', async () => {
+    const restarts: Array<Record<string, unknown>> = []
+    const provisioner = {
+      ensureInstalled: async () => {},
+      restartRemote: async (_target: unknown, options: Record<string, unknown> = {}) => {
+        restarts.push(options)
+      },
+    } as unknown as RemoteProvisioner
+    const fixture = await hostServiceFixture({
+      resolveModelKey: async () => 'sk-local-test',
+      provisioner,
+    })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      assert.equal(fixture.service.view(fixture.hostId).modelDirect, true)
+
+      const state = await fixture.service.setSecuritySettings({ allowLocalModelCredentials: false })
+      assert.equal(state.effective.allowLocalModelCredentials, false)
+      assert.ok(restarts.length >= 1, 'a connected direct-key host must be restarted to remove the key')
+      const restart = restarts.at(-1)!
+      assert.equal('modelApiKey' in restart, false, 'the local key must not be sent to the remote')
+      assert.equal('modelBaseUrl' in restart, false, 'the local model endpoint must not be sent either')
+      assert.equal('modelRoutes' in restart, false, 'the local provider overlay is not published')
+      assert.equal(fixture.service.view(fixture.hostId).modelDirect, false)
+
+      await assert.rejects(
+        fixture.service.setModelSource(fixture.hostId, 'proxy'),
+        (error: { code?: string }) => error.code === 'model/credentials-disabled',
+      )
+    } finally {
+      await fixture.close()
+    }
+  })
+})

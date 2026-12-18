@@ -13,6 +13,7 @@
  * @module dsh-waypoint/client/panel-host-card
  */
 import type { HostNodeReport, HostView, PortForwardRuntime } from '../hosts/types.ts'
+import { DEFAULT_SECURITY_STATE, type SecurityState } from '../security-settings.ts'
 import type { HostDetail } from '../messages.ts'
 import { formatUiText } from './errors.ts'
 import { fill } from './fill.ts'
@@ -288,6 +289,8 @@ export interface HostCardProps {
   readonly onClearModelSource: () => void
   /** The page's poll tick, for the retry countdown. */
   readonly now: number
+  /** Optional capability policy; absent in older host fixtures. */
+  readonly security?: SecurityState
 }
 
 /**
@@ -299,9 +302,11 @@ export interface HostCardProps {
 export function HostCard({
   api, t, host, expanded, busy, setBusy, pendingModelSource, run, onToggle, onOpenWebUi,
   onRequestModelSource, onApplyModelSource, onSwitchAutoProvision, hostActions, onHostChanged, catalogs,
-  onClearModelSource, now,
+  onClearModelSource, now, security: securityState = DEFAULT_SECURITY_STATE,
 }: HostCardProps): JSX.Element {
   const connected = host.phase === 'connected'
+  const forwardingAllowed = securityState.effective.allowPortForwarding
+  const localCredentialsAllowed = securityState.effective.allowLocalModelCredentials
   const facts = hostSummaryFacts(t, host)
   // Armed, not applied: the key-source switch restarts the remote DSH. Narrowed here
   // so the confirm button closes over a value, not a mutable state read.
@@ -372,9 +377,9 @@ export function HostCard({
       <button
         type="button"
         className="dshwp-icon-btn"
-        aria-label={t('settings.openWebUi')}
-        title={t('settings.openWebUi')}
-        disabled={busy !== null || !connected}
+        aria-label={forwardingAllowed ? t('settings.openWebUi') : t('settings.security.openWebUiDisabled')}
+        title={forwardingAllowed ? t('settings.openWebUi') : t('settings.security.openWebUiDisabled')}
+        disabled={busy !== null || !connected || !forwardingAllowed}
         onClick={() => { void onOpenWebUi(host) }}
       >
         {busy === `web:${host.id}` ? <span className="dshwp-icon-spin" aria-hidden="true">⋯</span> : <GlobeIcon />}
@@ -421,17 +426,17 @@ export function HostCard({
               <span className="dshwp-segmented" role="group" aria-label={t('settings.modelSource')}>
                 <button
                   type="button"
-                  className={host.modelSource === 'proxy' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
-                  aria-pressed={host.modelSource === 'proxy'}
-                  disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
+                  className={localCredentialsAllowed && host.modelSource === 'proxy' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
+                  aria-pressed={localCredentialsAllowed && host.modelSource === 'proxy'}
+                  disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering' || !localCredentialsAllowed}
                   onClick={() => { onRequestModelSource(host, 'proxy') }}
                 >
                   {t('settings.modelSourceProxy')}
                 </button>
                 <button
                   type="button"
-                  className={host.modelSource === 'direct' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
-                  aria-pressed={host.modelSource === 'direct'}
+                  className={localCredentialsAllowed && host.modelSource === 'direct' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
+                  aria-pressed={localCredentialsAllowed && host.modelSource === 'direct'}
                   disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
                   onClick={() => { onRequestModelSource(host, 'direct') }}
                 >
@@ -440,8 +445,8 @@ export function HostCard({
               </span>
               <span
                 className="dshwp-help"
-                title={t('settings.modelSourceHelp')}
-                aria-label={t('settings.modelSourceHelp')}
+                title={localCredentialsAllowed ? t('settings.modelSourceHelp') : t('settings.security.localCredentialsDisabledNote')}
+                aria-label={localCredentialsAllowed ? t('settings.modelSourceHelp') : t('settings.security.localCredentialsDisabledNote')}
               >
                 ?
               </span>
@@ -450,6 +455,9 @@ export function HostCard({
               )}
             </span>
           </div>
+          {!localCredentialsAllowed && (
+            <p className="dshwp-detail dshwp-field-note">{t('settings.security.localCredentialsDisabledNote')}</p>
+          )}
           {/* Choosing a source restarts the remote DSH, so the control
               only arms the change. A segmented button reads as a
               filter; the confirm is what says it is not one. */}
@@ -569,18 +577,23 @@ export function HostCard({
 
       <section className="dshwp-group dshwp-group-flat">
         <div className="dshwp-group-body">
-          <ForwardedRow
-            forwards={host.forwards ?? []}
-            t={t}
-            disabled={busy !== null}
-            onUnpublish={remotePort => {
-              // `run` refreshes the host view on success, like every other action
-              // on this card, so the row disappears without a second call.
-              void run(`unpublish:${String(remotePort)}`, async () => {
-                await api.unpublishPort(host.id, remotePort)
-              })
-            }}
-          />
+          {!forwardingAllowed && (
+            <p className="dshwp-detail dshwp-field-note">{t('settings.security.portForwardingOffNote')}</p>
+          )}
+          {forwardingAllowed && (
+            <ForwardedRow
+              forwards={host.forwards ?? []}
+              t={t}
+              disabled={busy !== null}
+              onUnpublish={remotePort => {
+                // `run` refreshes the host view on success, like every other action
+                // on this card, so the row disappears without a second call.
+                void run(`unpublish:${String(remotePort)}`, async () => {
+                  await api.unpublishPort(host.id, remotePort)
+                })
+              }}
+            />
+          )}
           <div className="dshwp-field">
             <span className="dshwp-field-label">{t('settings.localTunnel')}</span>
             <span className="dshwp-field-value">

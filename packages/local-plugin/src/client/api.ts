@@ -39,6 +39,7 @@ import {
 } from '../host-api/contract.ts'
 import type { HostView, SshDiscoveryResult } from '../hosts/types.ts'
 import type { AgentToolSettings } from '../agent-tools.ts'
+import type { SecuritySettings, SecurityState } from '../security-settings.ts'
 import type { UiText } from '../messages.ts'
 import { awaitBlankVisible, type SessionListSource } from './blank-visibility.ts'
 
@@ -139,6 +140,8 @@ export interface HostsApi {
    * the new values through the tool registration conditions.
    */
   readonly setAgentTools: (patch: Partial<AgentToolSettings>) => Promise<AgentToolSettings>
+  readonly security: () => Promise<SecurityState>
+  readonly setSecuritySettings: (patch: Partial<SecuritySettings>) => Promise<SecurityState>
   readonly sessionMirror: (localSessionId: string) => Promise<MirrorTarget>
   /**
    * Read — and optionally reconcile — one mirrored Session's goal on its host.
@@ -280,6 +283,8 @@ export function createHostsApi(ctx: Context): HostsApi {
     setModelSource: (hostId, source) => call('host/model-source', { hostId, source }),
     setAutoProvision: (hostId, enabled) => call('host/auto-provision', { hostId, enabled }),
     setAgentTools: patch => call('agent-tools', patch),
+    security: () => call('security', undefined),
+    setSecuritySettings: patch => call('security-settings', patch),
     setSessionModel: input => call('host/session/model', input),
     snapshot: (hostId, sessionId, limit) => call('host/session', {
       hostId,

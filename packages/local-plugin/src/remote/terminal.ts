@@ -75,6 +75,7 @@ export class RemoteTerminals {
 
   /** The remote user's login shell for one Session; bash when the host reports none. */
   shells(sessionId?: string): TerminalShell[] {
+    if (!this.#allowed()) return []
     const context = sessionId === undefined ? undefined : this.#context(sessionId)
     const loginShell = context === undefined ? undefined : this.#hosts.hostInfoFor(context.hostId)?.loginShell
     const path = loginShell !== undefined && loginShell.trim() !== '' ? loginShell.trim() : '/bin/bash'
@@ -83,6 +84,7 @@ export class RemoteTerminals {
 
   /** Terminals retained for one Session. */
   async list(sessionId: string): Promise<WebTerminalInfo[]> {
+    if (!this.#allowed()) return []
     const context = this.#context(sessionId)
     if (context === undefined) return []
     const live = await this.#client(context.hostId).listTerminals()
@@ -105,6 +107,7 @@ export class RemoteTerminals {
 
   /** Allocate a PTY through the agent API. */
   async create(sessionId: string, request: { id?: string; shellPath?: string; cols?: number; rows?: number }): Promise<WebTerminalInfo> {
+    this.#assertAllowed()
     const context = this.#context(sessionId)
     if (context === undefined) throw new LocalError('agent/unavailable', 'terminal is only available for mirrored sessions')
     const id = request.id ?? randomUUID()
@@ -137,6 +140,7 @@ export class RemoteTerminals {
 
   /** Feed input/resize into one remote PTY. */
   async input(id: string, input: TerminalInput): Promise<void> {
+    this.#assertAllowed()
     const record = this.#terminals.get(id)
     if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
     await this.#client(record.hostId).terminalInput(id, input.type === 'write'
@@ -146,6 +150,7 @@ export class RemoteTerminals {
 
   /** Rename a retained terminal. */
   async rename(id: string, title: string): Promise<void> {
+    this.#assertAllowed()
     const record = this.#terminals.get(id)
     if (record === undefined) return
     await this.#client(record.hostId).renameTerminal(id, title)
@@ -157,11 +162,12 @@ export class RemoteTerminals {
     const record = this.#terminals.get(id)
     if (record === undefined) return
     this.#terminals.delete(id)
-    await this.#client(record.hostId).closeTerminal(id).catch(() => {})
+    await this.#hosts.agentFor(record.hostId).closeTerminal(id).catch(() => {})
   }
 
   /** Stream frames for one attachment. */
   async *attach(id: string, signal: AbortSignal): AsyncGenerator<TerminalFrame> {
+    this.#assertAllowed()
     const record = this.#terminals.get(id)
     if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
     for await (const frame of this.#client(record.hostId).attachTerminal(id, signal)) {
@@ -175,9 +181,24 @@ export class RemoteTerminals {
   /** Dispose every remote process. */
   async dispose(): Promise<void> {
     await Promise.allSettled([...this.#terminals].map(async ([id, terminal]) => {
-      await this.#client(terminal.hostId).closeTerminal(id)
+      await this.#hosts.agentFor(terminal.hostId).closeTerminal(id)
     }))
     this.#terminals.clear()
+  }
+
+  /** Whether the local security policy still allows remote terminals. */
+  #allowed(): boolean {
+    return this.#hosts.securityState?.().effective.allowRemoteTerminal !== false
+  }
+
+  /** Refuse terminal operations with the policy's own error, not the platform's. */
+  #assertAllowed(): void {
+    if (this.#allowed()) return
+    throw new LocalError(
+      'terminal/disabled',
+      'remote terminals are disabled by security settings',
+      { retryable: false, ui: { key: 'error.remoteTerminalDisabled' } },
+    )
   }
 
   #client(hostId: string): RemoteAgentClient {

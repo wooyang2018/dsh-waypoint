@@ -15,6 +15,7 @@ import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { LocalError, asLocalError } from '../errors.ts'
 import { AGENT_TOOL_GROUP_ORDER } from '../agent-tools.ts'
+import { SECURITY_SETTING_KEYS, type SecuritySettings } from '../security-settings.ts'
 import { uiForErrorCode } from '../messages.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
@@ -157,6 +158,19 @@ const HANDLERS: EndpointHandlers = {
       mirroredWorkspaceIds: mirroredWorkspaces.map(workspace => workspace.id),
       mirroredWorkspaces,
     }
+  },
+  security: ({ service }) => service.securityState(),
+  'security-settings': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const patch: Partial<Record<keyof SecuritySettings, boolean>> = {}
+    for (const key of SECURITY_SETTING_KEYS) {
+      const value = optionalBooleanField(body, key)
+      if (value !== undefined) patch[key] = value
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new LocalError('request/invalid', 'security-settings needs at least one capability boolean')
+    }
+    return service.setSecuritySettings(patch)
   },
   'agent-tools': async ({ service, payload }) => {
     const body = requireRecord(payload)

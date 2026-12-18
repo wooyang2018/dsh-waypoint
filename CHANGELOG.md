@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Optional Security capabilities switches.** Settings → Remote development now
+  exposes three profile-local switches for publishing remote port forwards,
+  opening remote PTY terminals, and providing local model credentials to
+  remotes. All default to the existing behaviour; turning one off stops its
+  current activity, and the Settings page explains what remains enforced by
+  configuration.
+
 ### Changed
 
 - **The tested DSH baseline moves to `0.3.0-rc.3`.** The CI target, installation

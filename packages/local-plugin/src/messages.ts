@@ -79,7 +79,10 @@ export const UI_TEXT_KEYS = [
   'error.workspaceDirectoryUnwritable',
   'error.sshConfigUnreadable',
   'error.portInvalid',
+  'error.portForwardingDisabled',
   'error.portForwardFailed',
+  'error.remoteTerminalDisabled',
+  'error.localModelCredentialsDisabled',
   'error.workspaceRemoved',
   'error.remoteUnarchiveFailed',
   'error.remoteArchiveFailed',
@@ -184,7 +187,10 @@ export const ERROR_CODE_KEYS = {
   // English sentence into a Chinese Settings page.
   'ssh/config-unreadable': 'error.sshConfigUnreadable',
   'port/invalid': 'error.portInvalid',
+  'port/disabled': 'error.portForwardingDisabled',
   'port/forward-failed': 'error.portForwardFailed',
+  'terminal/disabled': 'error.remoteTerminalDisabled',
+  'model/credentials-disabled': 'error.localModelCredentialsDisabled',
   'internal': 'error.internal',
 } as const satisfies Record<string, UiTextKey>
 
