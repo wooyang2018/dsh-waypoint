@@ -24,8 +24,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { PortForwardTunnel, portIsFree } from '../../src/ssh/forward.ts'
-import { allocateLoopbackPort } from '../../src/ssh/loopback.ts'
+import { PortForwardTunnel } from '../../src/ssh/forward.ts'
+import { allocateLoopbackPort, portIsFree } from '../../src/ssh/loopback.ts'
 import { parseSshTarget } from '../../src/ssh/target.ts'
 
 const cleanup: (() => Promise<void> | void)[] = []
@@ -192,7 +192,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
+          forward: { localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 },
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -212,7 +212,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
+          forward: { localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 },
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -231,7 +231,7 @@ describe('PortForwardTunnel readiness', () => {
       PortForwardTunnel.start({
         sshBinary: 'dshwp-no-such-ssh-binary',
         target: parseSshTarget('127.0.0.1:1'),
-        forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
+        forward: { localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 },
         connectTimeoutMs: 2_000,
         strictHostKeyChecking: 'no',
       }),

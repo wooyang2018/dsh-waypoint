@@ -141,10 +141,10 @@ import { scanSshConfig } from './ssh/config.ts'
 import { mergeAliasGroups } from './ssh/alias-groups.ts'
 import { discoverAgent } from './ssh/probe.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
-import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort, portIsFree } from './ssh/forward.ts'
+import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort } from './ssh/forward.ts'
 import { Tunnel } from './ssh/tunnel.ts'
 import { LoopbackHandoff } from './ssh/handoff.ts'
-import { allocateLoopbackEndpoint, allocateLoopbackPort, isIpv4LoopbackLiteral } from './ssh/loopback.ts'
+import { allocateLoopbackEndpoint, allocateLoopbackPort, isIpv4LoopbackLiteral, portIsFree } from './ssh/loopback.ts'
 import { dshUpdateFor, resolveLocalDshVersion } from './version.ts'
 
 /**
@@ -2126,14 +2126,30 @@ export class RemoteHostsService {
     return this.#withClient(id, client => client.renameSession(sessionId, title))
   }
 
-  /** Resolve the same-host handoff URL for the remote Web UI behind this host's tunnel. */
-  async webUrl(id: string): Promise<{ readonly url: string }> {
+  /** Whether the effective policy permits publishing loopback ports for this host. */
+  #portForwardingAllowed(): boolean {
+    return this.securityState().effective.allowPortForwarding
+  }
+
+  /** Refuse port-forwarding entry points with the same code and copy. */
+  #assertPortForwardingAllowed(): void {
     if (!this.securityState().effective.allowPortForwarding) {
-      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings', {
+      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings or profile configuration', {
         retryable: false,
         ui: { key: 'error.portForwardingDisabled' },
       })
     }
+  }
+
+  /** Record one forward failure row and return the row the caller renders. */
+  #forwardFailure(id: string, remotePort: number, reason: string): PortForwardRuntime {
+    this.#setForwardRow(id, idleForward(remotePort, reason))
+    return this.#forwardRow(id, remotePort)
+  }
+
+  /** Resolve the same-host handoff URL for the remote Web UI behind this host's tunnel. */
+  async webUrl(id: string): Promise<{ readonly url: string }> {
+    this.#assertPortForwardingAllowed()
     const client = await this.#requireClientSoon(id)
     const connected = this.#connected(id)
     if (connected === undefined) throw new LocalError('host/not-connected', `host ${id} is not connected`)
@@ -2244,12 +2260,7 @@ export class RemoteHostsService {
    */
   async publishPort(id: string, remotePort: number): Promise<PortForwardRuntime> {
     this.#assertAlive()
-    if (!this.securityState().effective.allowPortForwarding) {
-      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings or profile configuration', {
-        retryable: false,
-        ui: { key: 'error.portForwardingDisabled' },
-      })
-    }
+    this.#assertPortForwardingAllowed()
     this.#requireRecord(id)
     const problem = forwardProblem(remotePort, undefined)
     if (problem !== undefined) throw new LocalError('port/invalid', problem, { ui: { key: 'error.portInvalid' } })
@@ -2290,9 +2301,8 @@ export class RemoteHostsService {
     this.#requireRecord(id)
     await this.#stopForward(id, remotePort)
     await this.#forgetPublishedPort(id, remotePort)
-    this.#setForwardRow(id, idleForward(remotePort))
-    // The row stays visible as `idle` so the card can show the port's history;
-    // what changes is that a reconnect will no longer rebuild it.
+    // Remove the runtime row; the intent is gone from the record too, so a
+    // reconnect no longer rebuilds this port.
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       forwards: this.#runtimeFor(id).forwards.filter(forward => forward.remotePort !== remotePort),
@@ -2373,13 +2383,9 @@ export class RemoteHostsService {
   }
 
   /** The body of one publication, run once per (host, port) while it is unsettled. */
-  async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {    const children = this.#forwards.get(id)
-    if (!this.securityState().effective.allowPortForwarding) {
-      throw new LocalError('port/disabled', 'port forwarding is disabled by security settings or profile configuration', {
-        retryable: false,
-        ui: { key: 'error.portForwardingDisabled' },
-      })
-    }
+  async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {
+    const children = this.#forwards.get(id)
+    this.#assertPortForwardingAllowed()
     const live = children?.size ?? 0
     if (!children?.has(remotePort) && live >= MAX_FORWARDS) {
       throw new LocalError('port/invalid', `at most ${String(MAX_FORWARDS)} ports can be published per host`, {
@@ -2415,8 +2421,7 @@ export class RemoteHostsService {
       // `listening` row unexpectedly turns out idle, this line is what says
       // whether the planning step or the child was responsible.
       this.ctx.logger.debug('dsh-waypoint: port planning for %s failed on %s: %s', remotePort, id, reason)
-      this.#setForwardRow(id, idleForward(remotePort, reason))
-      return this.#forwardRow(id, remotePort)
+      return this.#forwardFailure(id, remotePort, reason)
     }
 
     const record = this.#requireRecord(id)
@@ -2429,7 +2434,7 @@ export class RemoteHostsService {
         const tunnel = await this.#startForward({
           sshBinary: this.config.sshBinary,
           target: parseSshTarget(record.sshTarget),
-          forwards: [{ localHost, bindHost, localPort, remotePort }],
+          forward: { localHost, bindHost, localPort, remotePort },
           connectTimeoutMs: this.config.connectTimeoutMs,
           strictHostKeyChecking: this.config.strictHostKeyChecking,
           onExit: info => {
@@ -2441,16 +2446,15 @@ export class RemoteHostsService {
           },
         })
         launched.tunnel = tunnel
-        if (!this.securityState().effective.allowPortForwarding) {
+        if (!this.#portForwardingAllowed()) {
           await tunnel.stop()
           return this.#forwardRow(id, remotePort)
         }
         if (launched.exited !== undefined) {
-          this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(launched.exited)))
-          return this.#forwardRow(id, remotePort)
+          return this.#forwardFailure(id, remotePort, describeForwardExit(launched.exited))
         }
-        const bound = tunnel.localPorts[0] ?? localPort
-        const boundHost = tunnel.localHosts[0] ?? localHost
+        const bound = tunnel.localPort
+        const boundHost = tunnel.localHost
         const map = this.#forwards.get(id) ?? new Map<number, PortForwardTunnel>()
         map.set(remotePort, tunnel)
         this.#forwards.set(id, map)
@@ -2475,8 +2479,7 @@ export class RemoteHostsService {
             id,
             error instanceof Error ? error.message : String(error),
           )
-          this.#setForwardRow(id, idleForward(remotePort, error instanceof Error ? error.message : String(error)))
-          return this.#forwardRow(id, remotePort)
+          return this.#forwardFailure(id, remotePort, error instanceof Error ? error.message : String(error))
         }
         taken.add(localPort)
         this.ctx.logger.debug(
@@ -2491,8 +2494,7 @@ export class RemoteHostsService {
           localPort = endpoint.port
         } catch (planError) {
           const reason = planError instanceof Error ? planError.message : String(planError)
-          this.#setForwardRow(id, idleForward(remotePort, reason))
-          return this.#forwardRow(id, remotePort)
+          return this.#forwardFailure(id, remotePort, reason)
         }
       }
     }

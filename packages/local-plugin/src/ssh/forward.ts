@@ -21,7 +21,6 @@
  * @module dsh-waypoint/ssh/forward
  */
 
-import { createServer } from 'node:net'
 import { LocalError } from '../errors.ts'
 import { SshChild } from './child-process.ts'
 import { resolveCommand } from './command.ts'
@@ -42,7 +41,7 @@ export interface ForwardSpec {
   readonly remotePort: number
 }
 
-/** Highest number of forwards carried by one ssh child. */
+/** Highest number of published ports one host may carry. */
 export const MAX_FORWARDS = 32
 
 /** Lowest local port this feature will bind; below 1024 is privileged. */
@@ -55,7 +54,8 @@ export const MAX_PORT = 65_535
 export interface PortForwardOptions {
   readonly sshBinary: string
   readonly target: ParsedSshTarget
-  readonly forwards: readonly ForwardSpec[]
+  /** The one port this child publishes. */
+  readonly forward: ForwardSpec
   readonly connectTimeoutMs: number
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
   /** Called once when an unexpected exit happens. */
@@ -119,50 +119,27 @@ export function forwardProblem(remotePort: unknown, localPort: unknown): string 
   return undefined
 }
 
-/** Build the forward child's argv (exported for tests). */
+/** Build the single-forward child's argv (exported for tests). */
 export function forwardArgs(options: PortForwardOptions): string[] {
-  if (options.forwards.length === 0) {
-    throw new LocalError('port/invalid', 'a port forward needs at least one entry')
+  const forward = options.forward
+  if (forward.localHost !== 'localhost' && !isIpv4LoopbackLiteral(forward.localHost)) {
+    throw new LocalError('port/invalid', `local host must be an IPv4 loopback literal or localhost: ${forward.localHost}`, {
+      ui: { key: 'error.portInvalid' },
+    })
   }
-  if (options.forwards.length > MAX_FORWARDS) {
-    throw new LocalError('port/invalid', `at most ${String(MAX_FORWARDS)} port forwards are supported per host`)
+  const problem = forwardProblem(forward.remotePort, forward.localPort)
+  if (problem !== undefined) {
+    throw new LocalError('port/invalid', problem, {
+      details: { remotePort: forward.remotePort, localPort: forward.localPort },
+      ui: { key: 'error.portInvalid' },
+    })
   }
-  const localPorts = new Set<number>()
-  const remotePorts = new Set<number>()
-  const specs: string[] = []
-  for (const forward of options.forwards) {
-    if (forward.localHost !== 'localhost' && !isIpv4LoopbackLiteral(forward.localHost)) {
-      throw new LocalError('port/invalid', `local host must be an IPv4 loopback literal or localhost: ${forward.localHost}`, {
-        ui: { key: 'error.portInvalid' },
-      })
-    }
-    const problem = forwardProblem(forward.remotePort, forward.localPort)
-    if (problem !== undefined) {
-      throw new LocalError('port/invalid', problem, {
-        details: { remotePort: forward.remotePort, localPort: forward.localPort },
-        ui: { key: 'error.portInvalid' },
-      })
-    }
-    if (localPorts.has(forward.localPort)) {
-      throw new LocalError('port/invalid', `local port ${String(forward.localPort)} is forwarded twice`, {
-        ui: { key: 'error.portInvalid' },
-      })
-    }
-    if (remotePorts.has(forward.remotePort)) {
-      throw new LocalError('port/invalid', `remote port ${String(forward.remotePort)} is forwarded twice`, {
-        ui: { key: 'error.portInvalid' },
-      })
-    }
-    localPorts.add(forward.localPort)
-    remotePorts.add(forward.remotePort)
-    // The remote end is the literal loopback: never a user-supplied host.
-    const bindHost = forward.bindHost ?? forward.localHost
-    if (!isIpv4LoopbackLiteral(bindHost)) {
-      throw new LocalError('port/invalid', `local bind host must be an IPv4 loopback literal: ${bindHost}`, {
-        ui: { key: 'error.portInvalid' },
-      })
-    }
-    specs.push('-L', `${bindHost}:${String(forward.localPort)}:127.0.0.1:${String(forward.remotePort)}`)
+  // The remote end is the literal loopback: never a user-supplied host.
+  const bindHost = forward.bindHost ?? forward.localHost
+  if (!isIpv4LoopbackLiteral(bindHost)) {
+    throw new LocalError('port/invalid', `local bind host must be an IPv4 loopback literal: ${bindHost}`, {
+      ui: { key: 'error.portInvalid' },
+    })
   }
   return [
     ...baseSshArgs(options.target, {
@@ -171,25 +148,9 @@ export function forwardArgs(options: PortForwardOptions): string[] {
     }),
     '-N',
     '-o', 'ExitOnForwardFailure=yes',
-    ...specs,
+    '-L', `${bindHost}:${String(forward.localPort)}:127.0.0.1:${String(forward.remotePort)}`,
     options.target.destination,
   ]
-}
-
-/** Whether one loopback port can be bound right now. */
-export async function portIsFree(port: number, host: string): Promise<boolean> {
-  return new Promise<boolean>(resolvePromise => {
-    const server = createServer()
-    let settled = false
-    const finish = (value: boolean): void => {
-      if (settled) return
-      settled = true
-      server.removeAllListeners()
-      server.close(() => resolvePromise(value))
-    }
-    server.once('error', () => { finish(false) })
-    server.listen(port, host, () => { finish(true) })
-  })
 }
 
 /**
@@ -219,14 +180,14 @@ export async function planLocalPort(
   return await allocate()
 }
 
-/** A started forward-carrying ssh child. */
+/** A started single-port forward ssh child. */
 export class PortForwardTunnel {
-  /** Local loopback ports this child publishes, in `forwards` order. */
-  readonly localPorts: readonly number[]
-  /** Browser authority hosts this child publishes, in `forwards` order. */
-  readonly localHosts: readonly string[]
-  /** SSH bind addresses, in `forwards` order; equal to localHosts for aliases. */
-  readonly boundHosts: readonly string[]
+  /** Browser authority host for this endpoint. */
+  readonly localHost: string
+  /** Local loopback port this child publishes. */
+  readonly localPort: number
+  /** SSH bind address; equals localHost except for the localhost fallback. */
+  readonly bindHost: string
 
   readonly #options: PortForwardOptions
   readonly #child: SshChild
@@ -234,13 +195,13 @@ export class PortForwardTunnel {
   private constructor(options: PortForwardOptions, child: SshChild) {
     this.#options = options
     this.#child = child
-    this.localPorts = options.forwards.map(forward => forward.localPort)
-    this.localHosts = options.forwards.map(forward => forward.localHost)
-    this.boundHosts = options.forwards.map(forward => forward.bindHost ?? forward.localHost)
+    this.localHost = options.forward.localHost
+    this.localPort = options.forward.localPort
+    this.bindHost = options.forward.bindHost ?? options.forward.localHost
   }
 
   /**
-   * Start one child for the whole set of forwards.
+   * Start one child for one forward.
    *
    * Nothing is retried here: `ExitOnForwardFailure=yes` makes any occupied local
    * port exit the whole child, and only the caller knows which ports were named
@@ -259,13 +220,13 @@ export class PortForwardTunnel {
           // other failure keeps its unmarked shape, so nothing silently retries a
           // problem another port cannot solve.
           const stderr = exit.stderr.split('\n')[0] ?? ''
-          const localPort = options.forwards[0]?.localPort
+          const localPort = options.forward.localPort
           return new LocalError('port/forward-failed', [
             `port forward exited before it was ready (code ${String(exit.code)}, signal ${String(exit.signal)})`,
             stderr === '' ? '' : `: ${stderr}`,
           ].join(''), {
             ui: { key: 'error.portForwardFailed' },
-            ...isLocalBindRefusal(exit.stderr) && localPort !== undefined
+            ...isLocalBindRefusal(exit.stderr)
               ? { details: { localPort, localPortInUse: true } }
               : {},
           })
@@ -280,7 +241,7 @@ export class PortForwardTunnel {
       await tunnel.stop()
       throw error instanceof LocalError
         ? error
-        : new LocalError('port/forward-failed', `could not establish port forwards to ${options.target.canonical}`, {
+        : new LocalError('port/forward-failed', `could not establish port forward to ${options.target.canonical}`, {
           cause: error,
           retryable: true,
           ui: { key: 'error.portForwardFailed' },
@@ -305,12 +266,8 @@ export class PortForwardTunnel {
 
   async #awaitReady(): Promise<void> {
     const exited = this.#child.failure()
-    const first = this.localPorts[0]
-    if (first === undefined) throw new LocalError('port/invalid', 'a port forward needs at least one entry')
-    const host = this.boundHosts[0]
-    if (host === undefined) throw new LocalError('port/invalid', 'a port forward needs a local host')
     await Promise.race([
-      SshChild.awaitLoopbackPort(host, first, this.#options.connectTimeoutMs),
+      SshChild.awaitLoopbackPort(this.bindHost, this.localPort, this.#options.connectTimeoutMs),
       exited,
     ])
     // A forward is only useful if ssh is still alive after the bind.
