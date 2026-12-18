@@ -132,7 +132,7 @@ describe('publishing one port twice', () => {
         return next
       },
       startForward: async options => {
-        const localPort = options.forwards[0]!.localPort
+        const localPort = options.forward.localPort
         started.push(localPort)
         // The first two attempts lose the port to somebody else, as ssh reports it.
         if (started.length <= 2) {
@@ -142,8 +142,9 @@ describe('publishing one port twice', () => {
           })
         }
         return {
-          localHosts: options.forwards.map(forward => forward.localHost),
-          localPorts: [localPort],
+          localHost: options.forward.localHost,
+          localPort,
+          bindHost: options.forward.bindHost ?? options.forward.localHost,
           pid: 4_243 + started.length,
           stderr: '',
           stop: async () => {},

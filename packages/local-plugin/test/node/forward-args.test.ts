@@ -12,38 +12,31 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
-  MAX_FORWARDS,
   forwardArgs,
   forwardProblem,
   isPortNumber,
-  portIsFree,
 } from '../../src/ssh/forward.ts'
+import { portIsFree } from '../../src/ssh/loopback.ts'
 import { parseSshTarget } from '../../src/ssh/target.ts'
 import { LocalError } from '../../src/errors.ts'
 
-function options(forwards: { localHost: string; localPort: number; remotePort: number }[]) {
+function options(forward: { localHost: string; bindHost?: string; localPort: number; remotePort: number }) {
   return {
     sshBinary: 'ssh',
     target: parseSshTarget('alice@example-host:2222'),
-    forwards,
+    forward,
     connectTimeoutMs: 15_000,
     strictHostKeyChecking: 'accept-new' as const,
   }
 }
 
 describe('port forward argv', () => {
-  it('binds every forward on both ends at 127.0.0.1', () => {
-    const args = forwardArgs(options([
-      { localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 },
-      { localHost: '127.1.0.2', localPort: 5_174, remotePort: 8_080 },
-    ]))
+  it('binds the one forward on both ends at loopback', () => {
+    const args = forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 }))
     assert.ok(args.includes('-N'), 'the child must not start a shell')
     assert.ok(args.includes('ExitOnForwardFailure=yes'), 'a busy port must fail the start loudly')
     const specs = args.flatMap((value, index) => (args[index - 1] === '-L' ? [value] : []))
-    assert.deepEqual(specs, [
-      '127.1.0.1:5173:127.0.0.1:5173',
-      '127.1.0.2:5174:127.0.0.1:8080',
-    ])
+    assert.deepEqual(specs, ['127.1.0.1:5173:127.0.0.1:5173'])
     assert.equal(args[args.length - 1], 'alice@example-host', 'the destination comes last')
     assert.ok(args.includes('2222'), 'the SSH port still reaches baseSshArgs')
   })
@@ -51,39 +44,26 @@ describe('port forward argv', () => {
   it('cannot be given a remote host by any caller', () => {
     // The argv shape has no slot for one: a forward is two ports, and the only
     // host in the output is the ssh destination itself.
-    const args = forwardArgs(options([{ localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 }]))
+    const args = forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 }))
     const hosts = args.filter(value => /^[^:/]+:\d+:[^:/]+:\d+$/u.test(value))
     assert.deepEqual(hosts, ['127.1.0.1:5173:127.0.0.1:5173'])
   })
 
   it('rejects privileged, out-of-range, and non-integer ports', () => {
-    assert.throws(() => forwardArgs(options([{ localHost: '127.1.0.1', localPort: 80, remotePort: 5_173 }])), LocalError)
-    assert.throws(() => forwardArgs(options([{ localHost: '127.1.0.1', localPort: 5_173, remotePort: 0 }])), LocalError)
-    assert.throws(() => forwardArgs(options([{ localHost: '127.1.0.1', localPort: 5_173, remotePort: 65_536 }])), LocalError)
-    assert.throws(() => forwardArgs(options([{ localHost: '127.1.0.1', localPort: 5_173.5, remotePort: 5_173 }])), LocalError)
+    assert.throws(() => forwardArgs(options({ localHost: '127.1.0.1', localPort: 80, remotePort: 5_173 })), LocalError)
+    assert.throws(() => forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173, remotePort: 0 })), LocalError)
+    assert.throws(() => forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173, remotePort: 65_536 })), LocalError)
+    assert.throws(() => forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173.5, remotePort: 5_173 })), LocalError)
     // A remote port below 1024 is legitimate: a service may listen there.
     assert.deepEqual(
-      forwardArgs(options([{ localHost: '127.1.0.1', localPort: 5_173, remotePort: 80 }])).filter(value => value.includes('127.1.0.1:5173')),
+      forwardArgs(options({ localHost: '127.1.0.1', localPort: 5_173, remotePort: 80 })).filter(value => value.includes('127.1.0.1:5173')),
       ['127.1.0.1:5173:127.0.0.1:80'],
     )
   })
 
-  it('rejects an empty set, duplicates, and an oversized set', () => {
-    assert.throws(() => forwardArgs(options([])), LocalError)
-    assert.throws(() => forwardArgs(options([
-      { localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 },
-      { localHost: '127.1.0.2', localPort: 5_173, remotePort: 5_174 },
-    ])), LocalError)
-    assert.throws(() => forwardArgs(options([
-      { localHost: '127.1.0.1', localPort: 5_173, remotePort: 5_173 },
-      { localHost: '127.1.0.1', localPort: 5_174, remotePort: 5_173 },
-    ])), LocalError)
-    const tooMany = Array.from({ length: MAX_FORWARDS + 1 }, (_, index) => ({
-      localHost: '127.1.0.1',
-      localPort: 10_000 + index,
-      remotePort: 10_000 + index,
-    }))
-    assert.throws(() => forwardArgs(options(tooMany)), LocalError)
+  it('rejects a non-loopback local or bind host', () => {
+    assert.throws(() => forwardArgs(options({ localHost: '192.168.1.5', localPort: 5_173, remotePort: 5_173 })), LocalError)
+    assert.throws(() => forwardArgs(options({ localHost: '127.1.0.1', bindHost: '0.0.0.0', localPort: 5_173, remotePort: 5_173 })), LocalError)
   })
 })
 

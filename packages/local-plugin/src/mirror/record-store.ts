@@ -24,8 +24,9 @@
  * @module dsh-waypoint/mirror/record-store
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { writeTextAtomic } from './atomic-write.ts'
 
 /** Where a load ended up, so the owner can tell "first run" from "unreadable". */
 export interface MirrorRecordLoad<T> {
@@ -173,10 +174,7 @@ export class MirrorRecordStore {
     this.#options.beforeWrite?.()
     const text = `${JSON.stringify(snapshot, (key, value) => (key === 'replayWindow' ? undefined : value), 2)}\n`
     const task = this.#saveQueue.then(async () => {
-      await mkdir(this.#options.stateDir, { recursive: true })
-      const temp = `${this.recordPath}.${randomUUID()}.tmp`
-      await writeFile(temp, text, { mode: 0o600 })
-      await rename(temp, this.recordPath)
+      await writeTextAtomic(this.recordPath, text, 0o600)
     })
     this.#saveQueue = task.then(() => undefined, () => undefined)
     await task

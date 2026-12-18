@@ -43,24 +43,32 @@ export function isIpv4LoopbackLiteral(value: string): boolean {
     && parts.every(part => /^(0|[1-9]\d{0,2})$/u.test(part) && Number(part) <= 255)
 }
 
-/** Whether this machine can bind any port on one loopback address right now. */
-async function canBind(host: string): Promise<boolean> {
-  return await new Promise<boolean>(resolve => {
+/**
+ * Whether one loopback port can be bound right now.
+ *
+ * This is the single bindability probe shared by endpoint allocation and the
+ * port-forward planner. It is a snapshot, not a reservation: another process
+ * can take the port before `ssh` binds it, which is why the forward caller
+ * still handles a lost bind race.
+ */
+export async function portIsFree(port: number, host: string): Promise<boolean> {
+  return await new Promise<boolean>(resolvePromise => {
     const server = createServer()
     let settled = false
     const finish = (value: boolean): void => {
       if (settled) return
       settled = true
       server.removeAllListeners()
-      if (!server.listening) {
-        resolve(value)
-        return
-      }
-      server.close(() => resolve(value))
+      server.close(() => resolvePromise(value))
     }
-    server.once('error', () => finish(false))
-    server.listen(0, host, () => finish(true))
+    server.once('error', () => { finish(false) })
+    server.listen(port, host, () => { finish(true) })
   })
+}
+
+/** Whether this machine can bind any port on one loopback address right now. */
+async function canBind(host: string): Promise<boolean> {
+  return await portIsFree(0, host)
 }
 
 /**

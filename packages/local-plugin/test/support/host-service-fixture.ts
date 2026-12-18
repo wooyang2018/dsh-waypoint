@@ -193,8 +193,9 @@ export async function hostServiceFixture(overrides: {
   const startForward = overrides.startForward ?? (async (options: PortForwardOptions) => {
     let stops = 0
     const child = {
-      localHosts: options.forwards.map(forward => forward.localHost),
-      localPorts: options.forwards.map(forward => forward.localPort),
+      localHost: options.forward.localHost,
+      localPort: options.forward.localPort,
+      bindHost: options.forward.bindHost ?? options.forward.localHost,
       pid: 4_243,
       stderr: '',
       stop: async () => { stops += 1 },
