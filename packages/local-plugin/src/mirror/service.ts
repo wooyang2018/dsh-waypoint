@@ -9542,8 +9542,9 @@ export class RemoteMirrorService {
       workspaces: loaded.records.workspaces as MirrorState['workspaces'],
       testHidden: loaded.records.testHidden as MirrorState['testHidden'],
     }
-    // The replay tables live only in their own sidecar; `#adoptWindows` is what
-    // reads them, and a record never carries one.
+    // New writes keep replay tables in their sidecar only. `#adoptWindows`
+    // reads that file, while preserving a legacy embedded table already present
+    // on a record loaded from an older `mirrors.json`.
     await this.#adoptWindows()
   }
 

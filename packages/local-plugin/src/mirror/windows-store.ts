@@ -27,9 +27,9 @@
  * @module dsh-waypoint/mirror/windows-store
  */
 
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { writeTextAtomic } from './atomic-write.ts'
 
 /** Format version of `mirror-windows.json`; a different one is not read. */
 export const WINDOWS_VERSION = 1
@@ -112,12 +112,8 @@ export async function saveWindows(
   file: string,
   windows: Record<string, ReadonlyArray<readonly [number, number]>>,
 ): Promise<{ mode: number }> {
-  await mkdir(dirname(file), { recursive: true })
   const text = `${JSON.stringify({ version: WINDOWS_VERSION, windows }, null, 2)}\n`
-  const temp = `${file}.${randomUUID()}.tmp`
-  await writeFile(temp, text, { mode: WINDOWS_FILE_MODE })
-  await rename(temp, file)
-  return { mode: WINDOWS_FILE_MODE }
+  return { mode: await writeTextAtomic(file, text, WINDOWS_FILE_MODE) }
 }
 
 /** Whether a parsed JSON value is a plain object. */
