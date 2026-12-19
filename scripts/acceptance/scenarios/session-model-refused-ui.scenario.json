@@ -2,7 +2,6 @@
   "id": "session-model-refused-ui",
   "title": "A model picker showing the pre-switch catalog refuses a stale row with the localized sentence and records nothing",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

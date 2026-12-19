@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A scripted tool-use acceptance scenario covers the rc.4 Bash change.**
+  `bash-omitted-description` drives a mirrored Session through a model response
+  whose `bash` tool call carries no `description`, asserts the durable tool call
+  and successful result in the remote log, and checks the mirrored transcript
+  and a screenshot.
+
 - **Optional Security capabilities switches.** Settings → Remote development now
   exposes three profile-local switches for publishing remote port forwards,
   opening remote PTY terminals, and providing local model credentials to
@@ -13,10 +19,13 @@
 
 ### Changed
 
-- **The tested DSH baseline moves to `0.3.0-rc.3`.** The CI target, installation
-  defaults, support statements and lockfile follow rc.3, and the Cordis
-  dependency pin moves to `4.2.1` to match the runtime. Waypoint's protocol and
-  its supported DSH range are unchanged.
+- **The tested DSH baseline moves to `0.3.0-rc.4`.** The CI target, installation
+  defaults, support statements and lockfile follow rc.4; Cordis stays on `4.2.1`.
+  The adaptation probe now measures every replaceable service's stock shapes,
+  compares built `lib/` packages through their dependency roots with a non-empty
+  comparison count, and refuses shape mismatches before installing a patch.
+  Acceptance scenarios no longer pin a literal DSH release, so a baseline move
+  cannot turn unchanged scenarios into environment-invalid failures.
 
 ## 2.1.0
 

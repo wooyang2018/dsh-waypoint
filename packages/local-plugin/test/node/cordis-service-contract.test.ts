@@ -26,7 +26,7 @@ describe('cordis service replacement contract', () => {
       // Optional parameters so the double satisfies both the Host's own
       // declaration and the bare call this contract case makes.
       summary(_sessionId?: SessionId, _seq?: number) { return 'original' },
-      async diff(_sessionId?: SessionId, _seq?: number) { return 'original' },
+      async diff(_sessionId?: SessionId, _seq?: number, _index?: number, _signal?: AbortSignal) { return 'original' },
     }
     root.provide('workspaceChanges', original)
 
@@ -75,7 +75,7 @@ describe('cordis service replacement contract', () => {
     const root = new Context()
     const original = {
       summary(_sessionId?: SessionId, _seq?: number) { return 'original' },
-      async diff(_sessionId?: SessionId, _seq?: number) { return 'original' },
+      async diff(_sessionId?: SessionId, _seq?: number, _index?: number, _signal?: AbortSignal) { return 'original' },
     }
     root.provide('workspaceChanges', original)
 

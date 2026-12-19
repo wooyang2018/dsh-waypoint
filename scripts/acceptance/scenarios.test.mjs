@@ -260,3 +260,24 @@ test('every class a scenario selects is still built by the plugin', () => {
       + 'Update the scenario (and its lock) or restore the class.',
   )
 })
+
+test('scenarios do not hard-code a DSH release they were written against', () => {
+  // `env.certify` compares the host against `requires.dshVersion` when a
+  // scenario declares it. Pinning a literal rc there made every baseline move
+  // fail certification on about fifty unchanged scenarios; the manifest's own
+  // DSH devDependency is the one baseline. `$dshTarget` stays allowed for a
+  // scenario that wants the marker explicitly expanded.
+  const pinned = scenarioFiles().flatMap((path) => {
+    /** @type {{ requires?: { dshVersion?: unknown } }} */
+    const scenario = JSON.parse(readFileSync(path, 'utf8'))
+    const dshVersion = scenario.requires?.dshVersion
+    if (dshVersion === undefined || dshVersion === '$dshTarget') return []
+    return [`${path.split(/[\\/]/u).at(-1) ?? path}: ${JSON.stringify(dshVersion)}`]
+  })
+  assert.deepEqual(
+    pinned,
+    [],
+    'a scenario may omit requires.dshVersion or use $dshTarget, never a literal release: '
+      + pinned.join('; '),
+  )
+})

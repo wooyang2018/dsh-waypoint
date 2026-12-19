@@ -61,7 +61,7 @@ describe('remote DSH version selection', () => {
   })
 
   it('falls back when the local runtime version is unknown', () => {
-    assert.equal(resolveRemoteDshVersion('', undefined), '0.3.0-rc.3')
+    assert.equal(resolveRemoteDshVersion('', undefined), '0.3.0-rc.4')
   })
 })
 

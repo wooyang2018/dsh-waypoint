@@ -46,7 +46,8 @@ import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { classifyDirectory, toPosix } from '../mirror/anchor-path.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { REQUIRED_SUBPROCESS_METHODS, SUBPROCESS_SIGNATURES } from './patch-contract.ts'
 
 /** Environment entries forwarded to the remote Git process. */
 const FORWARDED_ENV = /^(GIT_|LC_ALL$)/
@@ -233,7 +234,12 @@ export function installRemoteSubprocess(
     return remoteHandle(hosts, context, spec)
   }
 
-  return replaceMethods(service as unknown as object, { spawn })
+  return installReplacements(
+    service as unknown as object,
+    { spawn },
+    SUBPROCESS_SIGNATURES,
+    REQUIRED_SUBPROCESS_METHODS,
+  )
 }
 
 /**

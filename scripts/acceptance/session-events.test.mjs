@@ -5,7 +5,13 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { countContinuations, countPrompts, continuationSummary } from './session-events.mjs'
+import {
+  countBashCallsWithoutDescription,
+  countContinuations,
+  countPrompts,
+  continuationSummary,
+  toolResultCounts,
+} from './session-events.mjs'
 
 /** One failed turn as DSH logs a dropped stream after an attempt was recorded. */
 const FAILED_TURN = [
@@ -75,4 +81,28 @@ test('an error ending without a structured code is still an error with no code',
   ])
   assert.equal(summary.lastTurnEndKind, 'error')
   assert.equal(summary.lastTurnEndError, null)
+})
+
+test('tool use pairs calls with results by call id and counts errors', () => {
+  const counts = toolResultCounts([
+    { seq: 0, type: 'tool/call', data: { callId: 'c1', name: 'bash', arguments: '{"command":"printf ok"}' } },
+    { seq: 1, type: 'tool/result', data: { message: { toolCallId: 'c1', isError: false } } },
+    { seq: 2, type: 'tool/call', data: { callId: 'c2', name: 'bash', arguments: '{"command":"false"}' } },
+    { seq: 3, type: 'tool/result', data: { message: { toolCallId: 'c2', isError: true } } },
+    { seq: 4, type: 'tool/call', data: { callId: 'c3', name: 'read_file', arguments: '{}' } },
+  ])
+  assert.deepEqual(counts, {
+    bash: { toolCalls: 2, toolResults: 2, toolErrors: 1 },
+    read_file: { toolCalls: 1, toolResults: 0, toolErrors: 0 },
+  })
+})
+
+test('diagnoses the rc.4 bash omit-description call shape from durable arguments', () => {
+  const events = [
+    { seq: 0, type: 'tool/call', data: { callId: 'c1', name: 'bash', arguments: '{"command":"printf ok"}' } },
+    { seq: 1, type: 'tool/call', data: { callId: 'c2', name: 'bash', arguments: '{"command":"printf ok","description":""}' } },
+    { seq: 2, type: 'tool/call', data: { callId: 'c3', name: 'bash', arguments: 'not-json' } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c4', name: 'pwsh', arguments: '{"command":"echo ok"}' } },
+  ]
+  assert.equal(countBashCallsWithoutDescription(events), 1)
 })

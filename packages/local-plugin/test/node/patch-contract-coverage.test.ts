@@ -108,6 +108,43 @@ import { installRemoteWorkingDirectory } from '../../src/remote/working-director
 import { installRemoteWorkspaceChanges } from '../../src/remote/workspace-changes.ts'
 import { installRemoteWorkspaceRename } from '../../src/remote/workspace-rename.ts'
 import { installRemoteSandboxPolicy } from '../../src/remote/sandbox-policy.ts'
+import * as CONTRACT from '../../src/remote/patch-contract.ts'
+
+/** Signature tables by service, matching the adapter surface names. */
+const SIGNATURE_TABLES_BY_SERVICE_MAP: Readonly<Record<string, Readonly<Record<string, { arity: number; returnsPromise?: boolean }>>>> = {
+  workspaceFiles: CONTRACT.WORKSPACE_FILE_METHOD_SIGNATURES,
+  terminalController: CONTRACT.TERMINAL_CONTROLLER_METHOD_SIGNATURES,
+  sessionController: {
+    ...CONTRACT.SESSION_CONTROLLER_QUEUE_SIGNATURES,
+    ...CONTRACT.SESSION_CONTROLLER_RENAME_SIGNATURES,
+    ...CONTRACT.SESSION_CONTROLLER_FORK_SIGNATURES,
+    ...CONTRACT.SESSION_CONTROLLER_MODEL_SIGNATURES,
+    ...CONTRACT.SESSION_CONTROLLER_PATH_SIGNATURES,
+  },
+  sessionSkillCatalog: CONTRACT.SKILL_CATALOG_METHOD_SIGNATURES,
+  workspaceRegistry: CONTRACT.WORKSPACE_REGISTRY_METHOD_SIGNATURES,
+  workspaceController: CONTRACT.WORKSPACE_CONTROLLER_RENAME_SIGNATURES,
+  approval: CONTRACT.APPROVAL_POLICY_SIGNATURES,
+  userQuestions: CONTRACT.USER_QUESTIONS_SIGNATURES,
+  commands: CONTRACT.COMMAND_SIGNATURES,
+  fileReferences: CONTRACT.FILE_REFERENCE_METHOD_SIGNATURES,
+  goals: CONTRACT.GOAL_SIGNATURES,
+  agentTeams: CONTRACT.AGENT_TEAM_SIGNATURES,
+  jobController: CONTRACT.JOB_CONTROLLER_SIGNATURES,
+  subagents: CONTRACT.SUBAGENT_SIGNATURES,
+  messageFeedback: CONTRACT.MESSAGE_FEEDBACK_SIGNATURES,
+  sessionFeedback: CONTRACT.SESSION_FEEDBACK_SIGNATURES,
+  sessionToolResults: CONTRACT.TOOL_RESULT_SIGNATURES,
+  agentPresets: CONTRACT.AGENT_PRESET_SIGNATURES,
+  permissionPresets: CONTRACT.PERMISSION_PRESET_SIGNATURES,
+  workingDirectory: CONTRACT.WORKING_DIRECTORY_SIGNATURES,
+  sandboxPolicy: CONTRACT.SANDBOX_POLICY_SIGNATURES,
+  fs: CONTRACT.FS_METHOD_SIGNATURES,
+  subprocess: CONTRACT.SUBPROCESS_SIGNATURES,
+  sandbox: CONTRACT.SANDBOX_SIGNATURES,
+  workspaceChanges: CONTRACT.WORKSPACE_CHANGES_SIGNATURES,
+}
+
 
 /**
  * A stand-in for a Host service method.
@@ -131,7 +168,12 @@ function sentinel(name: string): (...args: unknown[]) => never {
  * declared shape is only name-checked, so its double's arity is never read.
  */
 function serviceDouble(names: readonly string[], service?: string): Record<string, unknown> {
-  const declared = service === undefined ? undefined : STOCK_SHAPES_UNDER_TEST[service]
+  const declared = service === undefined
+    ? undefined
+    : {
+        ...(STOCK_SHAPES_UNDER_TEST[service] ?? {}),
+        ...(SIGNATURE_TABLES_BY_SERVICE_MAP[service] ?? {}),
+      }
   const bag: Record<string, unknown> = {}
   for (const name of names) {
     const shape = declared?.[name]

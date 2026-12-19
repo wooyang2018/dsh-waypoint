@@ -41,7 +41,8 @@ import type { RemoteHostsService } from '../service.ts'
 import { classifyDirectory, isRemoteAbsolute } from '../mirror/anchor-path.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import type { PathAttributionPort, SessionRoutingPort } from '../mirror/contracts.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { REQUIRED_WORKING_DIRECTORY_METHODS, WORKING_DIRECTORY_SIGNATURES } from './patch-contract.ts'
 
 /** One service that can tell this adapter which host owns a Session's directory. */
 type MirrorWorkspace = { hostId: string; remoteRoot: string; anchor: string }
@@ -384,7 +385,7 @@ export function installRemoteWorkingDirectory(
     }
   }
 
-  const restore = replaceMethods(service as unknown as object, {
+  const restore = installReplacements(service as unknown as object, {
     // `get` delegates: the projection is the mirror's record of the remote's own
     // commit, so rewriting it here would be the second writer §"WHY IT WRITES NO
     // PROJECTION" rules out. It is still replaced because this adapter owns the
@@ -393,7 +394,7 @@ export function installRemoteWorkingDirectory(
     get: (session: Session) => original.get(session),
     ensure,
     set,
-  })
+  }, WORKING_DIRECTORY_SIGNATURES, REQUIRED_WORKING_DIRECTORY_METHODS, { allowAsyncOverSync: ['ensure', 'set'] })
   // Both tables are keyed by Session id, and a Session id is never reused — but the
   // entry outlives the Session anyway, because nothing removes it when a Session is
   // deleted. Uninstalling the plugin is the only moment this module knows it will

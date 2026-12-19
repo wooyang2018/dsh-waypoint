@@ -2,7 +2,6 @@
   "id": "host-restart-nohup",
   "title": "Restart remote DSH on a nohup deployment replaces the process instead of refusing",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "singleProcess": true,

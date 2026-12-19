@@ -35,6 +35,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { LocalError } from '../errors.ts'
 import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { checkPatchContract, checkReplacementShape, checkStockShape, REQUIRED_WORKSPACE_REGISTRY_METHODS, WORKSPACE_REGISTRY_METHOD_SIGNATURES, type PatchContractReport, type ReplacementShapeMismatch } from './patch-contract.ts'
+import { checkReplacementSurface } from './install.ts'
 
 interface ArchiveOptions {
   readonly stopActivity?: boolean
@@ -110,7 +111,7 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
   const originalArchive = registry.archiveSession.bind(registry)
   const originalUnarchive = registry.unarchiveSession.bind(registry)
 
-  registry.archiveSession = async (sessionId, options) => {
+  const replacementArchive = async (sessionId: SessionId, options?: ArchiveOptions): Promise<void> => {
     const id = String(sessionId)
     // The plugin's own cleanup archives (a removed workspace, a pruned subagent,
     // a test-hidden mirror) must never reach the remote: no option on this call
@@ -180,7 +181,7 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
     await originalArchive(sessionId, options)
   }
 
-  registry.unarchiveSession = async sessionId => {
+  const replacementUnarchive = async (sessionId: SessionId): Promise<void> => {
     const id = String(sessionId)
     if (mirrors.isLocalOnlyUnarchive(id)) {
       await originalUnarchive(sessionId)
@@ -246,6 +247,18 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
       ctx.logger.warn('dsh-waypoint: could not remount %s after unarchive: %s', id, String(error))
     }
   }
+
+  const replacements = { archiveSession: replacementArchive, unarchiveSession: replacementUnarchive }
+  if (!checkReplacementSurface(
+    registry as unknown as object,
+    replacements,
+    WORKSPACE_REGISTRY_METHOD_SIGNATURES,
+    REQUIRED_WORKSPACE_REGISTRY_METHODS,
+    { allowAsyncOverSync: ['archiveSession', 'unarchiveSession'] },
+  ).active) return () => {}
+
+  registry.archiveSession = replacementArchive
+  registry.unarchiveSession = replacementUnarchive
 
   const installed: Record<string, unknown> = {
     archiveSession: registry.archiveSession,

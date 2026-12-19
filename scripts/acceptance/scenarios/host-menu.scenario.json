@@ -2,7 +2,6 @@
   "id": "host-menu",
   "title": "The host overflow menu offers the deliberate actions, and Remove host arms instead of firing",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

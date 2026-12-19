@@ -2,7 +2,6 @@
   "id": "session-create",
   "title": "A remote Session created on a real host is mirrored into the local Host",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "pluginConfig": {
@@ -20,8 +19,7 @@
         "pidAlive": true,
         "agentVersion": {
           "matches": "^$buildBase"
-        },
-        "dshVersion": "$dshTarget"
+        }
       }
     },
     {

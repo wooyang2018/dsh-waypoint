@@ -2,7 +2,6 @@
   "id": "model-selection-refused",
   "title": "A model the remote host will not serve is refused as that refusal, and nothing is recorded for it",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "pluginConfig": {

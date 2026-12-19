@@ -48,7 +48,8 @@ import type { RemoteFileReferenceCandidate } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { FILE_REFERENCE_METHOD_SIGNATURES, REQUIRED_FILE_REFERENCE_METHODS } from './patch-contract.ts'
 
 /**
  * The slice of the Host's `fileReferences` service this adapter replaces.
@@ -190,7 +191,13 @@ export function installRemoteFileReferences(
     }
   }
 
-  return replaceMethods(service as unknown as object, { remoteList })
+  return installReplacements(
+    service as unknown as object,
+    { remoteList },
+    FILE_REFERENCE_METHOD_SIGNATURES,
+    REQUIRED_FILE_REFERENCE_METHODS,
+    { allowAsyncOverSync: ['remoteList'] },
+  )
 }
 
 /**

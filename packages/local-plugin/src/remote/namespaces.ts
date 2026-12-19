@@ -57,6 +57,16 @@ import {
   REQUIRED_SESSION_FORK_METHODS,
   REQUIRED_SUBAGENT_METHODS,
   REQUIRED_TOOL_RESULT_METHODS,
+  AGENT_PRESET_SIGNATURES,
+  AGENT_TEAM_SIGNATURES,
+  GOAL_SIGNATURES,
+  JOB_CONTROLLER_SIGNATURES,
+  MESSAGE_FEEDBACK_SIGNATURES,
+  PERMISSION_PRESET_SIGNATURES,
+  SESSION_CONTROLLER_PATH_SIGNATURES,
+  SESSION_FEEDBACK_SIGNATURES,
+  SUBAGENT_SIGNATURES,
+  TOOL_RESULT_SIGNATURES,
 } from './patch-contract.ts'
 
 /** One goal revision reference, as the service passes it around. */
@@ -376,10 +386,11 @@ export function installMirroredGoals(ctx: Context, mirrors: ForwardingPort): () 
   }
 
   const shapes = checkReplacementShape(goals as unknown as object, replacements)
-  if (shapes.length > 0) {
+  const stockShapes = checkStockShape(goals as unknown as object, GOAL_SIGNATURES)
+  if (shapes.length > 0 || stockShapes.length > 0) {
     ctx.logger.warn(
       'dsh-waypoint: goal forwarding is inactive (a replaced method changed shape: %s); a mirrored Session writes goals locally',
-      shapes.map(item => `${item.method} (stock ${item.stock}, replacement ${item.replacement})`).join(', '),
+      [...stockShapes.map(item => item.method), ...shapes.map(item => `${item.method} (stock ${item.stock}, replacement ${item.replacement})`)].join(', '),
     )
     return () => {}
   }
@@ -405,6 +416,10 @@ export function installMirroredTeamMode(ctx: Context, mirrors: ForwardingPort): 
     return () => {}
   }
   const original = teams.setEnabled.bind(teams)
+  if (checkStockShape(teams as unknown as object, AGENT_TEAM_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: Team-mode forwarding is inactive (agentTeams.setEnabled changed shape); a mirrored Session toggles Team locally')
+    return () => {}
+  }
   return replaceMethods(teams as unknown as object, {
     setEnabled: async (agent: unknown, enabled: boolean, signal?: AbortSignal) => {
       const sessionId = sessionIdOf(agent)
@@ -443,6 +458,10 @@ export function installMirroredJobs(ctx: Context, mirrors: ForwardingPort & Sess
     list: controller.list.bind(controller),
     follow: controller.follow.bind(controller),
     kill: controller.kill.bind(controller),
+  }
+  if (checkStockShape(controller as unknown as object, JOB_CONTROLLER_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: job forwarding is inactive (jobController changed shape); a mirrored Session shows an empty roster')
+    return () => {}
   }
   return replaceMethods(controller as unknown as object, {
     list: (request: { readonly sessionId: string }, signal: AbortSignal) =>
@@ -504,6 +523,10 @@ export function installMirroredSubagentControl(
     prompt: subagents.prompt.bind(subagents),
     interruptByUser: subagents.interruptByUser.bind(subagents),
     startActivation: subagents.startActivation.bind(subagents),
+  }
+  if (checkStockShape(subagents as unknown as object, SUBAGENT_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: subagent control is inactive (subagents changed shape); a mirrored Session accepts local control')
+    return () => {}
   }
   /**
    * Whether a child Session belongs to a mirror.
@@ -629,6 +652,10 @@ export function installMirroredMessageFeedback(
     put: feedback.put.bind(feedback),
     delete: feedback.delete.bind(feedback),
   }
+  if (checkStockShape(feedback as unknown as object, MESSAGE_FEEDBACK_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: feedback forwarding is inactive (messageFeedback changed shape); a mirrored Session writes feedback into the local log')
+    return () => {}
+  }
   return replaceMethods(feedback as unknown as object, {
     put: (request: {
       readonly sessionId: string
@@ -689,6 +716,10 @@ export function installMirroredSessionFeedback(
     return () => {}
   }
   const original = feedback.record.bind(feedback)
+  if (checkStockShape(feedback as unknown as object, SESSION_FEEDBACK_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: session-feedback forwarding is inactive (sessionFeedback.record changed shape); a mirrored Session writes feedback into the local log')
+    return () => {}
+  }
   return replaceMethods(feedback as unknown as object, {
     record: (request: {
       readonly sessionId: string
@@ -728,6 +759,10 @@ export function installMirroredToolResultStream(ctx: Context, mirrors: SessionRo
     return () => {}
   }
   const original = results.watch.bind(results)
+  if (checkStockShape(results as unknown as object, TOOL_RESULT_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: live tool-result refusal is inactive (sessionToolResults.watch changed shape); a mirrored Session waits on a stream it cannot fill')
+    return () => {}
+  }
   /** A stream the gateway can open and find already finished. */
   const ended = (): AsyncIterable<never> => ({
     [Symbol.asyncIterator]: () => ({
@@ -789,6 +824,10 @@ export function installMirroredAgentPreset(
     return () => {}
   }
   const original = presets.select.bind(presets)
+  if (checkStockShape(presets as unknown as object, AGENT_PRESET_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: agent-preset forwarding is inactive (agentPresets.select changed shape); a mirrored Session records its preset locally')
+    return () => {}
+  }
   return replaceMethods(presets as unknown as object, {
     select: async (agent: unknown, preset: string) => {
       const sessionId = sessionIdOf(agent)
@@ -1063,6 +1102,10 @@ export function installMirroredPermissionPreset(
     return () => {}
   }
   const original = presets.set.bind(presets)
+  if (checkStockShape(presets as unknown as object, PERMISSION_PRESET_SIGNATURES).length > 0) {
+    ctx.logger.warn('dsh-waypoint: permission-preset forwarding is inactive (permissionPresets.set changed shape); a mirrored Session records its preset locally')
+    return () => {}
+  }
   return replaceMethods(presets as unknown as object, {
     set: (session: unknown, name: string) => {
       const sessionId = sessionIdOf(session)
@@ -1104,7 +1147,14 @@ export function installMirroredPathOpening(ctx: Context, mirrors: PathAttributio
   const controller = ctx.get('sessionController') as unknown as SessionControllerPathLike | undefined
   if (controller === undefined) return () => {}
   const replacements: Record<string, unknown> = {}
-  if (typeof controller.openWorkspacePath === 'function') {
+  const pathShape = checkStockShape(controller as unknown as object, SESSION_CONTROLLER_PATH_SIGNATURES)
+  if (pathShape.length > 0) {
+    ctx.logger.warn(
+      'dsh-waypoint: native path-opening refusal is inactive (the optional path methods changed shape: %s)',
+      pathShape.map(item => item.method).join(', '),
+    )
+  }
+  if (!pathShape.some(item => item.method === 'openWorkspacePath') && typeof controller.openWorkspacePath === 'function') {
     const original = controller.openWorkspacePath.bind(controller)
     replacements.openWorkspacePath = async (request: { readonly path: string }, signal: AbortSignal) => {
       const owner = pathOwnerOf(mirrors, request.path)
@@ -1117,7 +1167,7 @@ export function installMirroredPathOpening(ctx: Context, mirrors: PathAttributio
       return await original(request, signal)
     }
   }
-  if (typeof controller.workspacePathApplications === 'function') {
+  if (!pathShape.some(item => item.method === 'workspacePathApplications') && typeof controller.workspacePathApplications === 'function') {
     const original = controller.workspacePathApplications.bind(controller)
     replacements.workspacePathApplications = async (request: { readonly path: string }, signal: AbortSignal) => {
       if (pathOwnerOf(mirrors, request.path) !== undefined) {

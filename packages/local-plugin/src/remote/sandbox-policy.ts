@@ -27,8 +27,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
-import { replaceMethods } from './install.ts'
-import { checkPatchContract, REQUIRED_SANDBOX_POLICY_METHODS } from './patch-contract.ts'
+import { checkReplacementSurface, replaceMethods } from './install.ts'
+import { checkPatchContract, REQUIRED_SANDBOX_POLICY_METHODS, SANDBOX_POLICY_SIGNATURES } from './patch-contract.ts'
 
 /** The slice of `ctx.sandboxPolicy` this installer replaces. */
 interface SandboxPolicyLike {
@@ -75,5 +75,8 @@ export function installRemoteSandboxPolicy(ctx: Context, mirrors: PathAttributio
     return policy
   }
 
+  if (!checkReplacementSurface(service as unknown as object, { resolve }, SANDBOX_POLICY_SIGNATURES, REQUIRED_SANDBOX_POLICY_METHODS).active) {
+    return () => {}
+  }
   return replaceMethods(service as unknown as object, { resolve })
 }

@@ -31,7 +31,9 @@ import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 import {
   checkPatchContract,
+  checkStockShape,
   REQUIRED_SESSION_CONTROLLER_RENAME_METHODS,
+  SESSION_CONTROLLER_RENAME_SIGNATURES,
   type PatchContractReport,
 } from './patch-contract.ts'
 
@@ -62,7 +64,11 @@ interface SessionControllerLike {
  * @returns whether `rename` is present and callable.
  */
 export function checkRenameContract(controller: object): PatchContractReport {
-  return checkPatchContract(controller, REQUIRED_SESSION_CONTROLLER_RENAME_METHODS)
+  const report = checkPatchContract(controller, REQUIRED_SESSION_CONTROLLER_RENAME_METHODS)
+  if (!report.active) return report
+  const moved = checkStockShape(controller, SESSION_CONTROLLER_RENAME_SIGNATURES)
+  if (moved.length === 0) return report
+  return { active: false, missing: moved.map(item => ({ method: item.method, reason: 'shape' as const })) }
 }
 
 /**

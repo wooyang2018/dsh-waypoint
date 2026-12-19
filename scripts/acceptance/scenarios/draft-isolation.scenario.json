@@ -2,7 +2,6 @@
   "id": "draft-isolation",
   "title": "An unsent draft belongs to one Session: switching away hides it, switching back restores it",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

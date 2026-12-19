@@ -2,7 +2,6 @@
   "id": "settings-workspaces",
   "title": "The Settings workspace row explains, syncs, restores, renames and removes a remote registration",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {
@@ -23,8 +22,7 @@
         "pidAlive": true,
         "agentVersion": {
           "matches": "^$buildBase"
-        },
-        "dshVersion": "$dshTarget"
+        }
       }
     },
     {

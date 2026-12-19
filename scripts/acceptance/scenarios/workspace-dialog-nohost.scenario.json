@@ -2,7 +2,6 @@
   "id": "workspace-dialog-nohost",
   "title": "With no connected host the create dialog still opens and offers the way out",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "noHost": true,

@@ -2,7 +2,6 @@
   "id": "host-restart-recovery",
   "title": "A remote DSH that restarts under a connected host is rediscovered and reconnected",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": false,
     "driver": "host",
     "singleProcess": true,

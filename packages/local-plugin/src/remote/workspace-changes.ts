@@ -36,7 +36,8 @@ import type { RemoteWorkspaceChangesSummary, RemoteWorkspaceFileDiff } from '@ds
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteChangeTarget } from '../mirror/types.ts'
 import type { ForwardingPort } from '../mirror/contracts.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { REQUIRED_WORKSPACE_CHANGES_METHODS, WORKSPACE_CHANGES_SIGNATURES } from './patch-contract.ts'
 import { outdatedAgent } from './namespace-policy.ts'
 
 /** Cached summaries; one entry per `(localSessionId, turn)`. */
@@ -227,7 +228,13 @@ export function installRemoteWorkspaceChanges(
     }
   }
 
-  return replaceMethods(service as unknown as object, { summary, diff })
+  return installReplacements(
+    service as unknown as object,
+    { summary, diff },
+    WORKSPACE_CHANGES_SIGNATURES,
+    REQUIRED_WORKSPACE_CHANGES_METHODS,
+    { allowAsyncOverSync: ['diff'] },
+  )
 }
 
 /** Keep the exported service type referenced for readers of this module. */

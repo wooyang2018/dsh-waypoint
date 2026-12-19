@@ -516,6 +516,7 @@ export function parseSignatureTables(source) {
 export const SIGNATURE_TABLES_BY_SERVICE = {
   workspaceFiles: ['WORKSPACE_FILE_METHOD_SIGNATURES'],
   terminalController: ['TERMINAL_CONTROLLER_METHOD_SIGNATURES'],
+  sessionSkillCatalog: ['SKILL_CATALOG_METHOD_SIGNATURES'],
   sessionController: [
     'SESSION_CONTROLLER_QUEUE_SIGNATURES',
     'SESSION_CONTROLLER_RENAME_SIGNATURES',
@@ -525,10 +526,35 @@ export const SIGNATURE_TABLES_BY_SERVICE = {
   workspaceRegistry: ['WORKSPACE_REGISTRY_METHOD_SIGNATURES'],
   workspaceController: ['WORKSPACE_CONTROLLER_RENAME_SIGNATURES'],
   fileReferences: ['FILE_REFERENCE_METHOD_SIGNATURES'],
-  sessionSkillCatalog: ['SKILL_CATALOG_METHOD_SIGNATURES'],
   approval: ['APPROVAL_POLICY_SIGNATURES'],
   userQuestions: ['USER_QUESTIONS_SIGNATURES'],
   commands: ['COMMAND_SIGNATURES'],
+  goals: ['GOAL_SIGNATURES'],
+  agentTeams: ['AGENT_TEAM_SIGNATURES'],
+  jobController: ['JOB_CONTROLLER_SIGNATURES'],
+  subagents: ['SUBAGENT_SIGNATURES'],
+  messageFeedback: ['MESSAGE_FEEDBACK_SIGNATURES'],
+  sessionFeedback: ['SESSION_FEEDBACK_SIGNATURES'],
+  sessionToolResults: ['TOOL_RESULT_SIGNATURES'],
+  agentPresets: ['AGENT_PRESET_SIGNATURES'],
+  permissionPresets: ['PERMISSION_PRESET_SIGNATURES'],
+  workingDirectory: ['WORKING_DIRECTORY_SIGNATURES'],
+  sandboxPolicy: ['SANDBOX_POLICY_SIGNATURES'],
+  fs: ['FS_METHOD_SIGNATURES'],
+  subprocess: ['SUBPROCESS_SIGNATURES'],
+  sandbox: ['SANDBOX_SIGNATURES'],
+  workspaceChanges: ['WORKSPACE_CHANGES_SIGNATURES'],
+}
+
+/**
+ * Signature tables for optional methods: compared only when the method exists.
+ *
+ * A release that has dropped the optional surface is not a mismatch. A release
+ * that still exposes it under another call shape is reported like any required
+ * shape mismatch.
+ */
+export const OPTIONAL_SIGNATURE_TABLES_BY_SERVICE = {
+  sessionController: ['SESSION_CONTROLLER_PATH_SIGNATURES'],
 }
 
 /**
@@ -615,6 +641,21 @@ export function expectedShapesForService(tables, service) {
 }
 
 /**
+ * Shape declarations for methods a service may omit.
+ *
+ * @param {Record<string, Record<string, { arity: number, returnsPromise?: boolean }>>} tables Parsed tables.
+ * @param {string} service Service name.
+ * @returns {Record<string, { arity: number, returnsPromise?: boolean }>} Optional method shapes.
+ */
+export function optionalShapesForService(tables, service) {
+  /** @type {Record<string, { arity: number, returnsPromise?: boolean }>} */
+  const shapes = {}
+  const names = /** @type {Record<string, string[]>} */ (OPTIONAL_SIGNATURE_TABLES_BY_SERVICE)[service] ?? []
+  for (const name of names) Object.assign(shapes, tables[name] ?? {})
+  return shapes
+}
+
+/**
  * Compare declared stock shapes against the shapes captured from a DSH release.
  *
  * @param {Record<string, { arity: number, returnsPromise?: boolean }>} expected Declared shapes.
@@ -669,7 +710,7 @@ export function hashTree(directory) {
       }
     }
   }
-  return hashes
+  return Object.fromEntries(Object.entries(hashes).sort(([left], [right]) => left.localeCompare(right)))
 }
 
 /**
@@ -677,12 +718,18 @@ export function hashTree(directory) {
  *
  * @param {string} oldModules Directory containing the old `@deepseek-ai` packages.
  * @param {string} newModules Directory containing the new ones.
- * @returns {{ differing: string[], missingInNew: string[], missingInOld: string[] }}
+ * @returns {{ compared: number, differing: string[], missingInNew: string[], missingInOld: string[] }}
  */
 export function compareLibs(oldModules, newModules) {
   const oldPackages = findInstalledPackages(oldModules)
   const newPackages = findInstalledPackages(newModules)
   const oldNames = Object.keys(oldPackages)
+  if (oldNames.length === 0 || Object.keys(newPackages).length === 0) {
+    throw new Error(
+      `compareLibs needs dependency roots containing node_modules, not a package scope directory: `
+      + `old=${String(oldNames.length)} package(s), new=${String(Object.keys(newPackages).length)} package(s)`,
+    )
+  }
   const newNames = new Set(Object.keys(newPackages))
   const oldSet = new Set(oldNames)
   /** @type {string[]} */
@@ -709,7 +756,7 @@ export function compareLibs(oldModules, newModules) {
     if (JSON.stringify(oldHash) !== JSON.stringify(newHash)) differing.push(name.replace('@deepseek-ai/', ''))
   }
   for (const name of newNames) if (!oldSet.has(name)) missingInOld.push(name.replace('@deepseek-ai/', ''))
-  return { differing, missingInNew, missingInOld }
+  return { compared: oldNames.length, differing, missingInNew, missingInOld }
 }
 
 /**

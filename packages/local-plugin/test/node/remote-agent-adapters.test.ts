@@ -106,12 +106,12 @@ describe('remote workspace files over the agent', () => {
     // sit in front of this and forward the raw wire JSON instead, which silently
     // put a string where every binary consumer expects bytes.
     const service: Record<string, unknown> = {
-      read: async () => { throw new Error('local read') },
-      readBytes: async () => { throw new Error('local bytes') },
-      stat: async () => { throw new Error('local stat') },
-      list: async () => { throw new Error('local list') },
-      changes: async function* () { yield { kind: 'ready' as const } },
-      search: async () => ({ matches: [] }),
+      read: async (_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) => { throw new Error('local read') },
+      readBytes: async (_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) => { throw new Error('local bytes') },
+      stat: async (_scope: unknown, _path: string, _signal?: AbortSignal) => { throw new Error('local stat') },
+      list: async (_scope: unknown, _path: string, _signal?: AbortSignal) => { throw new Error('local list') },
+      changes: async function* (_scope: unknown, _path: string, _signal?: AbortSignal) { yield { kind: 'ready' as const } },
+      search: async (_scope: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
     }
     const client = {
       async fileBytes(path: string) { return { absolutePath: path, version: 'v', bytes: 3, offset: 0, data: Buffer.from('abc').toString('base64'), eof: true } },
@@ -151,16 +151,16 @@ describe('remote workspace files over the agent', () => {
       let stockReads = 0
       const service = {
         async read(
-          _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
+          _scope: unknown, _path: string, _range: unknown, _signal: AbortSignal,
         ) {
           stockReads += 1
           return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true }
         },
-        async readBytes() { throw new Error('unused') },
-        async stat() { throw new Error('unused') },
-        async list() { throw new Error('unused') },
-        async changes() { throw new Error('unused') },
-        async search() { return { matches: [] } },
+        async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+        async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+        async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+        changes(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+        async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
       }
       const calls: string[] = []
       const client = {
@@ -216,11 +216,11 @@ describe('remote workspace files over the agent', () => {
       async read(_scope: unknown, path: string, _range?: unknown, _signal?: AbortSignal) {
         return { absolutePath: path }
       },
-      async readBytes() { throw new Error('unused') },
-      async stat() { throw new Error('unused') },
-      async list() { throw new Error('unused') },
-      async *changes() { throw new Error('unused') },
-      async search() { return { matches: [] } },
+      async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+      async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+      async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+      async *changes(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+      async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
     }
     const client = {
       async fileRead(remote: string) {
@@ -255,12 +255,12 @@ describe('remote workspace files over the agent', () => {
     // service has no own property for them. Restoring must delete our own
     // property (revealing the prototype method again), not pin a bound copy.
     class StockService {
-      async read() { return 'stock-read' }
-      async readBytes() { return 'stock-bytes' }
-      async stat() { return 'stock-stat' }
-      async list() { return 'stock-list' }
-      async *changes() { yield { kind: 'ready' as const } }
-      async search() { return { matches: [] } }
+      async read(_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) { return 'stock-read' }
+      async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { return 'stock-bytes' }
+      async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { return 'stock-stat' }
+      async list(_scope: unknown, _path: string, _signal?: AbortSignal) { return 'stock-list' }
+      async *changes(_scope: unknown, _path: string, _signal?: AbortSignal) { yield { kind: 'ready' as const } }
+      async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } }
     }
     const service = new StockService()
     assert.equal(Object.hasOwn(service, 'list'), false, 'precondition: stock methods are inherited')

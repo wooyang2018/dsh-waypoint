@@ -2,7 +2,6 @@
   "id": "permission-preset",
   "title": "Switching the permission preset in a mirrored Session reaches the host that enforces it",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

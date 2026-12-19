@@ -145,6 +145,106 @@ export function countQuestionResults(events) {
 }
 
 /**
+ * Count the `tool/call`/`tool/result` pairs for one named tool and the errors
+ * among them.
+ *
+ * The tool is named in the opening `tool/call`; its result carries only the
+ * matching `toolCallId` and `message.isError`. Pairing here lets a scenario
+ * assert that a tool actually ran and succeeded without parsing tool prose.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @param {string} toolName Tool name as DSH logs it.
+ * @returns {{ toolCalls: number, toolResults: number, toolErrors: number }} Counts for that tool.
+ */
+export function countToolResults(events, toolName) {
+  /** @type {Set<string>} */
+  const calls = new Set()
+  let toolCalls = 0
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/call') continue
+    const data = isRecord(event.data) ? event.data : {}
+    if (String(data.name ?? '') !== toolName) continue
+    toolCalls += 1
+    if (typeof data.callId === 'string' && data.callId !== '') calls.add(data.callId)
+  }
+  const results = new Set()
+  let toolErrors = 0
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/result') continue
+    const data = isRecord(event.data) ? event.data : {}
+    const message = isRecord(data.message) ? data.message : {}
+    const callId = typeof message.toolCallId === 'string' ? message.toolCallId : ''
+    if (callId === '' || !calls.has(callId)) continue
+    results.add(callId)
+    if (message.isError === true || isRecord(data.error)) toolErrors += 1
+  }
+  return { toolCalls, toolResults: results.size, toolErrors }
+}
+
+/**
+ * Tool call/result/error counts for every tool name in one snapshot.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {Record<string, { toolCalls: number, toolResults: number, toolErrors: number }>} Counts by tool name.
+ */
+export function toolResultCounts(events) {
+  /** @type {Record<string, { toolCalls: number, toolResults: number, toolErrors: number }>} */
+  const counts = {}
+  /** @type {Map<string, string>} */
+  const callTool = new Map()
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/call') continue
+    const data = isRecord(event.data) ? event.data : {}
+    const name = String(data.name ?? '')
+    if (name === '') continue
+    counts[name] ??= { toolCalls: 0, toolResults: 0, toolErrors: 0 }
+    counts[name].toolCalls += 1
+    if (typeof data.callId === 'string' && data.callId !== '') callTool.set(data.callId, name)
+  }
+  /** @type {Set<string>} */
+  const results = new Set()
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/result') continue
+    const data = isRecord(event.data) ? event.data : {}
+    const message = isRecord(data.message) ? data.message : {}
+    const callId = typeof message.toolCallId === 'string' ? message.toolCallId : ''
+    const name = callId === '' ? undefined : callTool.get(callId)
+    if (name === undefined || results.has(callId)) continue
+    results.add(callId)
+    counts[name] ??= { toolCalls: 0, toolResults: 0, toolErrors: 0 }
+    counts[name].toolResults += 1
+    if (message.isError === true || isRecord(data.error)) counts[name].toolErrors += 1
+  }
+  return counts
+}
+
+/**
+ * Count the logged `bash` calls whose arguments JSON omits `description`.
+ *
+ * rc.4 accepts a bash tool call without the model-supplied description; this reads
+ * the durable `tool/call.arguments` string instead of trusting the prompt text
+ * that asked the model to omit it.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {number} How many bash calls carry valid JSON arguments without `description`.
+ */
+export function countBashCallsWithoutDescription(events) {
+  let count = 0
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/call') continue
+    const data = isRecord(event.data) ? event.data : {}
+    if (String(data.name ?? '') !== 'bash') continue
+    try {
+      const args = JSON.parse(String(data.arguments ?? ''))
+      if (isRecord(args) && !('description' in args) && typeof args.command === 'string') count += 1
+    } catch {
+      // A malformed or truncated argument string is not evidence of this call shape.
+    }
+  }
+  return count
+}
+
+/**
  * The fields one scenario asserts about the newest `goal/change`.
  *
  * Deliberately the last event rather than a maximum: a goal's phase and counter

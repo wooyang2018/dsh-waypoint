@@ -2,7 +2,6 @@
   "id": "session-goal-rounds",
   "title": "A goal's automatic rounds reach the mirrored transcript, so its fold keeps counting instead of freezing",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "model": true,

@@ -63,7 +63,8 @@ import {
   type PathApi,
   type RemoteFileTarget,
 } from './remote-path.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { WORKSPACE_FILE_METHOD_SIGNATURES } from './patch-contract.ts'
 
 /** The two path namespaces one mirrored-workspace path is resolved in. */
 export interface RemotePathNamespaces {
@@ -191,7 +192,11 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  return replaceMethods(service as unknown as object, { read, readBytes, stat, list, changes, search })
+  return installReplacements(
+    service as unknown as object,
+    { read, readBytes, stat, list, changes, search },
+    WORKSPACE_FILE_METHOD_SIGNATURES,
+  )
 }
 
 interface WorkspaceFilesLike {

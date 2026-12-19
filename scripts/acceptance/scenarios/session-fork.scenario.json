@@ -2,7 +2,6 @@
   "id": "session-fork",
   "title": "Forking a mirrored Session from the sidebar cuts a child on the host",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

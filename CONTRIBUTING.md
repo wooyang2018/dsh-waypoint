@@ -4,7 +4,7 @@
 
 - [Node.js 22.19 or newer](https://nodejs.org/en/download)
 - pnpm 11.21.0 (the version declared by the workspace)
-- [Official DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.3`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) for the supported compatibility target
+- [Official DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) for the supported compatibility target
 
 Other DSH GUI plugins, forks, modified clients, non-DSH GUIs, and other DSH versions are outside the
 tested support matrix.
@@ -66,7 +66,7 @@ an issue will be closed without review.
 
 ## Pull requests
 
-- Keep changes focused and include tests where behavior changes. CI builds, typechecks, and tests against the DSH version in the workflow's `DSH_TARGET` (`0.3.0-rc.3`), re-pinning every DSH package each run; the real-host acceptance harness (`scripts/acceptance/`) runs locally, against a host you control.
+- Keep changes focused and include tests where behavior changes. CI builds, typechecks, and tests against the DSH version in the workflow's `DSH_TARGET` (`0.3.0-rc.4`), re-pinning every DSH package each run; the real-host acceptance harness (`scripts/acceptance/`) runs locally, against a host you control.
 - Reference the corresponding issue in the pull request description.
 - Run `pnpm typecheck` and `pnpm test` (the root scripts, not `-r`) before opening a PR; `pnpm verify`
   additionally builds the artifacts.

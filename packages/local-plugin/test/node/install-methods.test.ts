@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { replaceMethods } from '../../src/remote/install.ts'
+import { checkReplacementSurface, replaceMethods } from '../../src/remote/install.ts'
 
 describe('method installation', () => {
   it('restores an own-property method instead of deleting the slot', () => {
@@ -51,5 +51,38 @@ describe('method installation', () => {
     replaceMethods(service, { read: () => 'patched' }, name => missing.push(name))
     assert.deepEqual(missing, ['read'])
     assert.equal(Object.hasOwn(service, 'read'), false)
+  })
+})
+
+describe('method installation with stock shape checks', () => {
+  const signature = { greet: { arity: 1, returnsPromise: false } }
+
+  it('refuses an async replacement over a synchronous stock method unless the adapter declares the asymmetry', () => {
+    const service = { greet: (_value: string) => 'stock' }
+    const replacement = { greet: async (_value: string) => 'patched' }
+    assert.equal(checkReplacementSurface(service, replacement, signature, ['greet']).active, false)
+    assert.equal(
+      checkReplacementSurface(service, replacement, signature, ['greet'], { allowAsyncOverSync: ['greet'] }).active,
+      true,
+    )
+  })
+
+  it('does not require an optional method when it is absent and reports it when it changed shape', () => {
+    const absent = checkReplacementSurface(
+      { other: () => 'stock' },
+      {},
+      { optional: { arity: 2, returnsPromise: true } },
+      ['optional'],
+      { optional: ['optional'] },
+    )
+    assert.equal(absent.active, true)
+    const wrong = checkReplacementSurface(
+      { optional: () => 'stock' },
+      {},
+      { optional: { arity: 2, returnsPromise: true } },
+      ['optional'],
+      { optional: ['optional'] },
+    )
+    assert.equal(wrong.active, false)
   })
 })

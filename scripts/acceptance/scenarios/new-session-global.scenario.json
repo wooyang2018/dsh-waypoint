@@ -2,7 +2,6 @@
   "id": "new-session-global",
   "title": "The sidebar's global New session resolves to the mirrored workspace and stays remote-lazy",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

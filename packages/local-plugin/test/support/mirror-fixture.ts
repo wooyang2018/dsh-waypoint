@@ -211,28 +211,28 @@ export function provideSessionController(ctx: Context) {
     get(id: string): { seq: number; append(type: string, data: unknown): number } | undefined
   }
   const controller = {
-    async rename(request: { sessionId: string; title: string }) {
+    rename(request: { sessionId: string; title: string }): Promise<{ title: string; seq: number }> {
       calls.push({ sessionId: request.sessionId, title: request.title })
       const title = request.title.replace(/\s+/gu, ' ').trim()
       if (title === '') {
-        throw Object.assign(new Error('session title must contain visible characters'), {
+        return Promise.reject(Object.assign(new Error('session title must contain visible characters'), {
           name: 'RemoteError',
           isDSHRemoteError: true as const,
           code: 'session/title-invalid',
           details: { sessionId: request.sessionId },
-        })
+        }))
       }
       const session = store.get(request.sessionId)
       if (session === undefined) {
-        throw Object.assign(new Error(`session "${request.sessionId}" is not live in this store`), {
+        return Promise.reject(Object.assign(new Error(`session "${request.sessionId}" is not live in this store`), {
           name: 'RemoteError',
           isDSHRemoteError: true as const,
           code: 'session/not-found',
           details: { sessionId: request.sessionId },
-        })
+        }))
       }
       const seq = session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
-      return { title, seq }
+      return Promise.resolve({ title, seq })
     },
   }
   ctx.provide('sessionController', controller as never)

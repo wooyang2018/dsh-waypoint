@@ -75,7 +75,7 @@
 
 替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，每个 `REQUIRED_*` 常量列出某组适配要求活服务暴露的每个方法，`checkPatchContract()` 拿它和活服务比对。常量的**个数不写在这里**：`grep -c "^export const REQUIRED" packages/local-plugin/src/remote/patch-contract.ts` 是唯一权威，因为每加一个适配器它就会变，而写死的数字不会。
 
-每个适配器是否还按 `signatures` 校验形状见 `UNMEASURABLE_STOCK_SHAPES`。可以测量的服务用捕获到的签名表；不能测量的服务在表中写明原因，仍保留名字检查，不把名字检查冒充形状检查。
+每个适配器是否还按 `signatures` 校验形状见 `UNMEASURABLE_STOCK_SHAPES`。所有有明确实现的方法（包括系统服务从具体 provider 沿原型链捕获、`workspaceChanges` 从 `apply(ctx)` 提供的对象捕获）都有签名表；`installReplacements` 和 `checkReplacementSurface` 在替换前同时核对方法名、stock 形状与替换函数的 async 形状，形状不符时记录 bypassed 并继续保留本地实现。只有 `fs`、`subprocess`、`sandbox` 因 profile 可换 provider、无法保证所有实现同形，仍在 `UNMEASURABLE_STOCK_SHAPES` 写明原因并保留名字检查，不把名字检查冒充形状检查。
 
 **谁真正调用了 `checkPatchContract`，和名单本身一样重要**：**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
 

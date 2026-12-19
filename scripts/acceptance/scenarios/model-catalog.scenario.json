@@ -2,7 +2,6 @@
   "id": "model-catalog",
   "title": "A mirrored Session's model menu is the remote host's catalog, and a pick reaches the host without a prompt",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "pluginConfig": {

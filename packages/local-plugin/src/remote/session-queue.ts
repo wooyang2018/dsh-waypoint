@@ -28,7 +28,8 @@ import type {
   MirrorQueueMutationValue,
 } from '../mirror/types.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
-import { replaceMethods } from './install.ts'
+import { checkReplacementSurface, replaceMethods } from './install.ts'
+import { REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, SESSION_CONTROLLER_QUEUE_SIGNATURES } from './patch-contract.ts'
 
 /**
  * The slice of the Host's `sessionController` this adapter replaces.
@@ -59,7 +60,7 @@ export function installRemoteSessionQueue(ctx: Context, mirrors: SessionRoutingP
   // time would lose it. `remote/terminal-controller.ts` documents the same trap.
   const originalUpdateQueue = controller.updateQueue
 
-  return replaceMethods(controller as unknown as object, {
+  const replacements = {
     /**
      * Forward the mutation for a mirrored Session, or run the stock method for a
      * local one.
@@ -78,5 +79,15 @@ export function installRemoteSessionQueue(ctx: Context, mirrors: SessionRoutingP
       }
       return mirrors.applyMirrorQueueMutation(runtime, request)
     },
-  })
+  }
+  if (!checkReplacementSurface(
+    controller as unknown as object,
+    replacements,
+    SESSION_CONTROLLER_QUEUE_SIGNATURES,
+    REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
+    { allowAsyncOverSync: ['updateQueue'] },
+  ).active) {
+    return () => {}
+  }
+  return replaceMethods(controller as unknown as object, replacements)
 }

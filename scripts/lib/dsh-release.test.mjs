@@ -17,6 +17,7 @@ import {
   copyProblems,
   countVersionOccurrences,
   extractDeleteDesc,
+  hashTree,
   parseDshCopy,
   parseRequiredMethods,
   parseSignatureTables,
@@ -270,9 +271,43 @@ describe('lib comparison', () => {
       mkdirSync(join(root, 'new', 'node_modules', '@deepseek-ai', 'pkg-added', 'lib'), { recursive: true })
       writeFileSync(join(root, 'new', 'node_modules', '@deepseek-ai', 'pkg-added', 'lib', 'index.js'), 'added')
       const result = compareLibs(join(root, 'old'), join(root, 'new'))
+      assert.equal(result.compared, 3)
       assert.deepEqual(result.differing, ['pkg-changed'])
       assert.deepEqual(result.missingInNew, ['pkg-gone'])
       assert.deepEqual(result.missingInOld, ['pkg-added'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a package scope directory or empty root instead of reporting no differences', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dshwp-libs-empty-'))
+    try {
+      mkdirSync(join(root, 'scope', '@deepseek-ai', 'pkg', 'lib'), { recursive: true })
+      mkdirSync(join(root, 'empty'), { recursive: true })
+      assert.throws(() => compareLibs(join(root, 'scope'), join(root, 'empty')), /node_modules/u)
+      assert.throws(() => compareLibs(join(root, 'scope', '@deepseek-ai'), join(root, 'scope', '@deepseek-ai')), /node_modules/u)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reports files in a stable path order', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dshwp-libs-order-'))
+    try {
+      mkdirSync(join(root, 'old', 'node_modules', '@deepseek-ai', 'pkg', 'lib'), { recursive: true })
+      mkdirSync(join(root, 'new', 'node_modules', '@deepseek-ai', 'pkg', 'lib'), { recursive: true })
+      writeFileSync(join(root, 'old', 'node_modules', '@deepseek-ai', 'pkg', 'lib', 'b.js'), '1')
+      writeFileSync(join(root, 'old', 'node_modules', '@deepseek-ai', 'pkg', 'lib', 'a.js'), '1')
+      writeFileSync(join(root, 'new', 'node_modules', '@deepseek-ai', 'pkg', 'lib', 'b.js'), '1')
+      writeFileSync(join(root, 'new', 'node_modules', '@deepseek-ai', 'pkg', 'lib', 'a.js'), '1')
+      assert.deepEqual(
+        Object.keys(hashTree(join(root, 'old', 'node_modules', '@deepseek-ai', 'pkg', 'lib'))),
+        ['a.js', 'b.js'],
+      )
+      const result = compareLibs(join(root, 'old'), join(root, 'new'))
+      assert.equal(result.compared, 1)
+      assert.deepEqual(result.differing, [])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

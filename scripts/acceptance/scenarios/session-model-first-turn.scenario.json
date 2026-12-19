@@ -2,7 +2,6 @@
   "id": "session-model-first-turn",
   "title": "A model chosen in the composer before a prompt is the model the remote turn runs under",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

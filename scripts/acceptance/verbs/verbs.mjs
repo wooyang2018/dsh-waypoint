@@ -58,7 +58,9 @@ import {
   countAttachments,
   countContinuations,
   countPrompts,
+  countBashCallsWithoutDescription,
   countQuestionResults,
+  toolResultCounts,
   continuationSummary,
   isRecord,
   lastEventData,
@@ -848,6 +850,14 @@ export const CORE_VERBS = {
       // nobody answered" (0) from "the answer came back" (1) without pinning the
       // answer text, which is the model's to choose.
       questionAnswered: countQuestionResults(events),
+      // A named tool result proves the model fixture's tool use actually ran
+      // and finished without error. The observations are flattened because
+      // scenario expectations do not express nested objects.
+      ...(() => {
+        const bash = toolResultCounts(events).bash ?? { toolCalls: 0, toolResults: 0, toolErrors: 0 }
+        return { bashCalls: bash.toolCalls, bashResults: bash.toolResults, bashErrors: bash.toolErrors }
+      })(),
+      bashOmittedDescriptionCalls: countBashCallsWithoutDescription(events),
     }
   },
 

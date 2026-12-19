@@ -73,7 +73,7 @@ function fakeService() {
       calls.push(`local-summary:${sessionId}:${seq}`)
       return undefined
     },
-    async diff(sessionId: string, seq: number, index: number) {
+    async diff(sessionId: string, seq: number, index: number, _signal?: AbortSignal) {
       calls.push(`local-diff:${sessionId}:${seq}:${index}`)
       return undefined
     },

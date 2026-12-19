@@ -56,7 +56,7 @@ function add(items, item) {
 function usage() {
   process.stderr.write(
     'Usage:\n'
-    + '  node scripts/release/adapt/adapt-dsh.mjs check <version> [--json] [--probe] [--plugin-tarball <tgz>] [--compare-libs] [--keep]\n'
+    + '  node scripts/release/adapt/adapt-dsh.mjs check <version> [--json] [--probe] [--plugin-tarball <tgz>] [--compare-libs [--compare-from <version>]] [--keep]\n'
     + '  node scripts/release/adapt/adapt-dsh.mjs bump <version> [--dry-run] [--json]\n',
   )
   process.exit(2)
@@ -134,7 +134,7 @@ function reportOldVersionResiduals(items, oldVersion) {
  * `check` subcommand.
  *
  * @param {string} version
- * @param {{ json: boolean, probe: boolean, pluginTarball?: string, compareLibs: boolean, keep: boolean }} options
+ * @param {{ json: boolean, probe: boolean, pluginTarball?: string, compareLibs: boolean, compareFrom?: string, keep: boolean }} options
  * @returns {Promise<number>}
  */
 async function runCheck(version, options) {
@@ -337,10 +337,11 @@ function main() {
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index] ?? ''
     if (!flag.startsWith('--')) usage()
-    if (flag === '--plugin-tarball') {
+    if (flag === '--plugin-tarball' || flag === '--compare-from') {
       const value = rest[index + 1]
       if (value === undefined) usage()
-      flags['plugin-tarball'] = value
+      if (flag === '--plugin-tarball') flags['plugin-tarball'] = value
+      else flags['compare-from'] = value
       index += 1
       continue
     }
@@ -353,6 +354,7 @@ function main() {
       probe: flags.probe === true,
       keep: flags.keep === true,
       compareLibs: flags['compare-libs'] === true,
+      ...typeof flags['compare-from'] === 'string' ? { compareFrom: flags['compare-from'] } : {},
       ...typeof flags['plugin-tarball'] === 'string' ? { pluginTarball: flags['plugin-tarball'] } : {},
     })
   }

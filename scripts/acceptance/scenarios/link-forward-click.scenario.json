@@ -2,7 +2,6 @@
   "id": "link-forward-click",
   "title": "Clicking a transcript loopback link publishes the remote port and opens the rewritten page here; a second click reuses it",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

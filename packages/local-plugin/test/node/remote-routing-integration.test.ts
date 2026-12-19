@@ -77,6 +77,7 @@ function subprocessService() {
   return {
     calls,
     service: {
+      resolveExecutable: async (_command: string, _cwd?: string, _signal?: AbortSignal) => '/usr/bin/git',
       spawn(spec: SubprocessSpawnSpec) {
         calls.push(spec)
         return {
@@ -125,12 +126,12 @@ function fileSystem() {
         return { targetKey: `local:${path}`, displayPath: path }
       },
       processPath: (target: { targetKey: unknown }) => String(target.targetKey),
-      async stat() { return undefined },
-      async lstat() { return undefined },
-      async readText() { return '' },
-      async readBytes() { return new Uint8Array() },
-      async readByteRange() { return new Uint8Array() },
-      async listDir() { return [] },
+      async stat(_target: unknown, _signal?: AbortSignal) { return undefined },
+      async lstat(_path: string, _opts?: unknown, _signal?: AbortSignal) { return undefined },
+      async readText(_target: unknown, _signal?: AbortSignal) { return '' },
+      async readBytes(_target: unknown, _signal?: AbortSignal, _maxBytes?: number) { return new Uint8Array() },
+      async readByteRange(_target: unknown, _range?: unknown, _signal?: AbortSignal) { return new Uint8Array() },
+      async listDir(_target: unknown, _signal?: AbortSignal) { return [] },
     },
   }
 }

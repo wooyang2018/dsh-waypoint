@@ -2,7 +2,6 @@
   "id": "new-session-twice",
   "title": "Clicking a workspace row's new-session control twice still creates nothing on the host",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

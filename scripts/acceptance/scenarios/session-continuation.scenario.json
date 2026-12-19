@@ -2,7 +2,6 @@
   "id": "session-continuation",
   "title": "Clicking the composer's Continue on a mirrored Session sends an empty retry that reaches the remote model with its history and shows the answer",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": false,
     "driver": "ui",
     "scriptedModel": true,

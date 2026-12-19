@@ -24,12 +24,12 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
   const warnings: string[] = []
   const debugLines: string[] = []
   const service = {
-    async read() { throw new Error('unused') },
-    async readBytes() { throw new Error('unused') },
-    async stat() { throw new Error('unused') },
-    async list() { throw new Error('unused') },
+    async read(_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
+    async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
     async *changes(_scope: unknown, _path: string, _signal: AbortSignal) { throw new Error('unused') },
-    async search() { return { matches: [] } },
+    async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
   }
   const hosts = { supportsAgent: () => true, agentFor: () => client }
   const mirrors = {

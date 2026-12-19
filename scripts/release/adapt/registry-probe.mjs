@@ -29,6 +29,7 @@ import {
   expectedShapesForService,
   extractDeleteDesc,
   findInstalledPackages,
+  optionalShapesForService,
   parseDshCopy,
   parseRequiredMethods,
   parseSignatureTables,
@@ -42,7 +43,7 @@ import {
   unpatchedTerminalMethods,
 } from '../../lib/dsh-release.mjs'
 import { checkVersions } from '../../lib/dsh-version.mjs'
-import { capture } from '../../dev/capture-stock-shapes.mjs'
+import { SERVICES, capture } from '../../dev/capture-stock-shapes.mjs'
 
 const npm = npmInvocation()
 const pnpm = pnpmInvocation()
@@ -202,18 +203,18 @@ function readProbePackageFile(installed, packageName, relativePath) {
  *
  * @param {string} version Version to install.
  * @param {string} dir Directory to populate.
- * @param {readonly string[]} extraPackages Pinned DSH packages to install beside the runtime.
+ * @param {ReadonlyMap<string, string>} extraPackages Package name to spec to install beside the runtime.
  * @returns {{ ok: boolean, detail: string }}
  */
 function installProbeRuntime(version, dir, extraPackages) {
   mkdirSync(dir, { recursive: true })
   /** @type {Record<string, string>} */
   const dependencies = { '@deepseek-ai/dsh': version }
-  for (const name of extraPackages) dependencies[name] = version
+  for (const [name, spec] of extraPackages) dependencies[name] = spec
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'profile', private: true, dependencies }, null, 2)}\n`)
   writeFileSync(
     join(dir, 'pnpm-workspace.yaml'),
-    'autoInstallPeers: false\nnodeLinker: hoisted\ndangerouslyAllowAllBuilds: true\n',
+    'autoInstallPeers: false\nnodeLinker: hoisted\ndangerouslyAllowAllBuilds: true\nminimumReleaseAgeExclude:\n  - \'@deepseek-ai/*\'\n',
   )
   const result = spawnSync(pnpm.command, [...pnpm.prefixArgs, 'install', '--no-frozen-lockfile'], {
     cwd: dir,
@@ -225,7 +226,7 @@ function installProbeRuntime(version, dir, extraPackages) {
   if (result.status !== 0) {
     return { ok: false, detail: `pnpm install for @deepseek-ai/dsh@${version} exited ${String(result.status)}: ${(result.stderr || result.stdout || '').trim().slice(-800)}` }
   }
-  return { ok: true, detail: `installed @deepseek-ai/dsh@${version} plus ${String(extraPackages.length)} pinned package(s) in throwaway profile` }
+  return { ok: true, detail: `installed @deepseek-ai/dsh@${version} plus ${String(extraPackages.size)} pinned package(s) in throwaway profile` }
 }
 
 /**
@@ -233,7 +234,7 @@ function installProbeRuntime(version, dir, extraPackages) {
  *
  * @param {Item[]} items
  * @param {string} version Target version.
- * @param {{ pluginTarball?: string, compareLibs: boolean, keep: boolean }} options
+ * @param {{ pluginTarball?: string, compareLibs: boolean, compareFrom?: string, keep: boolean }} options
  */
 export async function runProbe(items, version, options) {
   const scratch = mkdtempSync(join(tmpdir(), 'dshwp-adapt-'))
@@ -241,13 +242,27 @@ export async function runProbe(items, version, options) {
   try {
     const freshDir = join(scratch, 'new')
     const workspacePins = readWorkspacePins(readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'))
-    const probePackagesToInstall = new Set(Object.keys(workspacePins.overrides))
+    /** @type {Map<string, string>} */
+    const probePackagesToInstall = new Map(Object.keys(workspacePins.overrides).map(name => [name, version]))
     for (const manifestPath of ['package.json', join('packages', 'local-plugin', 'package.json'), join('packages', 'remote-agent', 'package.json')]) {
       for (const name of Object.keys(dshDevDependencies(readFileSync(join(repoRoot, manifestPath), 'utf8')))) {
-        probePackagesToInstall.add(name)
+        probePackagesToInstall.set(name, version)
       }
     }
-    const installed = installProbeRuntime(version, freshDir, [...probePackagesToInstall])
+    // The plugin's optional peers include the concrete service packages whose
+    // prototypes carry the stock shapes. A hoisted tree with autoInstallPeers
+    // off omits them unless named directly, which used to make a capture import
+    // fail on a transitive peer missing from the probe's own package set.
+    for (const entry of SERVICES) probePackagesToInstall.set(entry.module, version)
+    // Several capture packages import a peer on their module-evaluation path;
+    // with autoInstallPeers off, hoisting only some of them leaves those ESM
+    // imports unresolved even though the runtime itself installs. Both are
+    // published but outside the DSH-versioned override list.
+    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-group', '1.2.1')
+    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-include', '1.2.1')
+    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-loader', '1.2.1')
+    probePackagesToInstall.set('@deepseek-ai/dsh-anonymous-user-id', version)
+    const installed = installProbeRuntime(version, freshDir, probePackagesToInstall)
     if (!installed.ok) {
       add(items, { id: 'probe.runtime', status: 'fail', detail: installed.detail })
       return
@@ -346,22 +361,40 @@ export async function runProbe(items, version, options) {
         if (entry.service === 'userApproval' && capturedServices.has('approval')) continue
         const service = entry.service === 'userApproval' ? 'approval' : entry.service
         const { expected, missingTables } = expectedShapesForService(tables, service)
+        const optionalShapes = optionalShapesForService(tables, service)
         if (missingTables.length > 0) {
-          if (unmeasurable[service] === undefined && service !== 'subprocess' && service !== 'fs' && service !== 'sandbox' && service !== 'workingDirectory' && service !== 'workspaceChanges') {
-            uncovered.add(`${service} (${missingTables.join(', ')})`)
-          }
+          if (unmeasurable[service] === undefined) uncovered.add(`${service} (${missingTables.join(', ')})`)
           continue
         }
-        if (unmeasurable[service] !== undefined) continue
+        if (entry.shapes === undefined) {
+          add(items, {
+            id: `probe.shapes.${service}`,
+            status: 'unverified',
+            detail: `${entry.reason ?? 'capture failed'} — the service is installed but its stock methods could not be measured`,
+          })
+          continue
+        }
         if (Object.keys(expected).length === 0) {
           add(items, { id: `probe.shapes.${service}`, status: 'info', detail: 'no declared stock shape table; name-checked only' })
           continue
         }
-        const problems = shapeMismatches(expected, entry.shapes)
+        const requiredProblems = shapeMismatches(expected, entry.shapes)
+        const optionalProblems = Object.entries(optionalShapes).flatMap(([method, want]) => {
+          const found = entry.shapes?.[method]
+          if (found === undefined) return []
+          return shapeMismatches({ [method]: want }, entry.shapes)
+        })
+        const problems = [...requiredProblems, ...optionalProblems]
         if (problems.length > 0) {
           add(items, { id: `probe.shapes.${service}`, status: 'needs-agent', detail: `${problems.join('; ')} — update the declared shape or the adapter` })
         } else if (Object.keys(expected).length > 0) {
-          add(items, { id: `probe.shapes.${service}`, status: 'ok', detail: `${String(Object.keys(expected).length)} declared method shape(s) match` })
+          const checkedOptional = Object.keys(optionalShapes).filter(method => entry.shapes?.[method] !== undefined)
+          add(items, {
+            id: `probe.shapes.${service}`,
+            status: 'ok',
+            detail: `${String(Object.keys(expected).length)} declared method shape(s) match`
+              + (checkedOptional.length > 0 ? `; optional present and matching: ${checkedOptional.join(', ')}` : ''),
+          })
         }
       }
       const declaredServices = Object.keys(SIGNATURE_TABLES_BY_SERVICE)
@@ -384,19 +417,27 @@ export async function runProbe(items, version, options) {
 
     if (options.compareLibs) {
       const oldDir = join(scratch, 'old')
-      const oldVersion = checkVersions().target
+        const oldVersion = options.compareFrom ?? checkVersions().target
+        if (oldVersion === version) {
+          add(items, {
+            id: 'probe.libs',
+            status: 'fail',
+            detail: '--compare-libs needs a different previous version (for example --compare-from 0.3.0-rc.3) once the tree is already on the target',
+          })
+          return
+        }
       if (oldVersion === undefined) {
         add(items, { id: 'probe.libs', status: 'fail', detail: 'could not read the current DSH_TARGET for comparison' })
       } else {
-        const oldInstall = installProbeRuntime(oldVersion, oldDir, [...probePackagesToInstall])
+        const oldInstall = installProbeRuntime(oldVersion, oldDir, probePackagesToInstall)
         if (!oldInstall.ok) {
           add(items, { id: 'probe.libs', status: 'fail', detail: oldInstall.detail })
         } else {
-          const result = compareLibs(join(oldDir, 'node_modules', '@deepseek-ai'), join(freshDir, 'node_modules', '@deepseek-ai'))
+          const result = compareLibs(join(oldDir, 'node_modules'), join(freshDir, 'node_modules'))
           add(items, {
             id: 'probe.libs',
-            status: result.differing.length === 0 && result.missingInNew.length === 0 ? 'info' : 'info',
-            detail: `differing lib/: ${result.differing.join(', ') || '(none)'}`
+            status: 'info',
+            detail: `compared ${String(result.compared)} package(s); differing lib/: ${result.differing.join(', ') || '(none)'}`
               + `; missing in new: ${result.missingInNew.join(', ') || '(none)'}`
               + `; new only: ${result.missingInOld.join(', ') || '(none)'}`,
           })

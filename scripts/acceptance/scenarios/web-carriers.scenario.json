@@ -2,7 +2,6 @@
   "id": "web-carriers",
   "title": "The web carrier opens the remote Web UI signed in on an isolated loopback authority, even when the shared 127.0.0.1 jar is huge",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "driver": "ui",
     "agent": true,
     "pluginConfig": {

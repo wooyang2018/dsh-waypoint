@@ -2,7 +2,6 @@
   "id": "host-node-probe",
   "title": "Install remote Node.js probes a host that already satisfies it and changes nothing",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

@@ -31,7 +31,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConfinedArgv, SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { REQUIRED_SANDBOX_METHODS, SANDBOX_SIGNATURES } from './patch-contract.ts'
 
 /** The slice of `ctx.sandbox` this installer replaces. */
 interface SandboxLike {
@@ -81,7 +82,12 @@ export function installRemoteConfine(ctx: Context, mirrors: PathAttributionPort)
     return await originalConfine(argv, policy, signal)
   }
 
-  return replaceMethods(service as unknown as object, { confine })
+  return installReplacements(
+    service as unknown as object,
+    { confine },
+    SANDBOX_SIGNATURES,
+    REQUIRED_SANDBOX_METHODS,
+  )
 }
 
 /**

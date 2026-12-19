@@ -2,7 +2,6 @@
   "id": "session-archive-refused",
   "title": "An archive the host cannot reach is refused out loud, and the row stays usable",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

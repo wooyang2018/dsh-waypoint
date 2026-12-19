@@ -162,6 +162,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-model-refused-ui` | `ui` | 走人的那条路：先取远端目录并用 `host.model-source` 把主机切到本地代理（目录换成本地注入的 `acceptance-local` provider），在旧目录行仍可选时从真实选择器点旧 provider/model；远端拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。它是 `ui.text` 的 `includePortals` 真实用例之一（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补。场景跑在自己的 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 与 `ACCEPTANCE_LOCAL_MODEL_KEY`，本地宿主 profile 由 `requires.localModelConfig` 注入目录；不发起模型调用 |
 | `session-feedback-ui` | `ui` | 在镜像会话里经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交；portal 里的成功 toast 出现后，`session.snapshot.types` 从**远端**持久日志读到 `feedback/record`，所以消息确实写在了宿主机而不是本地投影。这条不需要判定检查 |
 | `session-continuation` | `ui` | 镜像会话里点输入框的 **继续生成** 让远端续上：脚本化模型端点让第一轮以 `STREAM_CLOSED` 失败并留下可续状态，真 UI 等按钮出现并点击；远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到带着原始提示的第二次主请求（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里。不花真实模型调用，也不需要 `--allow-model` |
+| `bash-omitted-description` | `ui` | rc.4 的 Bash 工具在执行时允许省略 `description`：同一个脚本化模型端点第一轮返回不含 `description` 的 `tool_use`（命令 `printf WP-BASH-OMITTED-OK`），远端日志的 `tool/call` 参数确实缺该字段、`tool/result` 成功且不是参数校验错误，第二轮根据工具结果回复 `WP-BASH-OMITTED-DONE`，镜像转写真实渲染该回复并留截图。不花真实模型调用，也不需要 `--allow-model` |
 
 ## 写一个场景
 
@@ -171,7 +172,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 {
   "id": "env-certify",
   "title": "A real SSH host is certifiable for acceptance runs",
-  "requires": { "dshVersion": "0.3.0-rc.2", "agent": true },
+  "requires": { "agent": true },
   "steps": [
     { "verb": "env.certify" },
     {
@@ -189,7 +190,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 }
 ```
 
-- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`scriptedModel`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒；而 `scriptedModel: true` 表示对话打在脚本化模型端点上，不花真实调用。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。这里没有 `python3` 这个键，也不该有人加回来：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`scriptedModel`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒；而 `scriptedModel: true` 表示对话打在脚本化模型端点上，不花真实调用。`dshVersion` 通常**不写**：`run.mjs` 从 `packages/local-plugin/package.json` 的 `@deepseek-ai/dsh-session` devDependency 推导当前目标，场景只可显式写 `$dshTarget` 或省略；`scenarios.test.mjs` 禁止字面发行版。`agentVersion` 通常也**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。这里没有 `python3` 这个键，也不该有人加回来：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。需要真实模型调用的场景还要先把远端凭据与 provider 配置复制进这个 home。
 - `requires.localModelConfig` 把本地 provider profiles 注入驱动的一次性 profile 的 `llm-pi-ai` 行，只用于让模型来源切换场景的 proxy 目录不同于主机的旧目录；它不传给插件。

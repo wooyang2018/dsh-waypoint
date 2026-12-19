@@ -34,7 +34,7 @@ export type ProvisionProgress = (code: HostDetail) => void
  * version, so it tracks the newest supported release rather than a development
  * baseline.
  */
-const FALLBACK_REMOTE_DSH_VERSION = '0.3.0-rc.3'
+const FALLBACK_REMOTE_DSH_VERSION = '0.3.0-rc.4'
 
 /**
  * Resolve the DSH version to install on a remote host.

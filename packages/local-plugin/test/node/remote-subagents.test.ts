@@ -23,11 +23,11 @@ function fakeSubagents() {
   const calls: string[] = []
   const service: any = {
     calls,
-    prompt() {
+    async prompt(_request?: unknown, _signal?: AbortSignal) {
       calls.push('prompt')
       return { accepted: true }
     },
-    interruptByUser() {
+    interruptByUser(_childId?: string) {
       calls.push('interrupt')
       return { accepted: true }
     },

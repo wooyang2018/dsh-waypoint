@@ -82,7 +82,7 @@ function fakeSubprocess() {
   const calls: Array<{ kind: string; cwd?: string; argv?: readonly string[] }> = []
   const service = {
     calls,
-    resolveExecutable: async (command: string) => `/usr/bin/${command}`,
+    resolveExecutable: async (_command: string, _cwd: string, _signal: AbortSignal) => '/usr/bin/git',
     spawn(spec: any): SubprocessHandle {
       calls.push({ kind: 'local', cwd: spec.cwd, argv: spec.argv })
       return {
@@ -383,8 +383,8 @@ describe('remote subprocess routing', () => {
     // `Service` subclasses do this. The restorer must delete the own override so
     // lookup falls through again, rather than leaving an own `undefined`.
     class Stock {
-      spawn() { return 'stock' }
-      resolveExecutable() { return Promise.resolve('stock') }
+      spawn(_spec: unknown) { return 'stock' }
+      async resolveExecutable(_command: string, _cwd: string, _signal: AbortSignal) { return 'stock' }
     }
     const service = new Stock()
     assert.ok(!Object.hasOwn(service, 'spawn'))
@@ -393,14 +393,14 @@ describe('remote subprocess routing', () => {
     assert.ok(Object.hasOwn(service, 'spawn'), 'installing shadows the prototype')
     restore()
     assert.ok(!Object.hasOwn(service, 'spawn'), 'restoring removes the override')
-    assert.equal(service.spawn(), 'stock')
+    assert.equal(service.spawn({} as never), 'stock')
   })
 
   it('keeps an own property that existed before installation', () => {
     // A service that already carries its implementation as an own property must
     // get that property back, not lose it to a `delete`.
-    const original = function spawn() { return 'original' }
-    const service: Record<string, unknown> = { spawn: original, resolveExecutable() { return Promise.resolve('x') } }
+    const original = function spawn(_spec: unknown) { return 'original' }
+    const service: Record<string, unknown> = { spawn: original, async resolveExecutable(_command: string, _cwd: string, _signal: AbortSignal) { return 'x' } }
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, fakeHosts() as any)
     assert.notEqual(service.spawn, original)

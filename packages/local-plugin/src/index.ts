@@ -22,7 +22,7 @@ import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
 import { installRemoteSubprocess } from './remote/subprocess.ts'
 import { installRemoteWorkspaceChanges, prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
-import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, COMMAND_SIGNATURES, FILE_REFERENCE_METHOD_SIGNATURES, SESSION_CONTROLLER_QUEUE_SIGNATURES, SKILL_CATALOG_METHOD_SIGNATURES, TERMINAL_CONTROLLER_METHOD_SIGNATURES, UNMEASURABLE_STOCK_SHAPES, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
+import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, COMMAND_SIGNATURES, FILE_REFERENCE_METHOD_SIGNATURES, FS_METHOD_SIGNATURES, SANDBOX_SIGNATURES, SESSION_CONTROLLER_QUEUE_SIGNATURES, SKILL_CATALOG_METHOD_SIGNATURES, SUBPROCESS_SIGNATURES, TERMINAL_CONTROLLER_METHOD_SIGNATURES, UNMEASURABLE_STOCK_SHAPES, WORKING_DIRECTORY_SIGNATURES, WORKSPACE_CHANGES_SIGNATURES, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './remote/terminal-controller.ts'
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
@@ -132,12 +132,14 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'gateway git routing',
     warning: 'dsh-waypoint: gateway git routing is %s; a mirrored Session would run git against this machine\'s checkout',
     methods: REQUIRED_SUBPROCESS_METHODS,
+    signatures: SUBPROCESS_SIGNATURES,
   }, child => installRemoteSubprocess(child, mirrors, service, platform))
   installChecked(ctx, {
     service: 'sandbox',
     label: 'remote process confinement bypass',
     warning: 'dsh-waypoint: remote process confinement bypass is %s; a mirrored Session\'s git runner is confined by this machine\'s sandbox policy',
     methods: REQUIRED_SANDBOX_METHODS,
+    signatures: SANDBOX_SIGNATURES,
   }, child => installRemoteConfine(child, mirrors))
   // The Forge panel resolves a Session's sandbox policy once per Git runner and
   // never tells `subprocess.spawn` which Session it is working for. That resolve
@@ -154,6 +156,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote filesystem reads',
     warning: 'dsh-waypoint: remote filesystem reads are %s; the Forge panel reads a mirrored checkout from this machine\'s disk',
     methods: REQUIRED_FS_METHODS,
+    signatures: FS_METHOD_SIGNATURES,
   }, child => installRemoteFileSystem(child, mirrors, service, platform))
   // A mirrored Session's committed directory is the *remote* absolute path: the
   // mirror replays the remote's own `working-directory/change` events. The stock
@@ -166,6 +169,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote working directory',
     warning: 'dsh-waypoint: remote working-directory routing is %s; a mirrored Session validates its remote cwd against this disk',
     methods: REQUIRED_WORKING_DIRECTORY_METHODS,
+    signatures: WORKING_DIRECTORY_SIGNATURES,
     routing: state => { service.setWorkingDirectoryRouting(state) },
   }, child => installRemoteWorkingDirectory(child, mirrors, service, platform))
   installChecked(ctx, {
@@ -173,6 +177,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote workspace changes',
     warning: 'dsh-waypoint: remote workspace changes are %s; a mirrored Session\'s changed-files card stays empty',
     methods: REQUIRED_WORKSPACE_CHANGES_METHODS,
+    signatures: WORKSPACE_CHANGES_SIGNATURES,
   }, child => installRemoteWorkspaceChanges(child, mirrors, service, changesCache))
   // A mirrored Session's `@` menu is answered by this Host's `fileReferences`
   // provider, which walks *this* machine's tree. The Session works in a remote

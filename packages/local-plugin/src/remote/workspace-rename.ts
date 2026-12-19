@@ -42,7 +42,9 @@ import type { UiText } from '../messages.ts'
 import { replaceMethods } from './install.ts'
 import {
   checkPatchContract,
+  checkStockShape,
   REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS,
+  WORKSPACE_CONTROLLER_RENAME_SIGNATURES,
   type PatchContractReport,
 } from './patch-contract.ts'
 
@@ -110,7 +112,11 @@ interface WorkspaceRenameHosts {
  * @returns whether `rename` is present and callable.
  */
 export function checkWorkspaceRenameContract(controller: object): PatchContractReport {
-  return checkPatchContract(controller, REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS)
+  const report = checkPatchContract(controller, REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS)
+  if (!report.active) return report
+  const moved = checkStockShape(controller, WORKSPACE_CONTROLLER_RENAME_SIGNATURES)
+  if (moved.length === 0) return report
+  return { active: false, missing: moved.map(item => ({ method: item.method, reason: 'shape' as const })) }
 }
 
 /**

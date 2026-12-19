@@ -2,7 +2,6 @@
   "id": "session-approval-card",
   "title": "An approval the host raises reaches the mirror's card, and the decision travels back into the host's log",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

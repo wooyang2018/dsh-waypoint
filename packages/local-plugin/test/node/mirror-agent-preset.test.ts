@@ -29,7 +29,7 @@ import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
 /** The stock preset registry, reduced to what the adapter replaces. */
 interface PresetRegistry {
-  select(agent: unknown, preset: string): string | Promise<string>
+  select(agent: unknown, preset: string): Promise<string>
 }
 
 /**
@@ -43,7 +43,7 @@ async function mounted() {
   const test = harness()
   const stock: Array<{ agent: unknown; preset: string }> = []
   const presets: PresetRegistry = {
-    select: (agent, preset) => {
+    select: async (agent, preset) => {
       stock.push({ agent, preset })
       return preset
     },

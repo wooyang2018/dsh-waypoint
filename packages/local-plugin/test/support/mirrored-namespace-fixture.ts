@@ -274,17 +274,17 @@ export async function mirroredNamespaceFixture(
     },
     get: () => LOCAL_GOAL,
     edit: (_agent, _ref, request) => { checkLocalGoal(); goalCalls.push({ op: 'edit', request: { op: 'edit', ...request } }); return LOCAL_GOAL },
-    pause: () => { checkLocalGoal(); goalCalls.push({ op: 'pause', request: { op: 'pause' } }); return LOCAL_GOAL },
-    resume: () => { checkLocalGoal(); goalCalls.push({ op: 'resume', request: { op: 'resume' } }); return LOCAL_GOAL },
-    complete: () => { checkLocalGoal(); goalCalls.push({ op: 'complete', request: { op: 'complete' } }); return LOCAL_GOAL },
-    clear: () => { checkLocalGoal(); goalCalls.push({ op: 'clear', request: { op: 'clear' } }); return { id: LOCAL_GOAL.id, revision: 2 } },
-    block: () => { checkLocalGoal(); goalCalls.push({ op: 'block', request: { op: 'block' } }); return LOCAL_GOAL },
+    pause: (_agent, _ref) => { checkLocalGoal(); goalCalls.push({ op: 'pause', request: { op: 'pause' } }); return LOCAL_GOAL },
+    resume: (_agent, _ref) => { checkLocalGoal(); goalCalls.push({ op: 'resume', request: { op: 'resume' } }); return LOCAL_GOAL },
+    complete: (_agent, _ref) => { checkLocalGoal(); goalCalls.push({ op: 'complete', request: { op: 'complete' } }); return LOCAL_GOAL },
+    clear: (_agent, _ref) => { checkLocalGoal(); goalCalls.push({ op: 'clear', request: { op: 'clear' } }); return { id: LOCAL_GOAL.id, revision: 2 } },
+    block: (_agent, _ref, _reason) => { checkLocalGoal(); goalCalls.push({ op: 'block', request: { op: 'block' } }); return LOCAL_GOAL },
   }
 
   const teamCalls: Array<{ enabled: boolean }> = []
   const teams = {
     calls: teamCalls,
-    async setEnabled(_agent: unknown, enabled: boolean): Promise<void> { teamCalls.push({ enabled }) },
+    async setEnabled(_agent: unknown, enabled: boolean, _signal?: AbortSignal): Promise<void> { teamCalls.push({ enabled }) },
   }
 
   const jobCalls = { list: 0, follow: 0, kill: 0 }
@@ -315,7 +315,7 @@ export async function mirroredNamespaceFixture(
   const subagentCalls: string[] = []
   const subagents = {
     calls: subagentCalls,
-    prompt: (request: { childSessionId: string; requestId?: string; delivery?: 'queue' | 'steer'; content?: readonly unknown[]; clientTimeZone?: string }) => {
+    prompt: async (request: { childSessionId: string; requestId?: string; delivery?: 'queue' | 'steer'; content?: readonly unknown[]; clientTimeZone?: string }, _signal?: AbortSignal) => {
       subagentCalls.push('prompt')
       return { accepted: true, child: request.childSessionId }
     },

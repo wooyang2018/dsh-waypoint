@@ -205,6 +205,11 @@ export const APPROVAL_POLICY_SIGNATURES: Readonly<Record<string, StockMethodSign
  */
 export const REQUIRED_PERMISSION_PRESET_METHODS = ['set'] as const
 
+/** Stock shape of `PermissionPresetService.set`, captured from the pinned DSH release. */
+export const PERMISSION_PRESET_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  set: { arity: 2, returnsPromise: false },
+}
+
 /** The `userQuestions.answer` method the question-answer refusal replaces. */
 export const REQUIRED_USER_QUESTIONS_METHODS = ['answer'] as const
 
@@ -216,8 +221,25 @@ export const USER_QUESTIONS_SIGNATURES: Readonly<Record<string, StockMethodSigna
 /** The `sessionController` methods the path-opening refusal replaces, when present. */
 export const OPTIONAL_SESSION_CONTROLLER_PATH_METHODS = ['openWorkspacePath', 'workspacePathApplications'] as const
 
+/**
+ * Stock shapes for the optional path-opening methods when a deployment mounts them.
+ *
+ * The pinned release exposes neither; when an older or experimental composition
+ * does, both are async two-argument Remotes. A method that exists with another
+ * shape is refused rather than patched on an unverified call contract.
+ */
+export const SESSION_CONTROLLER_PATH_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  openWorkspacePath: { arity: 2, returnsPromise: true },
+  workspacePathApplications: { arity: 2, returnsPromise: true },
+}
+
 /** The `sandboxPolicy` method the path-attribution registry observes. */
 export const REQUIRED_SANDBOX_POLICY_METHODS = ['resolve'] as const
+
+/** Stock shape of `SandboxPolicyService.resolve`. */
+export const SANDBOX_POLICY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  resolve: { arity: 0, returnsPromise: false },
+}
 
 /**
  * Services whose stock shape **cannot** be checked, and why.
@@ -246,13 +268,9 @@ export const REQUIRED_SANDBOX_POLICY_METHODS = ['resolve'] as const
  * arity check and it is stated rather than implied.
  */
 export const UNMEASURABLE_STOCK_SHAPES: Readonly<Record<string, string>> = {
-  fs: 'FileSystem is abstract; its read methods are implemented by the composed backend',
-  subprocess: 'SubprocessRuntime is abstract; spawn and resolveExecutable are abstract members',
-  sandbox: 'SandboxProvider is abstract; confine is an abstract member',
-  workingDirectory: 'composed as a plain object by the profile, with no class prototype to read',
-  workspaceChanges: 'composed as a plain object by the profile, with no class prototype to read',
-  permissionPresets: 'composed by the permission-preset profile rather than by a class this package can import',
-  sandboxPolicy: 'composed as a plain object by the profile, with no prototype this package can inspect',
+  fs: 'FileSystem has several composed backends; a deployment that uses a backend outside dsh-fs-sandbox inherits the same LocalFileSystem methods, but only the composed object is authoritative',
+  subprocess: 'SubprocessRuntime has several composed backends; the pinned local provider carries the captured shapes, but another host provider may not inherit them',
+  sandbox: 'SandboxProvider has several composed backends; the pinned local provider carries the captured shapes, but another host provider may not inherit them',
 }
 
 /**
@@ -267,6 +285,12 @@ export const UNMEASURABLE_STOCK_SHAPES: Readonly<Record<string, string>> = {
  */
 export const REQUIRED_SUBPROCESS_METHODS = ['resolveExecutable', 'spawn'] as const
 
+/** Stock shapes of `LocalSubprocessRuntime.resolveExecutable/spawn`, captured from rc.4. */
+export const SUBPROCESS_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  resolveExecutable: { arity: 3, returnsPromise: true },
+  spawn: { arity: 1, returnsPromise: false },
+}
+
 /**
  * The `sandbox` method the confinement bypass replaces.
  *
@@ -274,6 +298,11 @@ export const REQUIRED_SUBPROCESS_METHODS = ['resolveExecutable', 'spawn'] as con
  * names a wrapper the remote host does not have.
  */
 export const REQUIRED_SANDBOX_METHODS = ['confine'] as const
+
+/** Stock shape of `LocalSandboxProvider.confine`, captured from rc.4. */
+export const SANDBOX_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  confine: { arity: 3, returnsPromise: true },
+}
 
 /**
  * The `fs` methods the Forge panel's read path replaces.
@@ -294,6 +323,19 @@ export const REQUIRED_FS_METHODS = [
   'listDir',
 ] as const
 
+/** Stock shapes of `SandboxedFileSystem` read methods, captured from rc.4. */
+export const FS_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  // The composed methods return promises without being `async`; keyword shape is omitted.
+  resolve: { arity: 2 },
+  processPath: { arity: 1, returnsPromise: false },
+  stat: { arity: 2 },
+  lstat: { arity: 3 },
+  readText: { arity: 2 },
+  readBytes: { arity: 3 },
+  readByteRange: { arity: 3, returnsPromise: true },
+  listDir: { arity: 2 },
+}
+
 /**
  * The `workspaceChanges` methods the change card's routing replaces.
  *
@@ -301,6 +343,17 @@ export const REQUIRED_FS_METHODS = [
  * a cache before appending the announcing event.
  */
 export const REQUIRED_WORKSPACE_CHANGES_METHODS = ['summary', 'diff'] as const
+
+/**
+ * Stock shapes of the object `workspace-changes` provides.
+ *
+ * `summary` returns a value directly; `diff` returns an inner promise without
+ * being declared `async`, so only its arity is comparable by keyword.
+ */
+export const WORKSPACE_CHANGES_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  summary: { arity: 2, returnsPromise: false },
+  diff: { arity: 4 },
+}
 
 /**
  * The `workspaceRegistry` methods the archive interposer replaces.
@@ -347,6 +400,13 @@ export const REQUIRED_SKILL_CATALOG_METHODS = ['list'] as const
  * report "routing is off" rather than leave the cwd quietly local.
  */
 export const REQUIRED_WORKING_DIRECTORY_METHODS = ['ensure', 'get', 'set'] as const
+
+/** Stock shapes of `WorkingDirectoryService`, captured from rc.4. */
+export const WORKING_DIRECTORY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  ensure: { arity: 2 },
+  get: { arity: 1, returnsPromise: false },
+  set: { arity: 3 },
+}
 
 /**
  * The `fileReferences` method the `@` menu adapter replaces.
@@ -428,6 +488,18 @@ export const REQUIRED_GOAL_METHODS = [
   'block',
 ] as const
 
+/** Stock shapes of `GoalService` mutations, captured from rc.4. */
+export const GOAL_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  create: { arity: 2, returnsPromise: false },
+  remoteExportCreate: { arity: 2, returnsPromise: false },
+  edit: { arity: 3, returnsPromise: false },
+  pause: { arity: 2, returnsPromise: false },
+  resume: { arity: 2, returnsPromise: false },
+  complete: { arity: 2, returnsPromise: false },
+  clear: { arity: 2, returnsPromise: false },
+  block: { arity: 3, returnsPromise: false },
+}
+
 /**
  * The `jobController` methods the roster forwarding replaces.
  *
@@ -438,6 +510,13 @@ export const REQUIRED_GOAL_METHODS = [
  */
 export const REQUIRED_JOB_CONTROLLER_METHODS = ['list', 'follow', 'kill'] as const
 
+/** Stock shapes of `JobController`, captured from rc.4. */
+export const JOB_CONTROLLER_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  list: { arity: 2, returnsPromise: false },
+  follow: { arity: 2, returnsPromise: false },
+  kill: { arity: 1, returnsPromise: false },
+}
+
 /**
  * The `agentTeams` method the Team-mode forwarding replaces.
  *
@@ -445,6 +524,11 @@ export const REQUIRED_JOB_CONTROLLER_METHODS = ['list', 'follow', 'kill'] as con
  * that appends `team/mode` into the Session log.
  */
 export const REQUIRED_AGENT_TEAM_METHODS = ['setEnabled'] as const
+
+/** Stock shape of `TeamService.setEnabled`. */
+export const AGENT_TEAM_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  setEnabled: { arity: 3, returnsPromise: true },
+}
 
 /**
  * The `subagents` methods this plugin replaces.
@@ -463,6 +547,13 @@ export const REQUIRED_AGENT_TEAM_METHODS = ['setEnabled'] as const
  */
 export const REQUIRED_SUBAGENT_METHODS = ['prompt', 'interruptByUser', 'startActivation'] as const
 
+/** Stock shapes of `SubagentRuntime.prompt/interruptByUser/startActivation`. */
+export const SUBAGENT_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  prompt: { arity: 2, returnsPromise: true },
+  interruptByUser: { arity: 1, returnsPromise: false },
+  startActivation: { arity: 1, returnsPromise: true },
+}
+
 /**
  * The `messageFeedback` writes refused for a mirrored Session.
  *
@@ -471,6 +562,12 @@ export const REQUIRED_SUBAGENT_METHODS = ['prompt', 'interruptByUser', 'startAct
  * sees.
  */
 export const REQUIRED_MESSAGE_FEEDBACK_METHODS = ['put', 'delete'] as const
+
+/** Stock shapes of `MessageFeedbackService.put/delete`; both return inner promises. */
+export const MESSAGE_FEEDBACK_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  put: { arity: 1 },
+  delete: { arity: 1 },
+}
 
 /**
  * The `sessionFeedback` method refused for a mirrored Session.
@@ -482,6 +579,11 @@ export const REQUIRED_MESSAGE_FEEDBACK_METHODS = ['put', 'delete'] as const
  */
 export const REQUIRED_SESSION_FEEDBACK_METHODS = ['record'] as const
 
+/** Stock shape of `SessionFeedbackService.record`; it returns an inner promise. */
+export const SESSION_FEEDBACK_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  record: { arity: 1 },
+}
+
 /**
  * The `sessionToolResults` method answered with an empty stream.
  *
@@ -490,6 +592,11 @@ export const REQUIRED_SESSION_FEEDBACK_METHODS = ['record'] as const
  * saying "no more live values", which is exactly the fact.
  */
 export const REQUIRED_TOOL_RESULT_METHODS = ['watch'] as const
+
+/** Stock shape of `SessionToolResults.watch`; an async generator. */
+export const TOOL_RESULT_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  watch: { arity: 2, returnsPromise: false },
+}
 
 /**
  * The `agentPresets` method a mirrored Session refuses.
@@ -501,6 +608,11 @@ export const REQUIRED_TOOL_RESULT_METHODS = ['watch'] as const
  * consumed by `createSession` and never appended on this side.
  */
 export const REQUIRED_AGENT_PRESET_METHODS = ['select'] as const
+
+/** Stock shape of `AgentPresetRegistry.select`. */
+export const AGENT_PRESET_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  select: { arity: 2, returnsPromise: true },
+}
 
 /**
  * The `sessionController` method the mirror hands to the owning host.

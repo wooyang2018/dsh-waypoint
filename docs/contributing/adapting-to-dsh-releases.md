@@ -5,7 +5,9 @@
 机械检查与基线搬运走 `node scripts/release/adapt/adapt-dsh.mjs check <version> [--probe]` 和
 `node scripts/release/adapt/adapt-dsh.mjs bump <version>`（也可用 `pnpm dsh:check`、`pnpm dsh:bump`）。
 `check` 只读：报告渠道、npm 完整性、支持范围、GitHub tag、将改写的站点与残留旧版本；`--probe`
-在系统临时目录建一次性 profile，核对文案、终端面和方法形状；`--compare-libs` 加比构建产物。
+在系统临时目录建一次性 profile，核对文案、终端面和方法形状；`--compare-libs` 加比构建产物，
+已在新目标上复测时用 `--compare-from <previous-version>` 指向前一版。`--compare-libs` 报告实际
+比较的包数，空树或误传 package scope 目录会直接失败，不再把空集当成“无差异”。
 `bump` 只就地移动声明的版本站点、workspace 钉版和三个 manifest 的 DSH devDependency，再重新生成
 lockfile 并跑版本门禁。源码兼容、测试期望、`DSH_COPY`、`PATCHED_TERMINAL_METHODS`、peer 范围、
 桌面外壳能力与真实主机验收仍需 agent 或维护者判断；下面各节说明它们为什么不能自动化。
@@ -16,9 +18,9 @@ lockfile 并跑版本门禁。源码兼容、测试期望、`DSH_COPY`、`PATCHE
 
 **先看渠道。** `check` 会打印 `@deepseek-ai/dsh` 的 dist-tags。`alpha` 不是多数用户在跑的——这不改变这一线要不要适配，只改变 peer 范围该有多保守。
 
-**跑得起来吗，插件装得进去吗？** `check <version> --probe` 在临时目录按仓库的 `overrides` 先装运行
-时、再装可选的插件包（`--plugin-tarball <tgz>`）；它沿用真实 profile 的前两个键，并加
-`dangerouslyAllowAllBuilds` 以免一次性探针停在原生依赖的构建脚本上。一个只有插件的空目录不是测试：
+**跑得起来吗，插件装得进去吗？** `check <version> --probe` 在临时目录按仓库的 `overrides`、捕获工具
+需要的具体服务包及其 peer 先装运行时、再装可选的插件包（`--plugin-tarball <tgz>`）；它沿用真实
+profile 的前两个键，并加 `dangerouslyAllowAllBuilds` 以免一次性探针停在原生依赖的构建脚本上。一个只有插件的空目录不是测试：
 npm 会编出一个没有真实 profile 会有的可选 peer 解析结果，然后报一个在跑 DSH 的机器上根本不会
 发生的冲突。
 
@@ -31,6 +33,8 @@ node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe --plugin-ta
 
 ```sh
 node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe --compare-libs --json
+# 已经搬好基线后再和前一版比：
+node scripts/release/adapt/adapt-dsh.mjs check <new-version> --probe --compare-libs --compare-from <previous-version> --json
 ```
 
 - **一个包不一样，不自动是我们的问题。** 比文件即可判断差异是不是我们打补丁的那一层；只有同一层 `lib/` 改变，才需要读具体方法契约。
@@ -62,8 +66,15 @@ node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 
 **`PATCHED_TERMINAL_METHODS` 被检查两次。** `remote-terminal-controller.test.ts` 把这份清单与 Host 生成的 typert 面对比，于是新增的一个终端方法在那里失败，而不是静默跑在本地 PTY 上；它的 `ctx.inject` 还把同一份清单过一遍 `checkPatchContract()`，所以被改名的方法同样会被记录。测试失败时，把方法加进去并决定它能不能远端作答；永远不要把它从对比里删掉。
 
-`check --probe` 也会把目标版本的 typert 面与这份清单对比，并核对已声明的方法形状；它会把已声明但
-未被捕获的服务、已声明但未声明形状的方法标为未验证，这些需要 agent 或维护者判断。
+`check --probe` 也会把目标版本的 typert 面与这份清单对比，并核对已声明的方法形状；它会把声明过
+但未被捕获、或捕获失败的服务标为未验证，需要 agent 或维护者判断。可测量的系统服务从具体 provider
+（`dsh-fs-sandbox`、`dsh-subprocess-local`、`dsh-sandbox-local`）沿原型链取形状；`workspaceChanges`
+没有类，探针执行其 `apply(ctx)` 并截获 `ctx.provide('workspaceChanges', …)` 的对象再测量方法形状。
+`checks`/`sessionSkillCatalog`/`fileReferences` 与各命名空间服务都有捕获入口；只有 `fs`、`subprocess`、
+`sandbox` 因可换 provider 保留名称检查并注明原因。每张签名表与 `SIGNATURE_TABLES_BY_SERVICE` 由测试
+钉住；`OPTIONAL_SESSION_CONTROLLER_PATH_METHODS` 的目标版本没有这些方法时按可选跳过，存在但形状变化
+才告警。运行时安装器会在替换前同时核对方法名、stock 形状与替换函数形状，不一致就不打补丁并记录
+`bypassed`。
 
 **`search` 是当前支持线的必需方法。** 0.3.0-rc.1 与 rc.2 的 `WorkspaceFiles` 都暴露 `search(scope, request, signal)`，所以它列在 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 里；缺少它的 Host 会在启动契约检查里被报成 bypassed，而不是被补一个合成方法。
 
@@ -99,7 +110,7 @@ zh: '其会话将显示在“未分组”下。'
 
 DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
 
-支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.3。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
+支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.4。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
 
 ## 5. 挪动目标
 

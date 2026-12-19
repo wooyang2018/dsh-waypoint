@@ -49,7 +49,8 @@ import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
 import { classifyDirectory, isAnyAbsolute, isRemoteAbsolute, remoteRootContains } from '../mirror/anchor-path.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
-import { replaceMethods } from './install.ts'
+import { installReplacements } from './install.ts'
+import { FS_METHOD_SIGNATURES, REQUIRED_FS_METHODS } from './patch-contract.ts'
 
 /** Opcode prefix identifying a target this adapter minted. */
 const REMOTE_TARGET_PREFIX = 'wp-remote:'
@@ -518,9 +519,15 @@ export function installRemoteFileSystem(
     }))
   }
 
-  return replaceMethods(service as unknown as object, {
-    resolve, processPath, stat, lstat, readText, readBytes, readByteRange, listDir,
-  })
+  return installReplacements(
+    service as unknown as object,
+    { resolve, processPath, stat, lstat, readText, readBytes, readByteRange, listDir },
+    FS_METHOD_SIGNATURES,
+    REQUIRED_FS_METHODS,
+    // The stock backend returns promises from plain functions rather than `async`
+    // ones; callers already treat every read as promise-returning.
+    { allowAsyncOverSync: ['resolve', 'stat', 'lstat', 'readText', 'readBytes', 'readByteRange', 'listDir'] },
+  )
 }
 
 /**

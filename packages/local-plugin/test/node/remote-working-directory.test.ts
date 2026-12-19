@@ -125,7 +125,7 @@ function fakeWorkingDirectory(projection: string) {
       calls.push('ensure')
       return 'local-cwd'
     },
-    async set(_agent: unknown, path: string) {
+    async set(_agent: unknown, path: string, _signal?: AbortSignal) {
       calls.push(`set:${path}`)
       return path
     },

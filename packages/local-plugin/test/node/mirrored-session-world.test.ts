@@ -94,11 +94,11 @@ function fakeController() {
       calls.push(`select:${request.sessionId}`)
       return { accepted: true }
     },
-    async openWorkspacePath(request: { path: string }) {
+    async openWorkspacePath(request: { path: string }, _signal?: AbortSignal) {
       calls.push(`open:${request.path}`)
       return { opened: true }
     },
-    async workspacePathApplications(request: { path: string }) {
+    async workspacePathApplications(request: { path: string }, _signal?: AbortSignal) {
       calls.push(`applications:${request.path}`)
       return [{ name: 'Editor' }]
     },

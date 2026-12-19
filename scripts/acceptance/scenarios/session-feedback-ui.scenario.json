@@ -2,7 +2,6 @@
   "id": "session-feedback-ui",
   "title": "Submitting feedback from a mirrored Session through the real dialog records feedback/record on the host's durable log",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

@@ -2,7 +2,6 @@
   "id": "host-restart-graceful",
   "title": "A graceful stop is recovered by starting the agent, not by reinstalling it",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": false,
     "driver": "host",
     "singleProcess": true,

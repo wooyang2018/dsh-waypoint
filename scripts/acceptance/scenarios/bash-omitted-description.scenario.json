@@ -1,0 +1,204 @@
+{
+  "id": "bash-omitted-description",
+  "title": "A mirrored Session runs a remote bash tool call whose arguments omit description (DSH rc.4 compatibility)",
+  "requires": {
+    "agent": false,
+    "driver": "ui",
+    "scriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-bash-omitted/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-bash-omitted/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true,
+      "credentialProxy": false,
+      "remoteModelBaseUrl": "http://127.0.0.1:27911"
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "model.start-scripted",
+      "args": {
+        "port": 27911,
+        "title": "Bash omitted description",
+        "reply": "WP-BASH-OMITTED-DONE",
+        "toolUse": true,
+        "toolId": "toolu_wp_omitted_description",
+        "toolCommand": "printf WP-BASH-OMITTED-OK",
+        "anchor": "Run the instrumented remote bash call without a description."
+      },
+      "expect": {
+        "ready": true,
+        "pid": {
+          "min": 1
+        },
+        "port": 27911
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-bash-omitted"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-bash-omitted"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-bash-omitted"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Run the instrumented remote bash call without a description."
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "tool/call",
+          "tool/result",
+          "turn/end"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 300,
+        "until": {
+          "turnEndCount": 1
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "promptCount": 1,
+        "turnStartCount": 1,
+        "turnEndCount": 1,
+        "lastTurnEndKind": "completed",
+        "bashCalls": 1,
+        "bashResults": 1,
+        "bashErrors": 0,
+        "bashOmittedDescriptionCalls": 1
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "toolResultRequests": 1,
+        "toolResultErrors": 0,
+        "unknownRequests": 0
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-bash-omitted",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-bash-omitted"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-BASH-OMITTED-DONE",
+        "timeoutMs": 90000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "bash-omitted-description"
+      }
+    },
+    {
+      "verb": "model.stop-scripted",
+      "expect": {
+        "stopped": true
+      }
+    }
+  ]
+}

@@ -135,12 +135,12 @@ function fakeFs() {
       return { targetKey: `local:${path}`, displayPath: path }
     },
     processPath: (target: any) => { calls.push('processPath:local'); return String(target.targetKey) },
-    stat: async () => { calls.push('stat:local'); return undefined },
-    lstat: async () => { calls.push('lstat:local'); return undefined },
-    readText: async () => { calls.push('readText:local'); return 'local' },
-    readBytes: async () => { calls.push('readBytes:local'); return new Uint8Array() },
-    readByteRange: async () => { calls.push('readByteRange:local'); return new Uint8Array() },
-    listDir: async () => { calls.push('listDir:local'); return [] },
+    stat: async (_target: any, _signal?: AbortSignal) => { calls.push('stat:local'); return undefined },
+    lstat: async (_path: any, _opts?: any, _signal?: AbortSignal) => { calls.push('lstat:local'); return undefined },
+    readText: async (_target: any, _signal?: AbortSignal) => { calls.push('readText:local'); return 'local' },
+    readBytes: async (_target: any, _signal?: AbortSignal, _maxBytes?: number) => { calls.push('readBytes:local'); return new Uint8Array() },
+    readByteRange: async (_target: any, _range?: any, _signal?: AbortSignal) => { calls.push('readByteRange:local'); return new Uint8Array() },
+    listDir: async (_target: any, _signal?: AbortSignal) => { calls.push('listDir:local'); return [] },
   }
   return service
 }

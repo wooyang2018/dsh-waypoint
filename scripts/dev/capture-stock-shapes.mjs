@@ -31,7 +31,7 @@ import { pathToFileURL } from 'node:url'
 import { isMain } from '../lib/entry.mjs'
 
 /** The DSH release whose shapes are being captured; keep in step with `.github/workflows/ci.yml`. */
-const DEFAULT_VERSION = '0.3.0-rc.3'
+const DEFAULT_VERSION = '0.3.0-rc.4'
 
 /**
  * The services this plugin replaces methods on, and the module that exports each.
@@ -41,18 +41,31 @@ const DEFAULT_VERSION = '0.3.0-rc.3'
  * table.
  */
 export const SERVICES = [
-  { service: 'workspaceFiles', module: '@deepseek-ai/dsh-api-workspace-files', exported: 'WorkspaceFiles' },
-  { service: 'subprocess', module: '@deepseek-ai/dsh-subprocess', exported: 'SubprocessRuntime' },
-  { service: 'sandbox', module: '@deepseek-ai/dsh-sandbox', exported: 'SandboxProvider' },
-  { service: 'fs', module: '@deepseek-ai/dsh-fs', exported: 'FileSystem' },
-  { service: 'terminalController', module: '@deepseek-ai/dsh-api-terminal-controller', exported: 'TerminalController' },
-  { service: 'workingDirectory', module: '@deepseek-ai/dsh-working-directory', exported: 'WorkingDirectoryService' },
-  { service: 'workspaceChanges', module: '@deepseek-ai/dsh-workspace-changes', exported: undefined },
-  { service: 'sessionController', module: '@deepseek-ai/dsh-api-session-controller', exported: 'SessionController' },
-  { service: 'workspaceRegistry', module: '@deepseek-ai/dsh-workspace', exported: 'WorkspaceRegistry' },
-  { service: 'workspaceController', module: '@deepseek-ai/dsh-api-workspace-controller', exported: 'WorkspaceController' },
-  { service: 'userApproval', module: '@deepseek-ai/dsh-user-approval', exported: 'ApprovalService' },
-  { service: 'userQuestions', module: '@deepseek-ai/dsh-user-questions', exported: 'UserQuestionService' },
+  { service: 'workspaceFiles', module: '@deepseek-ai/dsh-api-workspace-files', exported: 'WorkspaceFiles', table: 'WORKSPACE_FILE_METHOD_SIGNATURES' },
+  { service: 'terminalController', module: '@deepseek-ai/dsh-api-terminal-controller', exported: 'TerminalController', table: 'TERMINAL_CONTROLLER_METHOD_SIGNATURES' },
+  { service: 'sessionController', module: '@deepseek-ai/dsh-api-session-controller', exported: 'SessionController', table: 'SESSION_CONTROLLER_*_SIGNATURES' },
+  { service: 'sessionSkillCatalog', module: '@deepseek-ai/dsh-api-session-controller', exported: 'SessionSkillCatalog', table: 'SKILL_CATALOG_METHOD_SIGNATURES' },
+  { service: 'workspaceRegistry', module: '@deepseek-ai/dsh-workspace', exported: 'WorkspaceRegistry', table: 'WORKSPACE_REGISTRY_METHOD_SIGNATURES' },
+  { service: 'workspaceController', module: '@deepseek-ai/dsh-api-workspace-controller', exported: 'WorkspaceController', table: 'WORKSPACE_CONTROLLER_RENAME_SIGNATURES' },
+  { service: 'approval', module: '@deepseek-ai/dsh-user-approval', exported: 'ApprovalService', table: 'APPROVAL_POLICY_SIGNATURES' },
+  { service: 'userQuestions', module: '@deepseek-ai/dsh-user-questions', exported: 'UserQuestionService', table: 'USER_QUESTIONS_SIGNATURES' },
+  { service: 'commands', module: '@deepseek-ai/dsh-commands', exported: 'CommandRuntime', table: 'COMMAND_SIGNATURES' },
+  { service: 'fileReferences', module: '@deepseek-ai/dsh-file-reference-local', exported: 'LocalFileReferenceService', table: 'FILE_REFERENCE_METHOD_SIGNATURES' },
+  { service: 'goals', module: '@deepseek-ai/dsh-goal', exported: 'GoalService', table: 'GOAL_SIGNATURES' },
+  { service: 'agentTeams', module: '@deepseek-ai/dsh-agent-team', exported: 'TeamService', table: 'AGENT_TEAM_SIGNATURES' },
+  { service: 'jobController', module: '@deepseek-ai/dsh-api-job-controller', exported: 'JobController', table: 'JOB_CONTROLLER_SIGNATURES' },
+  { service: 'subagents', module: '@deepseek-ai/dsh-subagent', exported: 'SubagentRuntime', table: 'SUBAGENT_SIGNATURES' },
+  { service: 'messageFeedback', module: '@deepseek-ai/dsh-message-feedback', exported: 'MessageFeedbackService', table: 'MESSAGE_FEEDBACK_SIGNATURES' },
+  { service: 'sessionFeedback', module: '@deepseek-ai/dsh-command-feedback', exported: 'SessionFeedbackService', table: 'SESSION_FEEDBACK_SIGNATURES' },
+  { service: 'sessionToolResults', module: '@deepseek-ai/dsh-client-ui-trajectory', exported: 'default', table: 'TOOL_RESULT_SIGNATURES' },
+  { service: 'agentPresets', module: '@deepseek-ai/dsh-agent-preset-registry', exported: 'AgentPresetRegistry', table: 'AGENT_PRESET_SIGNATURES' },
+  { service: 'permissionPresets', module: '@deepseek-ai/dsh-permission-presets', exported: 'PermissionPresetService', table: 'PERMISSION_PRESET_SIGNATURES' },
+  { service: 'workingDirectory', module: '@deepseek-ai/dsh-working-directory', exported: 'WorkingDirectoryService', table: 'WORKING_DIRECTORY_SIGNATURES' },
+  { service: 'sandboxPolicy', module: '@deepseek-ai/dsh-sandbox-policy', exported: 'SandboxPolicyService', table: 'SANDBOX_POLICY_SIGNATURES' },
+  { service: 'fs', module: '@deepseek-ai/dsh-fs-sandbox', exported: 'SandboxedFileSystem', table: 'FS_METHOD_SIGNATURES' },
+  { service: 'subprocess', module: '@deepseek-ai/dsh-subprocess-local', exported: 'LocalSubprocessRuntime', table: 'SUBPROCESS_SIGNATURES' },
+  { service: 'sandbox', module: '@deepseek-ai/dsh-sandbox-local', exported: 'LocalSandboxProvider', table: 'SANDBOX_SIGNATURES' },
+  { service: 'workspaceChanges', module: '@deepseek-ai/dsh-workspace-changes', exported: undefined, table: 'WORKSPACE_CHANGES_SIGNATURES' },
 ]
 
 /**
@@ -94,14 +107,18 @@ function fetchPackage(pkg, into, version) {
 export function shapesOf(prototype) {
   /** @type {Record<string, { arity: number, returnsPromise: boolean }>} */
   const shapes = {}
-  for (const key of Object.getOwnPropertyNames(prototype)) {
-    if (key === 'constructor') continue
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, key)
-    if (descriptor === undefined || typeof descriptor.value !== 'function') continue
-    shapes[key] = {
-      arity: descriptor.value.length,
-      returnsPromise: descriptor.value.constructor.name === 'AsyncFunction',
+  let current = prototype
+  while (current !== null && current !== Object.prototype && current !== Function.prototype) {
+    for (const key of Object.getOwnPropertyNames(current)) {
+      if (key === 'constructor' || Object.hasOwn(shapes, key)) continue
+      const descriptor = Object.getOwnPropertyDescriptor(current, key)
+      if (descriptor === undefined || typeof descriptor.value !== 'function') continue
+      shapes[key] = {
+        arity: descriptor.value.length,
+        returnsPromise: descriptor.value.constructor.name === 'AsyncFunction',
+      }
     }
+    current = Object.getPrototypeOf(current)
   }
   return shapes
 }
@@ -142,13 +159,11 @@ function classOf(module, exported) {
  *   package directory, read instead of fetching tarballs. The adaptation probe
  *   passes the throwaway profile's hoisted tree, so a package's own dependencies
  *   resolve.
- * @returns {Promise<Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>>} one entry per service.
+ * @returns {Promise<Array<{ service: string, module: string, exported?: string, table?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }>, reason?: string }>>} one entry per service.
  */
 export async function capture(version = DEFAULT_VERSION, installedPackages) {
   if (installedPackages !== undefined) return captureInstalled(installedPackages)
   const scratch = mkdtempSync(join(tmpdir(), 'dshwp-shapes-'))
-  /** @type {Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>} */
-  const captured = []
   try {
     const packages = [...new Set(SERVICES.map(entry => entry.module))]
     /** @type {Map<string, string>} */
@@ -156,59 +171,127 @@ export async function capture(version = DEFAULT_VERSION, installedPackages) {
     for (const pkg of packages) {
       roots.set(pkg, fetchPackage(pkg, scratch, version))
     }
-    for (const entry of SERVICES) {
-      const root = /** @type {string} */ (roots.get(entry.module))
-      const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-      const main = typeof manifest.main === 'string' ? manifest.main : 'index.js'
-      const module = await import(pathToFileURL(join(root, main)).href)
-      const cls = classOf(module, entry.exported)
-      if (cls === undefined) {
-        captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
-        continue
-      }
-      captured.push({ service: entry.service, module: entry.module, exported: entry.exported ?? cls.name, shapes: shapesOf(cls.prototype) })
-    }
+    /** @type {Record<string, string>} */
+    const installed = {}
+    for (const [pkg, root] of roots) installed[pkg] = root
+    return await captureInstalled(installed)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  return captured
 }
 
 /**
  * Capture every service's shapes from an installed `@deepseek-ai` directory.
  *
  * @param {Record<string, string>} installedPackages Installed package name to package directory.
- * @returns {Promise<Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>>} one entry per service.
+ * @returns {Promise<Array<{ service: string, module: string, exported?: string, table?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }>, reason?: string }>>} one entry per service.
  */
 async function captureInstalled(installedPackages) {
-  /** @type {Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>} */
+  /** @type {Array<{ service: string, module: string, exported?: string, table?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }>, reason?: string }>} */
   const captured = []
   for (const entry of SERVICES) {
     const root = installedPackages[entry.module]
     if (root === undefined) {
-      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported }, reason: `${entry.module} is not installed` })
       continue
     }
     const manifestPath = join(root, 'package.json')
     if (!existsSync(manifestPath)) {
-      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported }, reason: `${entry.module} has no package.json` })
       continue
     }
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     const main = typeof manifest.main === 'string' ? manifest.main : 'index.js'
     try {
-      const module = await import(pathToFileURL(join(root, main)).href)
-      const cls = classOf(module, entry.exported)
-      if (cls === undefined) {
-        captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      if (entry.exported === undefined) {
+        const provided = await captureProvidedObject(entry.module, entry.service, installedPackages)
+        captured.push({
+          service: entry.service,
+          module: entry.module,
+          table: entry.table,
+          ...provided.shapes === undefined ? { reason: provided.reason ?? 'no provided service found' } : { shapes: provided.shapes },
+        })
         continue
       }
-      captured.push({ service: entry.service, module: entry.module, exported: entry.exported ?? cls.name, shapes: shapesOf(cls.prototype) })
-    } catch {
-      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      const module = await import(pathToFileURL(join(root, main)).href)
+      const cls = entry.exported === 'default'
+        ? (typeof module.default === 'function' ? module.default : undefined)
+        : classOf(module, entry.exported)
+      if (cls === undefined) {
+        captured.push({ service: entry.service, module: entry.module, exported: entry.exported, reason: `${entry.module} exports no ${entry.exported}` })
+        continue
+      }
+      captured.push({ service: entry.service, module: entry.module, exported: entry.exported ?? cls.name, table: entry.table, shapes: shapesOf(cls.prototype) })
+    } catch (error) {
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported }, reason: String(error).slice(0, 300) })
     }
   }
   return captured
+}
+
+/**
+ * Measure the object a provider plugin passes to `ctx.provide(service, value)`.
+ *
+ * Some services (`workspaceChanges`) have no class: `apply(ctx)` builds a plain
+ * object. Capturing it means running that plugin with a stub context and
+ * intercepting the provide call — not guessing from source text.
+ *
+ * @param {string} moduleName Package name.
+ * @param {string} service Service key to intercept.
+ * @param {Record<string, string>} installedPackages Package name to directory.
+ * @returns {Promise<{ shapes?: Record<string, { arity: number, returnsPromise: boolean }>, reason?: string }>}
+ */
+async function captureProvidedObject(moduleName, service, installedPackages) {
+  const root = installedPackages[moduleName]
+  if (root === undefined) return { reason: `${moduleName} is not installed` }
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const main = typeof manifest.main === 'string' ? manifest.main : 'index.js'
+  try {
+    const module = await import(pathToFileURL(join(root, main)).href)
+    if (typeof module.apply !== 'function') return { reason: `${moduleName} does not export apply` }
+    /** @type {Record<string, unknown>} */
+    const provided = {}
+    const noop = () => {}
+    /** @type {Record<PropertyKey, unknown>} */
+    const base = {
+      /** @param {string} key @param {unknown} value */
+      provide(key, value) { provided[key] = value; return noop },
+      /** @param {unknown} register */
+      effect(register) { return typeof register === 'function' ? register() : noop },
+      on() { return noop },
+    }
+    const stub = new Proxy(base, {
+      get(target, key) {
+        if (key in target) return Reflect.get(target, key)
+        if (key === 'then') return undefined
+        return () => undefined
+      },
+    })
+    module.apply(stub, module.Config?.({
+      timeoutMs: 3000,
+      outputMaxBytes: 1024,
+      maxFiles: 1,
+      maxFileBytes: 1024,
+      diffTimeoutMs: 1000,
+    }))
+    const value = provided[service]
+    if (value === undefined || typeof value !== 'object') {
+      return { reason: `${moduleName} did not provide ${service}` }
+    }
+    // A plain object literal's methods are own properties, not prototype methods.
+    const shapes = Object.getOwnPropertyNames(value).reduce((/** @type {Record<string, { arity: number, returnsPromise: boolean }>} */ acc, key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (descriptor === undefined || typeof descriptor.value !== 'function') return acc
+      acc[key] = {
+        arity: descriptor.value.length,
+        returnsPromise: descriptor.value.constructor.name === 'AsyncFunction',
+      }
+      return acc
+    }, shapesOf(Object.getPrototypeOf(value)))
+    return { shapes }
+  } catch (error) {
+    return { reason: `${moduleName} apply failed: ${String(error).slice(0, 240)}` }
+  }
 }
 
 /**
@@ -228,14 +311,19 @@ export function render(captured, required, version = DEFAULT_VERSION) {
   for (const entry of captured) {
     const methods = required[entry.service]
     if (methods === undefined || entry.shapes === undefined) continue
-    lines.push(`export const ${entry.service.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {`)
+    const tableName = /** @type {{ table?: string }} */ (entry).table
+      ?? `${entry.service.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}_METHOD_SIGNATURES`
+    if (tableName.includes('*')) continue
+    lines.push(`export const ${tableName}: Readonly<Record<string, StockMethodSignature>> = {`)
     for (const method of methods) {
       const shape = entry.shapes[method]
       if (shape === undefined) {
         lines.push(`  // ${method}: not present on ${entry.module}@${version}`)
         continue
       }
-      lines.push(`  ${method}: { arity: ${String(shape.arity)}, returnsPromise: ${String(shape.returnsPromise)} },`)
+      // Only async-keyword methods are compared by checkStockShape; a plain
+      // promise-returning method must omit the field rather than declare false.
+      lines.push(`  ${method}: { arity: ${String(shape.arity)}${shape.returnsPromise ? ', returnsPromise: true' : ''} },`)
     }
     lines.push('}', '')
   }
@@ -247,7 +335,7 @@ if (isMain(import.meta.url)) {
   const captured = await capture(version)
   for (const entry of captured) {
     if (entry.shapes === undefined) {
-      process.stderr.write(`${entry.service}: no class found in ${entry.module}\n`)
+      process.stderr.write(`${entry.service}: ${entry.reason ?? `no class found in ${entry.module}`}\n`)
       continue
     }
     const names = Object.keys(entry.shapes)
@@ -259,5 +347,10 @@ if (isMain(import.meta.url)) {
       if (shape === undefined) continue
       process.stdout.write(`  ${name}/${String(shape.arity)}${shape.returnsPromise ? 'a' : ''}\n`)
     }
+  }
+  const failed = captured.filter(entry => entry.shapes === undefined)
+  if (failed.length > 0) {
+    for (const entry of failed) process.stderr.write(`${entry.service}: ${entry.reason ?? 'no shapes captured'}\n`)
+    process.exitCode = 2
   }
 }

@@ -2,7 +2,6 @@
   "id": "terminal-input",
   "title": "Keystrokes typed at the mirrored terminal reach the remote PTY, so a remote shell expands and runs them",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

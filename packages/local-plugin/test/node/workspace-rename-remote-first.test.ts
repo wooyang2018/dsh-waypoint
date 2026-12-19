@@ -50,15 +50,15 @@ async function mounted(options: { readonly capabilities?: readonly string[] } = 
   const calls: Array<{ workspaceId: string; title: string }> = []
   const stockRenames = new Map<string, string>()
   f.ctx.provide('workspaceController', {
-    async rename(request: { workspaceId: string; title: string }) {
+    rename(request: { workspaceId: string; title: string }) {
       calls.push({ workspaceId: request.workspaceId, title: request.title })
       const title = request.title.trim()
-      if (title === '') throw new Error('Workspace rename requires a non-blank title')
+      if (title === '') return Promise.reject(new Error('Workspace rename requires a non-blank title'))
       stockRenames.set(request.workspaceId, title)
       const row = f.rows.get(request.workspaceId)
-      if (row === undefined) throw new Error(`workspace "${request.workspaceId}" is not registered`)
+      if (row === undefined) return Promise.reject(new Error(`workspace "${request.workspaceId}" is not registered`))
       row.title = title
-      return {
+      return Promise.resolve({
         workspace: {
           workspaceId: request.workspaceId,
           path: row.path,
@@ -67,7 +67,7 @@ async function mounted(options: { readonly capabilities?: readonly string[] } = 
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
         },
-      }
+      })
     },
   } as never)
   try {

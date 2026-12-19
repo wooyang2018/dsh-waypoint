@@ -2,7 +2,6 @@
   "id": "host-card-details",
   "title": "An expanded host card states the tunnel, the model source and the agent it is running",
   "requires": {
-    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {
