@@ -115,6 +115,8 @@
 
 `MirrorAgent` 这个接口还有几个成员（`runMaintenance`、`options`、`scope`、`ctx`），它们都在构造时一次给定，门面不做转发：`scope` 由 `createScope(ctx, this)` 造，`options` 是 `#sendPrompt` 会就地更新的那个对象（所以模型选择可以在一次提示之后被丢掉而不必重建 Agent），而 `runMaintenance` 拿到一个从不触发的 `AbortController`——维护任务在远端是远端自己的事，本地给一个空信号比伪造一个可取消的句柄更诚实。
 
+门面的 `ctx` 继承插件根上下文的依赖表，所以根 `inject` 必须包含 DSH 内置监听器会在 `agent/created` 或 `tools/change` 时读取的服务：Timeline 会对注册表里每个 Agent 调 `agent.ctx.tools.restrict`，缺了 `tools` 就会抛 `cannot get property "tools" without inject` 并否决新建会话（见 [pitfalls](../contributing/pitfalls.md)）。
+
 **只实现 UI 会调用的方法**这条原则的判据是具体的：凡是"本地侧必须有一份答案才能渲染"的，门面要答；凡是"答案只在远端才有意义"的，门面要么返回一个诚实的空值（`model.current()`），要么把调用转给镜像服务（`send`/`steer`/`cancel`）。前者对应 `undefined`，后者对应 `#sendPrompt`。没有第三种情况——第三种会是"本地猜一个答案"，而那种答案在本页里反复出现为 bug 的来源。
 
 ### 门面与本地原生会话的守卫

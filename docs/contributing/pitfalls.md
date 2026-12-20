@@ -46,6 +46,16 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **现在的规则**：一个需要「事件从哪来」的用例，必须有一个**retarget 过**的分支——`a click that crosses a shadow boundary` 交给事件一个 `composedPath()`，其中第一个元素是 anchor 而 `target` 是宿主。它在修复前失败、修复后通过（`82ef1f4`）。上下文替身同样要保留 Cordis 的 `inject` 契约：未注入服务的属性读取会抛，只有 `ctx.get(...)` 返回 `undefined`。这条规则比「多点一测」更具体：**替身要复现的是被观测对象的形状，不是它最方便的那个形状**。
 
+### 镜像门面的 ctx 少了 tools，DSH 的 Timeline 监听器否决了新建会话
+
+**当时看到什么**：在装有 `@deepseek-ai/dsh-timeline` 的桌面 profile 里，点「新会话」或页面初始恢复会话时报 `gateway/internal: failed to create session: Error: cannot get property "tools" without inject`；只装 dsh-waypoint 的隔离沙箱里新建会话正常。
+
+**根因**：DSH 0.3 的 Timeline 在 `agent/created` 与 `tools/change` 时遍历 `ctx.agents.list()`，对每个它拥有的 Agent 调 `agent.ctx.tools.restrict({ deny: [...] })`。镜像门面（`RemoteMirrorAgent` / `LazyRemoteMirrorAgent`）的 `ctx` 由 `createScope(ctx, this)` 从插件根上下文派生，继承的是插件的 `inject` 依赖表；根 `inject` 没有 `tools`，于是 Cordis 的属性读取直接抛错，`agent/created` 的串行监听器失败否决了会话创建。
+
+**现在守在哪**：`packages/local-plugin/src/index.ts` 的根 `inject` 声明了 `tools`；`packages/local-plugin/test/node/mirror-facade-tools-inject.test.ts` 用真实 Cordis 上下文复现 `agent.ctx.tools.restrict` 的读取。
+
+**谁在守**：该 node 测试；真实宿主验证在隔离 repro profile（启用 Timeline 与 computer-use-win）里新建会话成功。
+
 ### 一个没有判定检查的套件才可能返回 0
 
 `acceptance.md` 的判定机制设计得对：没有证据的 `met` 被拒、引用的产物必须存在、失败优先于悬而未决。问题不在机制，在**用法**——六条判定检查里，四条问的是产品已经在发布的事实（那行是不是绿的、菜单里有没有行、终端在不在远端、重复发布是不是同一个端口），而每一条都让整趟运行停在 `awaiting-judgement`，`suite.mjs` 把 4 折进 3，于是**带判定检查的场景永远不可能让套件返回 0**。

@@ -52,8 +52,16 @@ import { installRemoteToolGuards, registerRemoteTools } from './tools.ts'
 
 export const name = 'dsh-waypoint'
 
-/** Connection owns the authenticated `/api` carrier; credentials stay local. */
-export const inject = ['connection', 'credentials', 'workspaceRegistry', 'agents', 'sessions']
+/**
+ * Connection owns the authenticated `/api` carrier; credentials stay local.
+ *
+ * `tools` is required because DSH's own `agent/created` listeners read
+ * `agent.ctx.tools` on every registered Agent—including the mirror façades
+ * this plugin enters. Their scope inherits this plugin's dependency map, so
+ * without `tools` here a built-in listener such as Timeline's throws
+ * `cannot get property "tools" without inject` and vetoes every new Session.
+ */
+export const inject = ['connection', 'credentials', 'workspaceRegistry', 'agents', 'sessions', 'tools']
 
 export { Config }
 export type { LocalConfig }

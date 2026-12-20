@@ -27,6 +27,15 @@
   Acceptance scenarios no longer pin a literal DSH release, so a baseline move
   cannot turn unchanged scenarios into environment-invalid failures.
 
+### Fixed
+
+- **New sessions no longer fail with `gateway/internal: cannot get property "tools" without inject`.**
+  The mirror façade's scoped context inherits this plugin's dependency map, and
+  DSH's built-in Timeline listener reads `agent.ctx.tools` for every registered
+  Agent on `agent/created` and `tools/change`. Declaring `tools` in the plugin's
+  `inject` list lets the façade resolve the tool registry instead of vetoing
+  every new Session.
+
 ## 2.1.0
 
 ### Added
