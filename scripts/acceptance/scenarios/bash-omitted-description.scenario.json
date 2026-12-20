@@ -27,6 +27,7 @@
         "title": "Bash omitted description",
         "reply": "WP-BASH-OMITTED-DONE",
         "toolUse": true,
+        "warmup": true,
         "toolId": "toolu_wp_omitted_description",
         "toolCommand": "printf WP-BASH-OMITTED-OK",
         "anchor": "Run the instrumented remote bash call without a description."
@@ -85,7 +86,7 @@
     {
       "verb": "session.prompt",
       "args": {
-        "text": "Run the instrumented remote bash call without a description."
+        "text": "Warm up the session before the instrumented call."
       },
       "expect": {
         "accepted": true
@@ -95,8 +96,7 @@
       "verb": "session.await",
       "args": {
         "types": [
-          "tool/call",
-          "tool/result",
+          "assistant/message",
           "turn/end"
         ],
         "timeoutMs": 120000
@@ -108,7 +108,7 @@
     {
       "verb": "session.snapshot",
       "args": {
-        "limit": 300,
+        "limit": 200,
         "until": {
           "turnEndCount": 1
         },
@@ -118,20 +118,7 @@
         "promptCount": 1,
         "turnStartCount": 1,
         "turnEndCount": 1,
-        "lastTurnEndKind": "completed",
-        "bashCalls": 1,
-        "bashResults": 1,
-        "bashErrors": 0,
-        "bashOmittedDescriptionCalls": 1
-      }
-    },
-    {
-      "verb": "model.scripted-requests",
-      "expect": {
-        "mainRequests": 2,
-        "toolResultRequests": 1,
-        "toolResultErrors": 0,
-        "unknownRequests": 0
+        "lastTurnEndKind": "completed"
       }
     },
     {
@@ -175,6 +162,200 @@
       },
       "expect": {
         "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "访问模式",
+          "Access mode"
+        ],
+        "match": "contains",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "访问模式",
+          "Access mode"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "完全权限",
+          "Full access"
+        ],
+        "match": "contains",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "完全权限",
+          "Full access"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "checkbox",
+        "name": [
+          "我已了解风险，并愿意继续",
+          "I understand the risks and want to continue"
+        ],
+        "match": "contains",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "checkbox",
+        "name": [
+          "我已了解风险，并愿意继续",
+          "I understand the risks and want to continue"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "启用完全权限",
+          "Enable Full access"
+        ],
+        "match": "contains",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "启用完全权限",
+          "Enable Full access"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "sandbox/mode"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200,
+        "until": {
+          "sandboxMode": "danger-full-access"
+        },
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "sandboxMode": "danger-full-access"
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Run the instrumented remote bash call without a description."
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "tool/call",
+          "tool/result",
+          "turn/end"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 300,
+        "until": {
+          "turnEndCount": 2
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "promptCount": 2,
+        "turnStartCount": 2,
+        "turnEndCount": 2,
+        "lastTurnEndKind": "completed",
+        "sandboxMode": "danger-full-access",
+        "bashCalls": 1,
+        "bashResults": 1,
+        "bashErrors": 0,
+        "bashOmittedDescriptionCalls": 1
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 3,
+        "toolResultRequests": 1,
+        "toolResultErrors": 0,
+        "unknownRequests": 0
       }
     },
     {

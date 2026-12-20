@@ -121,7 +121,9 @@ const FIXTURE = [
   '            index = STATE["main"]',
   '            record({"kind": "main", "index": index, "hasAnchor": has_anchor(body)})',
   '        if CONFIG.get("toolUse"):',
-  '            if index == 1:',
+  '            if CONFIG.get("warmup") and index == 1:',
+  '                self.complete("WP-WARMUP-READY")',
+  '            elif index == (2 if CONFIG.get("warmup") else 1):',
   '                self.tool_use(str(CONFIG["toolId"]), str(CONFIG["toolCommand"]))',
   '            elif has_tool_result:',
   '                record({"kind": "toolResult", "isError": tool_result_error})',
@@ -158,6 +160,7 @@ export const MODEL_FIXTURE_VERBS = {
       title: String(context.args.title ?? 'WP Continuation'),
       reply: String(context.args.reply ?? 'WP-CONTINUED-42'),
       toolUse: context.args.toolUse === true,
+      warmup: context.args.warmup === true,
       toolCommand: String(context.args.toolCommand ?? 'printf WP-BASH-OMITTED-OK'),
       toolId: String(context.args.toolId ?? 'toolu_wp_omitted_description'),
     }
