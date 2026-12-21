@@ -16,7 +16,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { MARKER_NAMES } from './checks.mjs'
-import { scenarioDrift } from './scenarios.lock.mjs'
+import { scenarioDigest, scenarioDrift } from './scenarios.lock.mjs'
 import { VERBS } from './verbs/verbs.mjs'
 
 const SCENARIO_DIR = resolve(import.meta.dirname, 'scenarios')
@@ -196,6 +196,16 @@ test('no scenario changed what it asserts without the lock changing too', () => 
     + 'Review each change with the scenario it belongs to, then run '
     + '`node scripts/acceptance/scenarios.lock.mjs --update`.',
   )
+})
+
+test('the scenario lock hashes text, not checkout line endings', () => {
+  // The lock was once written from a Windows working tree whose edited files
+  // carried CRLF while the committed blobs were LF. The local suite passed and
+  // Linux CI failed on four unchanged scenarios. The digest must be the same
+  // for both spellings, and still change when the scenario does.
+  const lf = '{\n  "id": "line-endings"\n}\n'
+  assert.equal(scenarioDigest(lf.replaceAll('\n', '\r\n')), scenarioDigest(lf))
+  assert.notEqual(scenarioDigest(lf.replace('line-endings', 'changed')), scenarioDigest(lf))
 })
 
 /**

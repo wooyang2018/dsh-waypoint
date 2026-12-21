@@ -25,6 +25,20 @@ const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
 const LOCK_PATH = join(repoRoot, 'scripts', 'acceptance', 'scenarios.lock.json')
 
 /**
+ * The digest of one scenario's text, independent of checkout line endings.
+ *
+ * The lock is written on Windows and checked on Linux CI. A working tree edited
+ * with CRLF and a blob checked out with LF are the same scenario; hashing the
+ * raw text made the lock agree only with the machine that wrote it.
+ *
+ * @param {string} text - scenario file contents.
+ * @returns {string} sha256 hex digest.
+ */
+export function scenarioDigest(text) {
+  return createHash('sha256').update(text.replace(/\r\n/gu, '\n')).digest('hex')
+}
+
+/**
  * One hash per scenario file, keyed by file name.
  *
  * @returns {Record<string, string>} File name to sha256.
@@ -34,7 +48,7 @@ export function scenarioHashes() {
   const hashes = {}
   for (const name of readdirSync(SCENARIO_DIR).filter(entry => entry.endsWith('.scenario.json')).sort()) {
     const text = readFileSync(join(SCENARIO_DIR, name), 'utf8')
-    hashes[name] = createHash('sha256').update(text).digest('hex')
+    hashes[name] = scenarioDigest(text)
   }
   return hashes
 }
