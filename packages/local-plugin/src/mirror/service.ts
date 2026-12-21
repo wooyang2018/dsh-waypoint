@@ -2694,12 +2694,18 @@ export class RemoteMirrorService {
 
   /**
    * Whether a remote session belongs to a workspace that was removed locally.
-   * Sessions may run in a subdirectory of their workspace, so cwd is matched by
-   * path prefix rather than only by exact workspace root.
+   * An explicit workspace id is authoritative when this machine knows that
+   * workspace: a removed one hides its sessions, an active one keeps them even
+   * when a broader removed directory encloses it. cwd is only a fallback for
+   * unattributed Sessions and workspace ids with no local record; sessions may
+   * run in a subdirectory of their workspace, so that fallback matches by path
+   * containment rather than only by exact workspace root.
    */
   isSessionWorkspaceRemoved(hostId: string, remoteWorkspaceId?: string | null, cwd?: string | null): boolean {
-    if (remoteWorkspaceId !== undefined && remoteWorkspaceId !== null
-      && this.isWorkspaceRemoved(hostId, remoteWorkspaceId)) return true
+    if (remoteWorkspaceId !== undefined && remoteWorkspaceId !== null) {
+      const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
+      if (record?.kind === 'workspace') return this.#workspaceRemoved(record)
+    }
     if (cwd === undefined || cwd === null) return false
     return Object.values(this.#workspaceRows).some(record => {
       if (record.kind !== 'workspace' || record.hostId !== hostId) return false
@@ -6884,6 +6890,19 @@ export class RemoteMirrorService {
     const session = await this.#createSeeded(context, localId, built, parentLocalId)
     if (session === undefined) return undefined
     const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
+    if (retireLocalId !== undefined) {
+      // The mapping already points at the fresh id. Retire the replaced
+      // projection now, before mounting or prefetching can fail and return
+      // early, so an interrupted or partially failed rebuild cannot leave an
+      // unreferenced header-only shell behind.
+      await this.#retireStaleProjection(retireLocalId as SessionId, target.workspace)
+      this.#log.info(
+        'dsh-waypoint: gave cold mirror %s a fresh local id %s and retired %s',
+        remote.sessionId,
+        localId,
+        retireLocalId,
+      )
+    }
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
       await this.#saveCritical()
       return undefined
@@ -6899,15 +6918,6 @@ export class RemoteMirrorService {
         remoteSessionId: remote.sessionId,
         turn,
       })
-    }
-    if (retireLocalId !== undefined) {
-      await this.#archive(retireLocalId as SessionId)
-      this.#log.info(
-        'dsh-waypoint: gave cold mirror %s a fresh local id %s and archived %s',
-        remote.sessionId,
-        localId,
-        retireLocalId,
-      )
     }
     this.#log.info(
       'dsh-waypoint: mirrored remote session %s as local %s',
@@ -9314,6 +9324,41 @@ export class RemoteMirrorService {
       this.#log.debug('dsh-waypoint: archive %s failed: %s', sessionId, String(error))
     } finally {
       this.#localOnlyArchives.delete(String(sessionId))
+    }
+  }
+
+  /**
+   * Retire the local projection replaced by a fresh mirror id.
+   *
+   * Archiving is the DSH-native way to hide it, but the Host may refuse an old
+   * projection its session index no longer knows. Leaving it visible and only
+   * logging at debug is what left header-only shells in the workspace after a
+   * reseed. Always detach the old id from its owning workspace accounting as
+   * well: archiving keeps the accounting slot by design, while this slot is
+   * retired for good, and the raw membership is what survives a restart even
+   * when archiving was refused. The artifact stays on disk and no remote write
+   * is involved. The owning workspace is passed in because DSH's public
+   * `sessionIds` getter filters out ids its header index does not know — exactly
+   * the ids whose archive can be refused — while `detachSession` uses the
+   * entity's raw accounting and is a no-op when the id was never attached.
+   * @param sessionId - old local id no longer referenced by a mirror record.
+   * @param workspace - local workspace the retired top-level mirror belonged to.
+   */
+  async #retireStaleProjection(sessionId: SessionId, workspace?: Workspace): Promise<void> {
+    const id = String(sessionId)
+    this.#localOnlyArchives.add(id)
+    try {
+      await this.#workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+    } catch (error) {
+      this.#log.warn('dsh-waypoint: could not archive stale mirror projection %s locally: %s', id, String(error))
+    } finally {
+      this.#localOnlyArchives.delete(id)
+    }
+    if (workspace === undefined) return
+    try {
+      await workspace.detachSession(sessionId)
+    } catch (error) {
+      this.#log.warn('dsh-waypoint: could not detach stale mirror projection %s from its local workspace: %s', id, String(error))
     }
   }
 

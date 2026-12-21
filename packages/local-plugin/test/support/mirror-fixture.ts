@@ -781,7 +781,10 @@ export function harness(
     readonly title: string
     readonly sessionIds: string[]
     attachSession(id: string): Promise<void>
+    detachSession(id: string): Promise<void>
   }
+  /** Rejection returned for one archiveSession call, or undefined to let it succeed. */
+  let archiveFailure: ((id: string) => Error | undefined) | undefined
   const workspaces = new Map<string, FixtureWorkspace>()
   const registry = {
     get: (id: string) => workspaces.get(id),
@@ -799,6 +802,10 @@ export function harness(
           attached.push(id)
           if (!workspace.sessionIds.includes(id)) workspace.sessionIds.push(id)
         },
+        detachSession: async (id: string) => {
+          const at = workspace.sessionIds.indexOf(id)
+          if (at >= 0) workspace.sessionIds.splice(at, 1)
+        },
       }
       workspaces.set(workspace.id, workspace)
       return workspace
@@ -807,6 +814,8 @@ export function harness(
       return workspaces.delete(id)
     },
     async archiveSession(id: string) {
+      const failure = archiveFailure?.(id)
+      if (failure !== undefined) throw failure
       archived.push(id)
       recordArchived(archivedSessionIds, id)
     },
@@ -830,7 +839,7 @@ export function harness(
    * @param anchor - local anchor directory for that workspace.
    */
   function adoptWorkspace(id: string, anchor: string): void {
-    workspaces.set(id, { id, path: anchor, title: id, sessionIds: [], attachSession: async () => {} })
+    workspaces.set(id, { id, path: anchor, title: id, sessionIds: [], attachSession: async () => {}, detachSession: async () => {} })
   }
 
   const agents = {
@@ -1522,6 +1531,9 @@ export function harness(
     stateDir,
     dshHome,
     sessions,
+    workspaces,
+    /** Reject archiveSession for ids selected by this predicate until cleared. */
+    setArchiveFailure(predicate: ((id: string) => Error | undefined) | undefined) { archiveFailure = predicate },
     /** Sessions the mirror announced, in order — the half `enter` alone does not do. */
     announced,
     attached,
@@ -1672,7 +1684,14 @@ export function harness(
     registry,
     /** Put a workspace row straight into the local registry, as a pre-existing DSH row would be. */
     seedWorkspace(id: string, path: string, sessionIds: string[] = []): void {
-      workspaces.set(id, { id, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {} })
+      const workspace = {
+        id, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {},
+        detachSession: async (sessionId: string) => {
+          const at = workspace.sessionIds.indexOf(sessionId)
+          if (at >= 0) workspace.sessionIds.splice(at, 1)
+        },
+      }
+      workspaces.set(id, workspace)
     },
     /**
      * Replace the fake remote host/workspace catalog with several of each.

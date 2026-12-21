@@ -324,6 +324,8 @@ describe('mirror record pruning', () => {
       const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
       const hot = before.find(entry => entry.remoteSessionId === parent.sessionId)
       assert.ok(cold !== undefined && hot !== undefined)
+      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(cold.localSessionId))
+      assert.ok(owner !== undefined)
       // Only one local Session is hydrated; the other exists only as a persisted
       // directory below this test's private DSH home.
       test.sessions.delete(cold.localSessionId)
@@ -344,10 +346,81 @@ describe('mirror record pruning', () => {
         assert.ok(reopened.mirrorFor(remapped.localSessionId) !== undefined, 'the rebuilt mirror is mounted under its new id')
         assert.equal(reopened.mirrorFor(cold.localSessionId), undefined, 'the occupied id is not mapped to the rebuilt mirror')
         assert.ok(test.archivedSessionIds.includes(cold.localSessionId), 'only the old local projection is archived')
+        assert.equal(owner.sessionIds.includes(cold.localSessionId), false, 'the old projection leaves workspace accounting')
         assert.equal(
           after.find(entry => entry.remoteSessionId === hot.remoteSessionId)?.localSessionId,
           hot.localSessionId,
         )
+      } finally { await reopened.dispose() }
+    } finally { await test.ctx.fiber.dispose() }
+  })
+
+  it('detaches the retired projection when the registry refuses to archive its old id', async () => {
+    const test = harness()
+    const second = { ...parent, sessionId: 'session-parent-2' }
+    test.setRemote([parent, second])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    test.setSnapshot(second.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
+      assert.ok(cold !== undefined)
+      const coldId = cold.localSessionId
+      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(coldId))
+      assert.ok(owner !== undefined, 'the cold mirror starts as a member of its local workspace')
+      test.sessions.delete(coldId)
+      await test.service.dispose()
+      const artifact = join(test.dshHome, 'sessions', 'bucket', coldId)
+      await mkdir(artifact, { recursive: true })
+      // Real DSH can reject an old projection its session index no longer knows.
+      test.setArchiveFailure(id => id === coldId ? new Error('WorkspaceUnknownSessionError: archive') : undefined)
+      const reopened = test.newService()
+      await reopened.start()
+      try {
+        const after = Object.values((await test.state()).sessions)
+        const remapped = after.find(entry => entry.remoteSessionId === second.sessionId)
+        assert.ok(remapped !== undefined)
+        assert.notEqual(remapped.localSessionId, coldId, 'the occupied id is replaced')
+        assert.ok(reopened.mirrorFor(remapped.localSessionId) !== undefined, 'the fresh mirror is mounted')
+        assert.equal(test.archivedSessionIds.includes(coldId), false, 'the registry never archived the old id')
+        assert.equal(owner.sessionIds.includes(coldId), false, 'the unfiled old projection is detached from its workspace')
+        assert.equal(statSync(artifact).isDirectory(), true, 'the old artifact is preserved, not deleted')
+        assert.ok(
+          test.warnings.some(line => line.includes('could not archive stale mirror projection') && line.includes(coldId)),
+          'the fallback is reported at warn rather than hidden at debug',
+        )
+      } finally { await reopened.dispose() }
+    } finally { await test.ctx.fiber.dispose() }
+  })
+
+  it('retires the old projection even when mounting the reseeded mirror fails afterwards', async () => {
+    const test = harness()
+    const second = { ...parent, sessionId: 'session-parent-2' }
+    test.setRemote([parent, second])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    test.setSnapshot(second.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
+      assert.ok(cold !== undefined)
+      const coldId = cold.localSessionId
+      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(coldId))
+      assert.ok(owner !== undefined)
+      test.sessions.delete(coldId)
+      await test.service.dispose()
+      await mkdir(join(test.dshHome, 'sessions', 'bucket', coldId), { recursive: true })
+      test.setFailEnter(true)
+      const reopened = test.newService()
+      await reopened.start()
+      try {
+        assert.equal(owner.sessionIds.includes(coldId), false, 'the replaced id left accounting before mounting')
+        assert.ok(test.archivedSessionIds.includes(coldId), 'the old projection is also archived')
+        const remapped = reopened.localSessionId('host-test', second.sessionId)
+        assert.ok(remapped !== undefined && remapped !== coldId, 'the in-memory mapping points at the fresh id')
       } finally { await reopened.dispose() }
     } finally { await test.ctx.fiber.dispose() }
   })

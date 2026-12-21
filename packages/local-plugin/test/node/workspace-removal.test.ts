@@ -345,6 +345,47 @@ describe('local remote-workspace removal', () => {
     } finally { await f.close() }
   })
 
+  it('still mirrors an active workspace whose directory sits below a removed ancestor workspace', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    const parent = {
+      workspaceId: 'remote-home', path: '/srv/home', title: 'home',
+      sessionIds: [], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const child = {
+      workspaceId: 'remote-project', path: '/srv/home/project', title: 'project',
+      sessionIds: ['child-session'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    f.setWorkspaces([parent])
+    f.setCatalog([])
+    try {
+      await f.service.start()
+      const parentLocalId = f.service.localWorkspaceId(f.host.id, parent.workspaceId)!
+      f.setWorkspaces([child])
+      f.setCatalog([{
+        sessionId: 'child-session', workspaceId: child.workspaceId, cwd: child.path,
+        createdAt: '2026-01-01T00:00:00.000Z', live: true, eventCount: 1,
+      }])
+      f.snapshots.set('child-session', {
+        hostId: f.host.id, sessionId: 'child-session', workspaceId: child.workspaceId, cwd: child.path,
+        cursor: 1, live: true, truncated: false,
+        events: [{ seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } }],
+      })
+      // The parent row disappears locally while the child remains an active
+      // remote workspace; the child's session must not be caught by the
+      // removed parent's directory prefix.
+      await f.registry.delete(parentLocalId)
+      await f.service.sync()
+      assert.equal(f.service.isWorkspaceRemoved(f.host.id, parent.workspaceId), true)
+      const localId = f.service.localSessionId(f.host.id, 'child-session')
+      assert.ok(localId !== undefined, 'the active child workspace session is mirrored')
+      assert.equal(f.sessions.has(localId), true)
+      assert.equal(f.agents.has(localId), true)
+    } finally { await f.close() }
+  })
+
   it('keeps plugin-owned test hiding reversible without recording a user removal', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
