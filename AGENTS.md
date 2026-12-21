@@ -295,6 +295,12 @@ that match, and the Release workflow stops after build, typecheck, and test have
 `Unreleased` heading left in place at tag time fails the same way — the rename is a step, not a
 formality.
 
+**A release request runs end-to-end without another confirmation.** Unless the user explicitly asks
+for preparation only, bump the version and changelog, run `pnpm install`, `pnpm build`, `pnpm typecheck`,
+`pnpm test`, and `pnpm release:preflight`, commit, run `pnpm release:publish`, then tag `v<version>` and
+push `main` plus the tag. Stop only for a missing credential, failed gate, or unavailable remote, and
+report the exact blocker.
+
 ## What a documentation page has to be
 
 Five rules. They apply to a new page under `docs/`, to a section added to an existing one, and to a
