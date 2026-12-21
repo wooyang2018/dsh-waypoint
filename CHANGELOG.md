@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.2.1
+
+### Changed
+
+- **The Security capabilities settings card is quieter and comes last.** The
+  card now sits at the bottom of Remote development, each switch's consequence
+  text is available from a focusable help hint instead of a permanent paragraph,
+  and the profile-wide warning copy is removed.
+
+### Fixed
+
+- **Retiring a replaced mirror projection no longer leaves a header-only shell
+  behind.** Reseeding still archives the old local id (reporting a refusal at
+  warn) and also detaches it from its owning local workspace, whose raw
+  accounting otherwise keeps the old shell through restarts; the old artifact
+  stays on disk and no remote state changes.
+
+- **An active workspace below a locally removed ancestor directory keeps its
+  mirrored Sessions.** A remote Session attributed to a known workspace now
+  follows that workspace's own active or removed state instead of having its
+  `cwd` tested against every removed record. The `cwd` fallback remains only for
+  unattributed Sessions and workspace ids with no local record.
+
 ## 2.2.0
 
 ### Added

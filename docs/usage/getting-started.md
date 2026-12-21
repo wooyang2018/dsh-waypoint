@@ -24,7 +24,7 @@
 dsh-waypoint
 ```
 
-DSH 会从 npm 装这个 bundle。装完插件页会提示重启，重启后左侧设置里多出 **Settings → Remote development**（设置 → 远程开发）——看到这一项就说明插件在跑了。如果 npm 上 `latest` 还指着旧版本，就写全版本号：`dsh-waypoint@2.2.0`。
+DSH 会从 npm 装这个 bundle。装完插件页会提示重启，重启后左侧设置里多出 **Settings → Remote development**（设置 → 远程开发）——看到这一项就说明插件在跑了。如果 npm 上 `latest` 还指着旧版本，就写全版本号：`dsh-waypoint@2.2.1`。
 
 **从源码装（开发用）。** 克隆仓库后：
 
