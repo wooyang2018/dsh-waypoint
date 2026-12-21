@@ -88,13 +88,23 @@ export function SecurityCard({ api, t, security, onChanged }: SecurityCardProps)
         )}
       </div>
       <p className="dshwp-hint">{t('settings.security.intro')}</p>
-      <p className="dshwp-agent-note">{t('settings.security.warning')}</p>
 
       <div className="dshwp-agent-groups">
         {(['allowPortForwarding', 'allowRemoteTerminal', 'allowLocalModelCredentials'] as const).map(key => (
           <div className="dshwp-agent-group" key={key}>
             <div className="dshwp-agent-row">
-              <span className="dshwp-agent-name">{t(LABEL[key])}</span>
+              <span className="dshwp-agent-name">
+                {t(LABEL[key])}
+                <span
+                  className="dshwp-help"
+                  role="img"
+                  title={t(HELP[key])}
+                  aria-label={t(HELP[key])}
+                  tabIndex={0}
+                >
+                  ?
+                </span>
+              </span>
               <label className="dshwp-switch">
                 <input
                   type="checkbox"
@@ -112,7 +122,6 @@ export function SecurityCard({ api, t, security, onChanged }: SecurityCardProps)
                 </span>
               </label>
             </div>
-            <p className="dshwp-hint">{t(HELP[key])}</p>
             {key === 'allowLocalModelCredentials' && security.locked.allowLocalModelKeyCopy && checked(key) && (
               <p className="dshwp-detail dshwp-field-note">{t('settings.security.keyCopyLocked')}</p>
             )}

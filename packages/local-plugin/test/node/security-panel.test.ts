@@ -82,6 +82,7 @@ async function render(
       mirroredWorkspaceIds: [],
       mirroredWorkspaces: [],
       security: state.value,
+      agentTools: { hosts: true, workspaces: true, sessions: true },
     }),
     discover: async () => ({ scannedAt: '2026-11-16T12:00:00.000Z', configFiles: [], hosts: [], skipped: [], error: null }),
     security: async () => state.value,
@@ -98,23 +99,85 @@ async function render(
   return { renderer, calls }
 }
 
+/** Text that actually renders, as opposed to attributes such as `title`. */
+function visibleText(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  if (Array.isArray(value)) return value.map(visibleText).join('')
+  if (value !== null && typeof value === 'object' && 'children' in value) {
+    return visibleText((value as { children?: unknown }).children)
+  }
+  return ''
+}
+
 describe('Security capabilities settings card', () => {
-  it('renders the three switches and their consequence copy', async () => {
+  it('renders the three switches and keeps their consequences behind help hints', async () => {
     const { renderer } = await render()
     const text = JSON.stringify(renderer.toJSON())
+    const visible = visibleText(renderer.toJSON())
     for (const key of [
       'settings.security.title',
       'settings.security.intro',
-      'settings.security.warning',
       'settings.security.portForwarding',
-      'settings.security.portForwardingHelp',
       'settings.security.remoteTerminal',
-      'settings.security.remoteTerminalHelp',
       'settings.security.localModelCredentials',
-      'settings.security.localModelCredentialsHelp',
     ] as const) {
       assert.ok(text.includes(zh[key]), `card is missing ${key}`)
     }
+    // The profile-wide warning was removed outright; neither language may leak back.
+    assert.equal('settings.security.warning' in zh, false)
+    assert.equal(visible.includes('已泄露的 token'), false, 'the removed warning must not render')
+    assert.equal(visible.includes('leaked token'), false, 'the removed English warning must not render')
+    assert.equal(text.includes('settings.security.warning'), false)
+    // Consequences stay available on demand, not as three permanent paragraphs.
+    for (const key of [
+      'settings.security.portForwardingHelp',
+      'settings.security.remoteTerminalHelp',
+      'settings.security.localModelCredentialsHelp',
+    ] as const) {
+      assert.equal(visible.includes(zh[key]), false, `${key} must not be laid out inline`)
+    }
+    const help = renderer.root.findAll(node => node.type === 'span' && node.props.className === 'dshwp-help')
+    assert.deepEqual(
+      help.map(node => ({ text: node.children.join(''), title: node.props.title, label: node.props['aria-label'] })),
+      [
+        'settings.security.portForwardingHelp',
+        'settings.security.remoteTerminalHelp',
+        'settings.security.localModelCredentialsHelp',
+      ].map(key => ({ text: '?', title: zh[key as keyof typeof zh], label: zh[key as keyof typeof zh] })),
+    )
+  })
+
+  it('places the Security capabilities card last, after Agent tools', async () => {
+    const { renderer } = await render()
+    const headings = renderer.root.findAllByType('h3').map(node =>
+      node.children.map(child => String(child)).join(''))
+    assert.deepEqual(headings, [
+      zh['settings.hosts'],
+      zh['settings.discovered.title'],
+      zh['settings.agentTools.title'],
+      zh['settings.security.title'],
+    ])
+    const tree = renderer.toJSON() as { props?: { className?: string }; children?: readonly unknown[] }
+    assert.equal(tree.props?.className, 'dshwp-root')
+    const cards = (tree.children ?? []).filter(
+      (child): child is { props: { className: string }; children: readonly unknown[] } =>
+        typeof child === 'object' && child !== null && 'props' in child && (child as { props?: { className?: string } }).props?.className === 'dshwp-card',
+    )
+    assert.equal(cards.length, 4, 'the page renders four card sections')
+    const titleOf = (children: readonly unknown[]): string => {
+      const heading = children.find(
+        (child): child is { children: readonly unknown[] } => typeof child === 'object' && child !== null && Array.isArray((child as { children?: unknown }).children),
+      )
+      const headingChildren = (heading?.children ?? []).find(
+        (child): child is { children: readonly unknown[] } => typeof child === 'object' && child !== null && Array.isArray((child as { children?: unknown }).children),
+      )
+      return visibleText(headingChildren?.children ?? [])
+    }
+    assert.deepEqual(
+      cards.map(card => titleOf(card.children)),
+      [zh['settings.hosts'], zh['settings.discovered.title'], zh['settings.agentTools.title'], zh['settings.security.title']],
+      'Security capabilities must be the last card on the page',
+    )
   })
 
   it('asks for confirmation before disabling a capability, then saves and refreshes', async () => {

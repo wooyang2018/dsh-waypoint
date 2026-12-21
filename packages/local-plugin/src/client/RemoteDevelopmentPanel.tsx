@@ -371,15 +371,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
         </div>
       )}
 
-      {state?.security !== undefined && (
-        <SecurityCard
-          api={api}
-          t={t}
-          security={state.security}
-          onChanged={refresh}
-        />
-      )}
-
       <section className="dshwp-card">
         <div className="dshwp-section-title">
           <h3>{t('settings.hosts')}</h3>
@@ -488,6 +479,17 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
           api={api}
           t={t}
           settings={state.agentTools}
+          onChanged={refresh}
+        />
+      )}
+
+      {/* Security capabilities stay last: routine host and tool settings first,
+          opt-out restrictions at the end of the page. */}
+      {state?.security !== undefined && (
+        <SecurityCard
+          api={api}
+          t={t}
+          security={state.security}
           onChanged={refresh}
         />
       )}

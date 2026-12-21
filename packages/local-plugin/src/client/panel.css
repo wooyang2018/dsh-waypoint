@@ -1036,6 +1036,11 @@
   color: var(--dshwp-label-secondary);
 }
 
+/* The help glyph is a circle, not a letter sitting on the text baseline. */
+.dshwp-agent-name > .dshwp-help {
+  align-self: center;
+}
+
 .dshwp-agent-count {
   font-size: 11px;
   color: var(--dshwp-label-faint);
