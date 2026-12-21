@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.0
 
 ### Added
 
@@ -28,6 +28,22 @@
   cannot turn unchanged scenarios into environment-invalid failures.
 
 ### Fixed
+
+- **Mirrored Sessions with replayed references no longer fail to open.**
+  Remote sequence numbers embedded in event payloads (title `messageSeqs`,
+  compaction shadow ranges, image-offload targets, `command/done`
+  `sourceEventSeq`) are translated to local sequence numbers through one
+  `replay-references` module shared by seed, live replay and compaction
+  backfill. The exact local `seq` returned by `Session.append` is recorded so
+  synchronous local appends such as title pins cannot shift the mapping, and
+  DSH's own reference oracle and V4 restore validator guard the contract.
+
+- **Cold mirror mappings whose persisted local Session id is occupied now
+  re-seed under a fresh id.** When DSH still holds header-only logs under the
+  old local id after a restart, the rebuilt mirror keeps its remote binding,
+  stores the new local id in the mapping, and archives only the old local
+  projection once the new mirror has mounted. Cold ids that are not occupied
+  stay unchanged.
 
 - **New sessions no longer fail with `gateway/internal: cannot get property "tools" without inject`.**
   DSH's built-in Timeline listener reads `agent.ctx.tools` for every registered
