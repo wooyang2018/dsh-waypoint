@@ -55,13 +55,14 @@ export const name = 'dsh-waypoint'
 /**
  * Connection owns the authenticated `/api` carrier; credentials stay local.
  *
- * `tools` is required because DSH's own `agent/created` listeners read
- * `agent.ctx.tools` on every registered Agent—including the mirror façades
- * this plugin enters. Their scope inherits this plugin's dependency map, so
- * without `tools` here a built-in listener such as Timeline's throws
- * `cannot get property "tools" without inject` and vetoes every new Session.
+ * `agentLoop` is required because the mirror façades mint their scopes from
+ * the AgentLoop service's context—the same parent a native Agent uses. That
+ * context carries the dependency API DSH's built-in `agent/created` listeners
+ * read on `agent.ctx` (tools, systemPrompt, llm, sessionProjections, …), so
+ * the façades follow DSH's agent runtime instead of duplicating its service
+ * list in this plugin's `inject`.
  */
-export const inject = ['connection', 'credentials', 'workspaceRegistry', 'agents', 'sessions', 'tools']
+export const inject = ['connection', 'credentials', 'workspaceRegistry', 'agents', 'sessions', 'agentLoop']
 
 export { Config }
 export type { LocalConfig }

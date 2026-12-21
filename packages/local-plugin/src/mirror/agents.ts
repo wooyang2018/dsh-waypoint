@@ -22,6 +22,27 @@ import { createMirrorInbox } from './inbox.ts'
 import type { RemoteMirrorService } from './service.ts'
 import type { MirrorAgent, MirrorInbox, MirrorModelSelection, MirrorRuntime, PendingBlankSession } from './types.ts'
 
+/**
+ * The context a mirror façade's scope is minted from.
+ *
+ * DSH's native Agents are minted by AgentLoop from its own service context
+ * (`createScope(loopCtx, this)`), which carries the dependency API every
+ * built-in `agent/created` listener expects on `agent.ctx` (tools,
+ * systemPrompt, llm, sessionProjections, sessionData, agents, sessions).
+ * Minting the façade from this plugin's context instead inherited only this
+ * plugin's inject list, so a listener reading `agent.ctx.tools` threw
+ * `cannot get property "tools" without inject` and vetoed new Sessions.
+ * Follow the AgentLoop context so the façade tracks DSH's agent runtime
+ * instead of a hand-maintained service list.
+ *
+ * @param ctx - the plugin context that owns the mirror service.
+ * @returns the AgentLoop service context when available, otherwise `ctx`.
+ */
+export function agentScopeContext(ctx: Context): Context {
+  const agentLoop = ctx.get('agentLoop' as never) as { runtime?: { ctx?: Context } } | undefined
+  return agentLoop?.runtime?.ctx ?? ctx
+}
+
 /** One custom Agent façade backed by the remote agent's session. */
 export class RemoteMirrorAgent implements MirrorAgent {
   readonly id: SessionId
@@ -38,7 +59,7 @@ export class RemoteMirrorAgent implements MirrorAgent {
     this.#runtime = runtime
     this.id = runtime.session.id
     this.session = runtime.session
-    this.scope = createScope(ctx, this)
+    this.scope = createScope(agentScopeContext(ctx), this)
     this.ctx = this.scope.ctx
     this.options = options
     this.inbox = createMirrorInbox(
@@ -153,7 +174,7 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
     this.id = pending.session.id
     this.session = pending.session
     this.options = options
-    this.scope = createScope(ctx, this)
+    this.scope = createScope(agentScopeContext(ctx), this)
     this.ctx = this.scope.ctx
     // A draft has no remote Session, so there is no pending answer to prefer: the
     // projection is the only reader, and it is empty until the first prompt lands.

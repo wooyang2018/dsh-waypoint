@@ -30,11 +30,13 @@
 ### Fixed
 
 - **New sessions no longer fail with `gateway/internal: cannot get property "tools" without inject`.**
-  The mirror façade's scoped context inherits this plugin's dependency map, and
   DSH's built-in Timeline listener reads `agent.ctx.tools` for every registered
-  Agent on `agent/created` and `tools/change`. Declaring `tools` in the plugin's
-  `inject` list lets the façade resolve the tool registry instead of vetoing
-  every new Session.
+  Agent on `agent/created` and `tools/change`. Mirror façades now mint their
+  scopes from the AgentLoop service context—the same parent a native Agent
+  uses—so they inherit DSH's agent dependency API (`tools`, `systemPrompt`,
+  `llm`, `sessionProjections`, `sessionData`, `agents`, `sessions`) instead of
+  this plugin's narrower `inject` list. The plugin declares `agentLoop` in its
+  `inject` list so the runtime is available before the first façade is created.
 
 ## 2.1.0
 

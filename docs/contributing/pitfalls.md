@@ -52,7 +52,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **根因**：DSH 0.3 的 Timeline 在 `agent/created` 与 `tools/change` 时遍历 `ctx.agents.list()`，对每个它拥有的 Agent 调 `agent.ctx.tools.restrict({ deny: [...] })`。镜像门面（`RemoteMirrorAgent` / `LazyRemoteMirrorAgent`）的 `ctx` 由 `createScope(ctx, this)` 从插件根上下文派生，继承的是插件的 `inject` 依赖表；根 `inject` 没有 `tools`，于是 Cordis 的属性读取直接抛错，`agent/created` 的串行监听器失败否决了会话创建。
 
-**现在守在哪**：`packages/local-plugin/src/index.ts` 的根 `inject` 声明了 `tools`；`packages/local-plugin/test/node/mirror-facade-tools-inject.test.ts` 用真实 Cordis 上下文复现 `agent.ctx.tools.restrict` 的读取。
+**现在守在哪**：`packages/local-plugin/src/mirror/agents.ts` 的 `agentScopeContext` 从 DSH `AgentLoop` 服务的上下文派生门面 scope——原生 Agent 的 scope 也从这里派生，因此门面自动继承 DSH Agent 运行时的完整依赖表（`tools`、`systemPrompt`、`llm`、`sessionProjections`、`sessionData`、`agents`、`sessions`），不再需要在插件根 `inject` 里逐项追着 DSH 内置监听器补服务；`packages/local-plugin/src/index.ts` 的根 `inject` 声明 `agentLoop` 以保证该服务在首个门面创建前就绪。`packages/local-plugin/test/node/mirror-facade-agent-scope.test.ts` 用真实 Cordis 上下文复现 `agent.ctx.tools.restrict` 的读取。
 
 **谁在守**：该 node 测试；真实宿主验证在隔离 repro profile（启用 Timeline 与 computer-use-win）里新建会话成功。
 
