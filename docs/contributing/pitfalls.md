@@ -23,7 +23,7 @@
 
 ### 单元测试构造的事件，是真实点击从不产生的那个形状
 
-`link-forwarding.test.ts` 有二十多个用例覆盖「点一个 loopback 链接会怎样」，全部通过，而那个功能在真实转写里**从未工作过**。原因是每个用例都自己造事件，并把 anchor 直接放进 `target`：
+`link-forwarding.test.ts` 当时有二十多个用例覆盖「点一个 loopback 链接会怎样」，全部通过，而那个功能在真实转写里**从未工作过**。原因是每个用例都自己造事件，并把 anchor 直接放进 `target`：
 
 ```ts
 const anchor = new StubElement({ href })
@@ -60,11 +60,11 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 `acceptance.md` 的判定机制设计得对：没有证据的 `met` 被拒、引用的产物必须存在、失败优先于悬而未决。问题不在机制，在**用法**——六条判定检查里，四条问的是产品已经在发布的事实（那行是不是绿的、菜单里有没有行、终端在不在远端、重复发布是不是同一个端口），而每一条都让整趟运行停在 `awaiting-judgement`，`suite.mjs` 把 4 折进 3，于是**带判定检查的场景永远不可能让套件返回 0**。
 
-**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。五条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案；余下那条原生文件选择的场景后来被**整个删除**（连同 `gate` 与 `keep-alive` 那套「停下等人」的语义；`--resume` 本身留着，它现在只用于把一份判定折进已经跑完的运行），因为它需要人在中途操作，而那不叫覆盖——见 [open-items.md](open-items.md#验收覆盖的缺口) 的「人工验收」一节，那里现在写的是**人工验收步骤**，不是代码。
+**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。五条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案；余下那条原生文件选择的场景后来被**整个删除**（连同 `gate` 与 `keep-alive` 那套「停下等人」的语义；`--resume` 本身留着，它现在只用于把一份判定折进已经跑完的运行），因为它需要人在中途操作，而那不叫覆盖——见 [open-items.md](open-items.md#验收覆盖的缺口) 的「人工验收」一节，那里现在写的是**人工验收步骤**，不是代码。核对现状：`scripts/acceptance/scenarios/` 里没有任何场景声明 `judged`、`gate` 或 `manual`，[acceptance.md](acceptance.md) 也把 `awaiting-judgement` / 退出码 4 记为保留枚举。
 
 ### 需要人中途操作的检查，不要写成场景
 
-这条是上面那个删除的完整理由，值得单独记。`desktop-attachment` 曾经声明 `"gate": "keep-alive"`：运行停在那一步、把桌面应用留着、由人在系统文件对话框里选一个文件，再 `--resume` 跑 gate 之后的断言。它从未在无人值守的情况下通过过——**每一次套件运行都是 `awaiting-judgement`**，而 `suite.mjs` 折出来的结论永远低于绿。
+这条是上面那个删除的完整理由，值得单独记。`desktop-attachment`（该场景文件现已删除）曾经声明 `"gate": "keep-alive"`：运行停在那一步、把桌面应用留着、由人在系统文件对话框里选一个文件，再 `--resume` 跑 gate 之后的断言。它从未在无人值守的情况下通过过——**每一次套件运行都是 `awaiting-judgement`**，而 `suite.mjs` 折出来的结论永远低于绿。
 
 那条路径本身也是坏的，三处同时，且都只在真机上暴露：
 
@@ -103,7 +103,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 `protocol`、`remote-agent`、`installer` 三个库包此前都只 `include: ["src"]`，测试靠 `tsx` 在运行时剥类型。补上各自 `tsconfig.test.json` 的当天就暴露出 6 处夹具漂移（漏传 `pnpmVersion`、给 `renderSystemdUnit` 传它不接受的字段、三处未使用的 import）。
 
-**现在的规则**：每个包一个覆盖该目录全部 `*.test.ts` 的测试工程，且必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。工程必须在 `include` 里同时带上 `src`，否则 `src/index.ts` 的 `declare module` 增强不在程序内，`ctx.webServer` 会凭空不见。`scripts/check/check-test-projects.mjs` 从 `pretypecheck` 守这条形状。
+**现在的规则**：`local-plugin` 按世界分成 `tsconfig.test.json`（`include: ["test/node", "test/support"]`，继承 Node 基础库、无 DOM）与 `tsconfig.test.dom.json`；`protocol`、`remote-agent`、`installer` 三个库包各有一个 `tsconfig.test.json`，现在都在 `include` 里同时带上 `src` 与 `test`，且都被各自 `package.json` 的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。库包的 `include` 必须带 `src`，否则 `src/index.ts` 的 `declare module` 增强不在程序内，`ctx.webServer` 会凭空不见。**门禁实际守到哪**：`scripts/check/check-test-projects.mjs` 从 `pretypecheck` 守 `local-plugin` 的两个世界（目录归属、`include`/`exclude`/`files`、工程被执行），并对三个库包检查 `tsconfig.test.json` 存在、覆盖 `test/` 下每个 `*.test.ts`、且被 `typecheck` 执行；它**不检查**库包的 `include` 是否仍带 `src`，`check-test-projects.test.mjs` 也没有 `simpleModeProblems` 的用例。这一半目前靠配置本身与评审，是待加固的守卫缺口（见文末「核对遗留」）。
 
 ### 一个没人调用的类，三份文档写着它承重，三个单测全绿
 
@@ -123,7 +123,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 ### 手工装的远端 profile 让每次 resume 都失败
 
-验收运行会在认证阶段拒绝手装痕迹，规则与症状见 [acceptance.md](acceptance.md#为什么环境必须先被认证)；这里只记它变成规则的那一句：agent 只经 pnpm 由 `provisionRemoteAgent` 安装，`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这类手装痕迹并告警点名主机。
+验收运行会在认证阶段拒绝手装痕迹，规则与症状见 [acceptance.md](acceptance.md#为什么环境必须先被认证)；这里只记它变成规则的那一句：agent 只经 pnpm 由 `provisionRemoteAgent` 安装，`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这类手装痕迹并告警点名主机。解析与探针纯函数有 `hand-installed-profile.test.ts` 钉住；`#warnAboutHandInstalledProfile` 在 `ensureInstalled` 里真正发 warn 的那一步没有独立行为用例，只有代码路径。
 
 
 ### 把 `lib` 的 `DOM` 开给 Node 工程
@@ -158,7 +158,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 它从没失败过，因为比较写错了对象：它把每个进程的 `DSH_HOME` 和一个叫 `$DSH_HOME` 的变量比，而那段 `bash -s` 只设置了 `WP_HOME`。变量名眼熟——插件自己就用 `DSH_HOME`——所以写的时候看不出问题；运行时另一边是空字符串，**每个**进程都和它不相等，于是重复数恒为 0，任何主机上都报「独占」。
 
-**现在的规则**：这类"只能通过它自己的产物才能验证"的检查，在不进真主机的层上钉住它**生成的文本**，而不是钉住它的语义。`scripts/acceptance/verbs/fault-verbs.test.mjs` 就是为此存在的：它 import `restartRemoteScript()`、断言比较的是 `$WP_HOME`、且 `$DSH_HOME` 不再出现在那条比较里。这是唯一不需要两台互相配合的客户端就能防住它的形状——一个语义级测试无论如何写都得先有两台真主机，而它会在那之前一直绿。
+**现在的规则**：这类"只能通过它自己的产物才能验证"的检查，在不进真主机的层上钉住它**生成的文本**，而不是钉住它的语义。`scripts/acceptance/verbs/fault-verbs.test.mjs` 就是为此存在的：它 import `restartRemoteScript()`、断言比较的是 `$WP_HOME`、且 `$DSH_HOME` 不再出现在那条比较里。这是唯一不需要两台互相配合的客户端就能防住它的形状——一个语义级测试无论如何写都得先有两台真主机，而它会在那之前一直绿。**残留条件**：`restartRemoteScript()` 的重复扫描靠 `pgrep -f "dsh web"` 加读 `/proc/$q/environ` 取 `DSH_HOME`，脚本没有平台分支；macOS 没有 `/proc`，在 macOS 真主机上跑 `fault.restart-remote` 时该计数会再次恒为 0。当前因 agent 的 `describeLiveSquatter` 已拒绝同 home 的第二进程，这个检查降为观察者；若支持 macOS 验收宿主，需要改用 `ps eww`/`lsof` 之类的读法。
 
 **同一类错误的第二种形状**：检查本身对，但**读它的人**不存在。`forward.publish` 一直在算 `sameAsPrevious`，场景却没人断言它，于是"重复发布幂等"这条性质在文档里成立、在 verdict 里不存在。判据是一样的：主张要能在某一条 check 里被指出来，否则它只是散文。
 
@@ -185,7 +185,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **现在的规则。** 两处一起改（`mirror/service.ts`）：`#createBlankSession` 把选择记进 `pending.selection`（`UNSTATED_SELECTION` 除外，它是「不转发」的占位）；`#blankSelection` 的**顺序**反过来——先问**主机自己的**目录，本机默认只作兜底。这个值不是显示用的默认值，而是一个要发给主机、由主机校验的选择，所以主机才是唯一权威：先问本机，等于让一台机器替另一台决定它能跑什么。
 
-**谁在守。** `lazy-session.test.ts` 的 `the selection a draft was opened under` 断言草稿带的是**主机报的**路由（撤掉修复时变红）；`mirror-draft-handoff.test.ts` 与 `remote-rename.test.ts` 的顺序断言各多了一句 `selection:`。真机判据在 `native3` 上量到 `promptCount 0→1`、`eventCount 3→17`、`attachmentParts 0→3`。
+**谁在守。** `lazy-session.test.ts` 的 `the selection a draft was opened under` 断言草稿带的是**主机报的**路由（撤掉修复时变红）；`mirror-draft-handoff.test.ts` 与 `remote-rename.test.ts` 的顺序断言各多了一句 `selection:`。修复当时的真机判据（历史实测）在 `native3` 上量到 `promptCount 0→1`、`eventCount 3→17`、`attachmentParts 0→3`；当前 `attachment-roundtrip` 场景只断言 `session.await` 找到消息与 `attachmentParts: { min: 1 }`，没有把 17/3 写死，也不再断言 `promptCount: 1`。
 
 **这一轮顺带补了两件观测。** harness 过去完全不看浏览器控制台，于是客户端异常在产物里是**零证据**；`drivers/page.mjs` 现在采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 写成 `browser-console.json`。`ui.drop` 过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真；它现在读附件卡片（`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以早先按它去找是错的）。
 
@@ -226,19 +226,19 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 `npm view` 对 `absent` 与 `unknown` 都非零退出。谁把 `catch` 一律读成「还没发布」，就会在一条晃了一下的网络上走上发布，而 npm 拒绝覆盖同名版本——报错出现在操作者已经做完那件危险事之后。`dist.tarball` 的查询犯过同一个错：一个连不上的 registry 被等满十分钟，最后被报成坏掉的发布。
 
-**现在的规则**：`scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import。`unknown` **立即中止**并原样打印 stderr，退出码 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而 3 的意思是不许自动重跑。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」。
+**现在的规则**：`scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」。**两个消费者目前并不对称**：`publish-local.mjs` 走三态接口（`readRegistryVersion` / `readRegistryTarball`），`unknown` **立即中止**并原样打印 stderr，退出码 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而 3 的意思是不许自动重跑；`release-preflight.mjs` 仍自建 `execFileSync` 查询并直接返回旧的二元 `{ published, failure }` 形状（`classifyViewFailure`），`unknown` 会打印 FAIL 并以通用退出码 1 结束，不会放行发布，但与这里的「退出 3」口径不一致。这一半是待改的 API 残留。
 
 ### 依赖范围只随被测的 0.3 线移动
 
 依赖范围是 `>=0.3.0-rc.1 <0.4.0-0`。放宽到旧线或相邻预发布会让 npm 把可选 peer 解析到另一条线的最高版本，与当前安装树不兼容；同时移动 DSH、Cordis 与 schemastery 三个耦合 peer。
 
-**现在的规则**：只支持 0.3 线，`peer-range.test.ts` 在两个求值器下逐条钉住接受与拒绝的版本。
+**现在的规则**：只支持 0.3 线。`peer-range.test.ts` 对两个 manifest 的 DSH 范围（`engines.dsh`、`dsh.compatibility.dsh` 与所有 `@deepseek-ai/dsh*` peer，统一为 `>=0.3.0-rc.1 <0.4.0-0`）在两个求值器下逐条钉住接受与拒绝的版本；它**不覆盖**同一句要求里另外两个耦合 peer 的范围字符串——`@deepseek-ai/cordis`（`>=4.2.0 <4.3.0`）与 `@deepseek-ai/schemastery`（`>=3.20.0 <4.0.0`）。当前两个范围本身一致，但这部分的守卫弱于文字。
 
 ### 页面用行号指代码
 
 这条约束上线前实测过 `docs/internals/` 的 57 处引用：38 处已经不再指向旁边那个符号名，其中一处偏了 168 行、落在了一个 `}` 上。
 
-**现在的规则**：写符号名，不写行号，`check-docs-links.mjs` 从 `pretypecheck` 拒绝带数字的引用。`CHANGELOG.md` 豁免：历史条目描述的是那次发布时的树，改它的数字等于改历史。
+**现在的规则**：写符号名，不写行号，`check-docs-links.mjs` 从 `pretypecheck` 拒绝带数字的引用，`CHANGELOG.md` 豁免（历史条目描述的是那次发布时的树，改它的数字等于改历史）。**守卫的覆盖面比规则窄**：`LINE_CITATION` 的正则要求 `.<ext>:123` 形状的完整路径引用，裸 `:123` 并不匹配；[development.md](development.md) 的「文档门禁」却宣称两种拼法都拒绝。当前 `docs/` 下没有实际的裸行号引用，属门禁缺口加文档夸大，需扩正则补测试或收回文档。
 
 ## 连接与安装
 
@@ -246,15 +246,15 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 `dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。于是上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。三台主机同时这样过：native1 1 小时 09 分、devcloud 1 小时 16 分、native2 20 小时 16 分，全部停在 `agent/unavailable`。抢锁的从来不是锁文件里那个 pid——锁记的是 `dsh plugin` 的 pid，真正不动的是它的 `pnpm add` 子进程（全线程 `epoll_wait`、零 TCP、`pnpm.log` 为 0 字节），所以只杀锁的 pid 修不好任何事。
 
-**现在的规则**：两件事。`dsh plugin add` 跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s），它把子进程放进独立进程组、按组发信号，于是 pnpm 随 add 一起结束，不再有跑得比监督者更久的安装；超时以 `install/plugin-add-timeout`（`exit 32`）失败并说明可以重试。已经卡住的主机则靠回收：锁的 pid 活着、命令是包管理器、锁比 `STALE_LOCK_MINUTES`（10 分钟）更老、且两次采样累计 CPU 没有变化时，停掉锁的 pid **和** `run.json` 里那个 pnpm，然后才删锁；任何一项判断不出来就不回收，退回等 60 s 后以 `install/profile-locked`（`exit 29`）点名 pid。逻辑在 `packages/installer/src/profile-lock.ts`。
+**现在的规则**：两件事。其一，在宿主有真实 `timeout` 时，`dsh plugin add` 跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s），它把子进程放进独立进程组、按组发信号，于是 pnpm 随 add 一起结束，不再有跑得比监督者更久的安装；超时以 `install/plugin-add-timeout`（`exit 32`）失败并说明可以重试。**条件性缺口**：宿主没有真实 `timeout` 时 `prelude.ts` 定义的 shim 只是直接执行命令，`script.ts` 只打印一句 `the plugin add is unbounded` 后照常调用，300 s 上限在这类宿主上失效，只剩下面的回收与 60 s 报告兜底。其二，已经卡住的主机靠回收：锁的 pid 活着、命令是包管理器、锁比 `STALE_LOCK_MINUTES`（10 分钟）更老、且两次采样累计 CPU 没有变化时，停掉锁的 pid **和** `run.json` 里那个 pnpm，然后才删锁；任何一项判断不出来就不回收，退回等 60 s 后以 `install/profile-locked`（`exit 29`）点名 pid。逻辑在 `packages/installer/src/profile-lock.ts`。
 
-**谁在守**：`packages/installer/test/profile-lock.test.ts` 在真实进程上证明「停掉的持有者被回收、在烧 CPU 的不动、新锁不动、不是包管理器的不动」；`host-plugin-lock-reclaim` 用真机证明一台被卡住的主机在连接时自己回到 `connected`。
+**谁在守**：`packages/installer/test/profile-lock.test.ts` 在真实进程上证明「停掉的持有者被回收、在烧 CPU 的不动、新锁不动、不是包管理器的不动」；`host-plugin-lock-reclaim` 场景用真机证明一台被卡住的主机在连接时自己回到 `connected`。注意这份真实进程测试组需要 POSIX shell，在 Windows 本机上整组跳过；无真实 `timeout` 的宿主，其「有界终止」也没有测试能证明。
 
 ### 一次失败的 `cat` 不等于主机已死
 
 发现阶段失败时，注册表里可能已经存着端口和 token。把这个失败当成主机已经不可用，会让一台好的主机在一次瞬时 SSH 错误之后要求用户重装。
 
-**现在的规则**：`#resolveAgentEndpoint` 记一条 warn 并走缓存端口去连接；只有「重试还会得到同样结果」的安装失败才被记成永久失败（`PERMANENT_INSTALL_CODES`），之后每次连接都以原始原因快速失败。
+**现在的规则**：`#resolveAgentEndpoint` 记一条 warn 并走缓存端口去连接；只有「重试还会得到同样结果」的安装失败才被记成永久失败，之后每次连接都以原始原因快速失败。精确说有两份名单：`PERMANENT_INSTALL_CODES`（Node/npm 缺失或不满足、服务停不下）与 `PERMANENT_NODE_CODES`（平台不支持、无下载器、校验失败），由 `isPermanentInstallFailure` 合并判断；健康检查路径是否停止自动重连另由 `isUnretryableAgentFailure`（鉴权、协议版本不匹配）决定。真实 SSH 抖动下「发现失败后走缓存端口」的效果没有单测，属于真机项。
 
 ### 重连预算按次数计时，而重启按秒发生
 
@@ -262,9 +262,9 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **根因**是那个预算量错了对象。`provisionRetryLimit: 3` 配 1 s / 2 s / 4 s 指数退避，总量约**七秒**；而一个冷启动的远端 `dsh web` 要十秒左右才写出它的状态文件。预算在那个它等的进程绑上端口之前就已经用完，于是每一次正常重启都落在「放弃」这一侧，而按次数的上限还在说「你只试了三次」。运维知道的事是「这台机器重启要一分钟」——一句关于时钟的话——而一分钟里能塞几次尝试取决于每次尝试本身多慢，所以次数不是任何人真正持有的那个量。
 
-**现在守在哪**：预算换成 `reconnectWindowMs`（默认 120 000 ms），从**一段故障的第一次失败**起算，所以几次小抖动不会累加成一次放弃；`provisionRetryLimit` 随这次改动整个删掉了——次数上界表达不了「够不够一次重启」，留着只会把一个更短的预算带到修好之后。逻辑在 `packages/local-plugin/src/reconnect-policy.ts`。窗口用完也不再是死胡同：主机进 `waiting` 并挂一个低频探测，回来就自己接上。
+**现在守在哪**：预算换成 `reconnectWindowMs`（默认 120 000 ms），从**一段故障的第一次失败**起算，所以几次小抖动不会累加成一次放弃；逻辑在 `packages/local-plugin/src/reconnect-policy.ts`，`decideReconnect` 不再设尝试次数上界。窗口用完也不再是死胡同：主机进 `waiting` 并挂一个低频探测，回来就自己接上。**仍在树里的一处残留**：`packages/local-plugin/cordis.patch.yml` 的插件 bundle 配置块仍写着 `provisionRetryLimit: 3` 和「Automatic reconnect attempts…」的注释；[config.ts](../../packages/local-plugin/src/config.ts) 的 `Config` schema 已无此键且非严格（实测 `Config({ provisionRetryLimit: 3 })` 会静默保留它，`resolveConfig` 的结果里没有它，`reconnectWindowMs` 正常为 120 000）。它不影响行为，但是一份死配置，与「整个删掉了」矛盾，应删除该键与注释。
 
-**谁在守**：`packages/local-plugin/test/node/reconnect-policy.test.ts` 与 `local.test.ts` 的默认值断言。
+**谁在守**：`packages/local-plugin/test/node/reconnect-policy.test.ts` 钉住延迟、窗口起点、`windowMs=0` 不限与「没有次数上限」；`local.test.ts` 的默认值断言检查 `reconnectWindowMs` 为 120000 且解析结果不含 `provisionRetryLimit`——但这些测试并不读取 `cordis.patch.yml`，所以上面那处残留不会被它们报出来。
 
 **留给验收层的一课**：`scripts/acceptance/scenarios/` 里曾有两个场景为补偿这个预算而设 `provisionRetryLimit: 8`。它们随预算改名一起删掉了——新预算按时间计，8 次这个补丁反而会把 120 s 错误地缩短。一个场景里的数字如果是在补偿产品缺陷，缺陷修好之后它不会自己变干净，只会变成一个更难解释的余数。
 ### 状态文件的形状不证明监听者还活着
@@ -275,7 +275,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **被推翻的第二条假设**（同一次排查）：优雅停机**必然**留下那条注记。也不是。`dispose()` 挂在 Cordis 的 effect 上，`SIGTERM` 未必走到它——实测 `port: 39927, stoppedAt: <none>`，进程照死不误。所以停机有两种形态，两种都必须能恢复。
 
-**现在的规则**：形状与存活分开。`isAgentLive` 保持只读文档（它判断不了别的），`isAgentReachable(state, alive)` 要求**主机自己**用 `kill -0` 回答 pid 还在不在，探针把答案作为 `ALIVE=` 行带回。两者都为真才算活着，否则报 `agent/stopped`——那是「装了但没在跑」，走重启而不是重装。
+**现在的规则**：形状与存活分开。`isAgentLive` 保持只读文档（它判断不了别的），`isAgentReachable(state, alive)` 要求**主机自己**用 `kill -0` 回答 pid 还在不在，探针（`discoveryWithLivenessCommand`，`packages/local-plugin/src/ssh/probe.ts`）把答案作为 `ALIVE=` 行带回并据此报 `agent/stopped`——那是「装了但没在跑」，走重启而不是重装。相关文档已略滞后：[connection.md](../internals/connection.md) 的发现伪代码仍写 `!isAgentLive(parsed)`，`packages/protocol/src/discovery.ts` 的 JSDoc 引用了不存在的 `agentStatePidAlive`，实际是 `isAgentReachable(parsed, pidAlive)`。
 
 **谁在守**：`test/node/agent-probe-codes.test.ts` 钉住两个谓词的差别；`host-restart-graceful` 在真机上跑**没有注记**的那一种形态，并断言 `pidChanged` 且 `agentVersionUnchanged`（换了进程、没换构建）。
 
@@ -307,7 +307,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **现在的规则**：`remapRemoteEvent` 与 `toSeedEvent` 共用 `mirror/replay-references.ts` 的 `remapEventData`，按 DSH V4 审计清单翻译 payload 内的引用：标题 `messageSeqs`、压缩 shadow 范围与序列、图片卸载目标、`command/done.sourceEventSeq`，并防御性剥离 `developer/message.headerSeq`；映射后失去必需引用的事件（非用户标题、标题请求、无目标的卸载）整条丢弃，不写半套引用。压缩的 summary/prune 若引用尚未落盘的 shadow 区间，由 `#projectEventLocked` 在追加前触发 `#backfillCompactionSpan`，种子阶段也把 summary/prune 纳入 span 合并；确实无法补全的 summary 用带固定错误文本的 `compaction/end` 关闭已打开的 start，并跳过同一 `compactionId` 的 checkpoint/end，种子则过滤整个事务。`compaction/end` 因此进入 `MIRROR_WRITES_TOO`，`CompactionLedger.fromLocalEvents` 在重挂载时从合成 end 恢复被抑制的事务与仍打开的 start。`appendRemoteEvent` 返回 `Session.append` 的实际序号，标题 pin 等同步本地追加不再让远端事件的映射偏移。本机 7 个已受损日志用标题请求中保存的原始提示文本反推本地映射，备份在 `~/.dsh/repairs/` 后只改审计字段，修复后以真实 V4 校验重扫为零。
 
-**谁在守**：`test/node/replay-references-contract.test.ts` 以锁定的 `@deepseek-ai/dsh-session-format-v3-to-v4` 的 `remapV3References` 为 oracle，并检查上游审计 switch 里的每种事件类型都有本机处理器；未来 DSH 新增引用字段时这里先失败。`test/node/mirror-embedded-references.test.ts` 覆盖种子/实时/补全标题引用、部分与全部映射缺失、不可表示事件丢弃、图片卸载目标、压缩事务失败关闭与重挂载状态，并用真实 `restoreReleasedV4Artifact` 校验生成日志；`test/node/compaction-backfill.test.ts` 与 `test/node/compaction-replay.test.ts` 守住补全顺序、精确映射和压缩引用。
+**谁在守**：`test/node/replay-references-contract.test.ts` 以锁定的 `@deepseek-ai/dsh-session-format-v3-to-v4` 的 `remapV3References` 为 oracle，并检查上游审计 switch 里的每种事件类型都有本机处理器；未来 DSH 新增引用字段时这里先失败。`test/node/mirror-embedded-references.test.ts` 覆盖种子/实时/补全标题引用、部分与全部映射缺失、不可表示事件丢弃、图片卸载目标、压缩事务失败关闭与重挂载状态，并用真实 `restoreReleasedV4Artifact` 校验生成日志；`test/node/compaction-backfill.test.ts` 与 `test/node/compaction-replay.test.ts` 守住补全顺序、精确映射和压缩引用。末句那 7 个已受损日志的备份与重扫是一次性维修记录，仓库里没有对应脚本可复核；`appendRemoteEvent` 能否从真实 DSH 的 `Session.append` 拿到数值序号由运行时决定，单测替身证明不了，需真机。
 
 ### 共享形状不等于共享含义
 
@@ -323,7 +323,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **它是怎么被找到的**：拿一份真实的远端日志跑仓库自己的 `isMirrorNoise`，看到 `28 user/message DROPPED src=goal`，再把被丢掉的那条放回去，「本地第 33 条事件」正好对上缓存文件里的报错字符串。三条独立的证据（seq、错误文本、`roundsStarted`）指向同一个丢事件。
 
-**现在的规则**：过滤器写成**名单**而不是排除法。`INJECTED_CONTEXT_SOURCES` 列出本侧会自己重建或无法渲染成回合的来源，**其余一律保留，包括这个版本从没见过的**；再加一条结构性的半规则（`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的同样丢弃）覆盖将来新增的常驻上下文。不对称是有意的：多保留一个来源的代价是一张能看见的卡片，丢掉一个回合的代价是一条再也不会更新的投影。附带一条：被丢掉的 `user/message` 现在按**会话**报一次 warn，因为「按设计过滤」的 debug 正是第一次发生后什么都看不见的原因。
+**现在的规则**：过滤器写成**名单**而不是排除法。`INJECTED_CONTEXT_SOURCES` 列出本侧会自己重建或无法渲染成回合的来源，**其余一律保留，包括这个版本从没见过的**；再加一条结构性的半规则（`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的同样丢弃）覆盖将来新增的常驻上下文。不对称是有意的：多保留一个来源的代价是一张能看见的卡片，丢掉一个回合的代价是一条再也不会更新的投影。附带一条：被丢掉的 `user/message` 现在按**会话**报一次 warn（`runtime.noiseWarned`），因为「按设计过滤」的 debug 正是第一次发生后什么都看不见的原因。**测试覆盖略窄于声明**：名单现在有 13 项，`mirror-event-roles.test.ts` 逐名断言了其中 4 项（其余靠整体规则与 11 个触发来源的反向断言间接覆盖），每会话一次的 warn 没有专门用例。
 
 ### 乐观写入会把一个渲染问题变成一整套对账问题
 
@@ -369,7 +369,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 这个错误的形状值得记住：它不报错、不告警，卡片在该出现的那一侧正常出现，只有**另一侧**是空的，而那一侧恰好是用户正在看的时候才会被发现。
 
-**现在的规则**：默认 `dualAnswer: both`，桥认领的同时把请求继续交给 `dsh-api-remotes`，两侧各出一张卡、先答者胜（`packages/remote-agent/src/fanout.ts`）。三个承重细节：`request.signal` 必须在 `next()` **之前**换成子控制器（Gateway 从那上面读，abort 它才是"收回远端那张卡"而不是"取消工具调用"）；`next()` 的 rejection 要当场挂 handler（收回就是 emit rejection，未处理即进程退出）；而**没有 owner Client 时那个 promise 永远不 settle**——Gateway 只在某个投递被移除之后才回退到 `next`，零投递的 frame 没有投递可移除。最后这一条是"独占认领"那条老路不能删的唯一理由，也是它唯一还在做的事。
+**现在的规则**：默认 `dualAnswer: both`，桥认领的同时把请求继续交给 `dsh-api-remotes`，两侧各出一张卡、先答者胜（`packages/remote-agent/src/fanout.ts`）。三个承重细节：`request.signal` 必须在 `next()` **之前**换成子控制器（Gateway 从那上面读，abort 它才是"收回远端那张卡"而不是"取消工具调用"）；`next()` 的 rejection 要当场挂 handler（收回就是 emit rejection，未处理即进程退出）；而**没有 owner Client 时那个 promise 永远不 settle**——Gateway 只在某个投递被移除之后才回退到 `next`，零投递的 frame 没有投递可移除。最后这一条是"独占认领"那条老路不能删的唯一理由，也是它唯一还在做的事。**逐条核对时发现的仍待修缺陷**：是否双发取决于「此刻有没有浏览器」（`typertGateway.hasLiveClient()`），但只有 `ApprovalBridge` 把 `fanOut` 做成 `boolean | (() => boolean)` 并在每次 `ask()` 求值（`#dualUiEnabled()`）；`QuestionBridge` 的 `fanOut` 仍是构造时求值一次的 `readonly boolean`（`packages/remote-agent/src/questions.ts`），而 `RemoteAgentService.create` 在启动、通常还没有浏览器时传的是同一个会变化的表达式 `config.dualAnswer !== 'local' && remoteUiAttached(ctx)`。后果：`dualAnswer: both` 下，启动后才连上的远端 Web UI 永远收不到提问卡片（审批正常双发）；反过来若启动时有浏览器、之后断开，`next()` 也不会被再调而会因零投递永挂。审批桥的 `fanOut` 改为按请求探测是 `20c9914c` 做的，当时没有同步改提问桥。`dual-answer.test.ts` 的 `QuestionBridge` 用例只传 `fanOut: true`，没覆盖动态翻转。修法见文末「核对遗留」。
 
 ### 「没人可答」与「对方把请求退回来」是两件事
 
@@ -451,13 +451,13 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **修法不是调大那个数字**（调大就会把隧道推向并发上限，而这正是 4 这个值的理由），是按主机分道：`23b1bdd` 落成 `PollGatePool`，一次轮询先取**它自己那台主机**的车道（`MAX_CONCURRENT_POLLS_PER_HOST = 2`），再取进程级的（4）。两个界都保留——只按主机分会放纵无限台主机，而事件循环与远端的日志读是共享的。**现在的数值与作用域表在 [connection.md §7.2](../internals/connection.md#72-数值上限各自的作用域)**。
 
-同一批改动还收敛了两处「两个副本今天一致、明天不一致」的字面量：`MAX_LISTED_ENTRIES` / `MAX_ENTRIES` 与 token 最短长度，都上移到 `@dsh-waypoint/protocol`，由 `scripts/check/check-limit-duplication.mjs` 守（在 `pretypecheck` 里：一个名字若在本地插件与远端 agent 两侧都声明，就必须从 protocol 导出并由两边 import）。它只比名字不比值，因为两个凑巧相等的数不是一条规则。
+同一批改动还收敛了两处「两个副本今天一致、明天不一致」的字面量：目录条目上限（现在叫 `MAX_LISTED_ENTRIES`，旧名 `MAX_ENTRIES` 已不存在）与 token 最短长度（`MIN_TOKEN_LENGTH`），都上移到 `@dsh-waypoint/protocol`，由 `scripts/check/check-limit-duplication.mjs` 守（在 `pretypecheck` 里：一个名字若在本地插件与远端 agent 两侧都声明，就必须从 protocol 导出并由两边 import）。它只比较两侧同名的整数字面量 `const` 是否重复，值不同时只在报错里附一句 `— and they disagree`，不会因为「值不同」而放行；两个凑巧相等的数不是一条规则。旁证：`docs/internals/session-events.md` 仍把并发写成只有进程级 FIFO `MAX_CONCURRENT_POLLS=4`，`docs/internals/connection.md` 的上限表仍列 `MAX_ENTRIES`——两处都是内部页漂移，实现以代码为准。
 
 ## 结构与度量：`mirror/service.ts`
 
 ### 七次「按名字拆分」
 
-`service.ts` 被按名字拆开过七次（`inbox`、`refusals`、`queue`、几个 Agent 门面），文件从 7430 行降到 6720 行，同期新增的功能（fork、问题可见性、附件、轮询退避）又把它推回 7071 行，到今天已经是 7782 行。于是流传过一个说法叫「拆了没用」——**那句话是错的**，「用文件行数衡量拆分」才是错的。行数至今还在涨，这恰好是这条论点的证据：涨的不是拆分没做，是功能在加。
+`service.ts` 被按名字拆开过七次（`inbox`、`refusals`、`queue`、几个 Agent 门面），文件从 7430 行降到 6720 行，同期新增的功能（fork、问题可见性、附件、轮询退避）又把它推回 7071 行；写这条时的 7782 行如今（2026-12-21，HEAD `4d3db4aa`）已经是约 9745 行。于是流传过一个说法叫「拆了没用」——**那句话是错的**，「用文件行数衡量拆分」才是错的。行数至今还在涨，这恰好是这条论点的证据：涨的不是拆分没做，是功能在加。
 
 真正的教训是：那些拆分动的是**方法的名字**，没动方法**够得着什么状态**。把一段代码搬到另一个文件，它仍然要 `#ctx`、`#hosts`、`#state` 才能工作，于是要么把三个依赖一路透传（等于没拆），要么回调 `service`（等于没动）。
 
@@ -498,7 +498,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **现在的规则**：主机是输入，永远不从一条路径反推。`attributeRemotePath`（`mirror/path-owner.ts`）只看认领者、会话与来源证据，按 `order` 参数排优先级，平局在无人裁定时拒绝而不是退到本地 provider。猜错的那次把整个面板藏了起来。
 
-**谁在守**：`test/node/mirror-path-attribution.test.ts` 造一份多主机目录（一台主机的 home 根包住另一台的检出）逐层断言：包住的是 `ungrouped` 不算认领、精确根胜过包住它的根、不属于认领者的会话裁定不了平局、过期解析裁定不了平局、兜底记录仍然能为自己的工作作答。
+**谁在守**：`test/node/mirror-path-attribution.test.ts` 把 `attributeRemotePath` 当策略表逐例钉住（10 个用例、字面量世界），`test/node/mirror-routing.test.ts` 的 `remote path resolution` 套件则造一份多主机目录（一台主机的 home 根包住另一台的检出）逐层断言：包住的是 `ungrouped` 不算认领、精确根胜过包住它的根、不属于认领者的会话裁定不了平局、过期解析裁定不了平局、兜底记录仍然能为自己的工作作答。
 
 ### 风险与块的大小无关
 
@@ -512,7 +512,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 这个类一度有 213 个成员、7300 余行，而分节标记是 **0 个**——模块注释列了一份「按文件顺序覆盖什么」的清单，文件里却没有任何东西与之对应，读者只能靠翻。现在它按那七段打了分节横幅，所以这条坑的形态是「分节标记可以是 0 个」而不是「现在仍是 0 个」；成员数与行数继续长，那才是它仍然值得记着的原因。
 
-**现在的规则**：七段横幅标出这个类，模块注释不再重复那份清单而是指向横幅，两者因此不会漂移。
+**现在的规则**：七段横幅标出这个类（`packages/local-plugin/src/mirror/service.ts` 里的 Lifecycle、Path attribution、Workspace and Session retirement、Prompts/questions/approvals、Mounting and reconciliation、Event replay and streaming、Durable record），模块注释只列七段段名、不再重列每段的入口方法清单，入口以横幅为准，两者因此不会漂移。行数继续长（核对时约 9745 行），成员数也不再是当年的 213。
 
 ### 一次「冷启动竞态」其实是一次上一轮运行留下的改名
 
@@ -540,7 +540,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 ### 镜像会话的菜单不能从本地预设拿
 
-镜像门面 Agent 用 `createScope(ctx, this)` 创建，从不加入某个预设世代；Web 表面又把承载命令与技能注册的主机平面行（`skill-filesystem`、`tool-skill`、`command-goal`、`plan-mode`、`command-compact`、`agent-instructions`）留在预设里。于是本地作用域层对镜像是空的，三个看似更省事的替代方案都不成立：
+镜像门面 Agent 从 DSH 的 AgentLoop 服务上下文派生 scope（`createScope(agentScopeContext(ctx), this)`；早先的写法 `createScope(ctx, this)` 是旧符号，后来为补 `agent.ctx.tools` 而改了），从不加入某个预设世代；Web 表面又把承载命令与技能注册的主机平面行（`skill-filesystem`、`tool-skill`、`command-goal`、`plan-mode`、`command-compact`、`agent-instructions`）留在预设里。于是本地作用域层对镜像是空的，三个看似更省事的替代方案都不成立：
 
 - **把镜像 Agent 绑定到本地预设代系。** 命令处理器通过 `invocation.agent` 生效：`/compact` 会去压缩一个空的本地上下文，`/goal` 会写本地目标状态，`/permission` 会改写本地审批策略——全部作用在错误的对象上。
 - **把远端描述符注册成本地作用域命令。** 名字看起来是本地函数，处理器却没有地方能跑；还多出一份可能与远端漂移的注册表。
@@ -552,7 +552,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 `@` provider 在**本机**用 `node:fs` 遍历目录树，而且 `WorkspaceFileSearch` 不经过 `ctx.fs`，所以即使 cwd 被修成远端路径，那次遍历读的仍是错的那台机器；浏览器连的主机又按线上 `sessionId` 解析到镜像门面，而门面的 `session.header.cwd` 是本地锚点。四个替代方案都被否掉：用新的 `ctx.fs` 适配器让本地 provider 检索远端路径（没有可拦截的点）；同步远端目录树到本地（体积成正比、立刻过期、造出第二个权威）；从远端日志里的文件引用作答（日志只列被碰过的东西，而菜单要命名的正是那些从未被提到过的路径）；对镜像会话禁用 `@`。
 
-**为什么新增 `POST /file-references` 而不是复用 `files/search`。** 后者是文件面板的有界遍历，带 `respectGitignore`/`includeHidden` 开关；引用查询是前缀查询，有自己的候选项上限和逐条的 `kind` 分类。把一端翻译成另一端会把 provider 的规则搬进客户端。现行规则在 [session-adapters.md §6](../internals/session-adapters.md#6--的所有权规则) 与 [protocol.md](../internals/protocol.md)，适配器的模块注释在 `remote/file-references.ts`。
+**为什么新增 `POST /file-references` 而不是复用 `files/search`。** 后者是文件面板的有界遍历，带 `respectGitignore`/`includeHidden` 开关（现由 `packages/remote-agent/src/search.ts` 消费）；引用查询是前缀查询，有自己的候选项上限和逐条的 `kind` 分类。把一端翻译成另一端会把 provider 的规则搬进客户端。现行规则在 [session-adapters.md §6](../internals/session-adapters.md#6--的所有权规则) 与 [protocol.md](../internals/protocol.md)，适配器的模块注释在 `remote/file-references.ts`。现状核对：`POST /file-references` 路由、`HOST_REMOTE_NAMESPACES` 条目与 `remote/file-references.ts` 适配器都在，本地侧有 12 个用例的 `remote-file-references.test.ts`；此前 DSH 预设里那六行的归属未由本仓库单独证明，属上游事实。
 
 
 ### 把远端 `/api` 整体代理过来
@@ -579,15 +579,15 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 除 `window.open` 之外，还有三处差异容易在同一份代码里被当成「通用」的：
 
-- **剪贴板**：两处写剪贴板曾分叉——`session-id-copy` 失败会 toast，`panel-workspaces` 的 `copyPath` 把 rejection 交给空函数体，于是同一失败下菜单项一个会解释、一个像死的。现在共用 `client/clipboard.ts` 的 `copyText`。
-- **目录选择**：`pickLocalDirectory` 依次试 `__DSH_DIRECTORY_PICKER__` → `uiWorkspace.pickDirectory` → `remote.directoryPicker`。桌面端命中第一条，Web 端命中第二条，而测试只覆盖过第二条——删掉桌面桥全套仍绿。
-- **可见性**：`promotion-poll.ts` 的 `HIDDEN_MS`（5s）贴着宿主 `VISIBLE_SESSION_TTL_MS`（5s），`STEADY_MS` 留了 10 倍余量。这一条**没有**差异（最小化也是 `hidden`），但改任一侧都要重核余量。
+- **剪贴板**：两处写剪贴板曾分叉——`session-id-copy` 失败会 toast，`panel-workspaces` 的 `copyPath` 把 rejection 交给空函数体，于是同一失败下菜单项一个会解释、一个像死的。现在共用 `client/clipboard.ts` 的 `copyText`，两个调用方都用它。
+- **目录选择**：`pickLocalDirectory` 依次试 `__DSH_DIRECTORY_PICKER__` → `uiWorkspace.pickDirectory` → `remote.directoryPicker`。桌面端命中第一条，Web 端命中第二条；**现状更新**：测试已不只覆盖第二条——`workspace-add-dialog.test.ts` 的 `choosing a local folder` 套件现在分别用注入了桌面桥的与未注入的上下文驱动前两级（以及取消与失败上报），删掉桌面桥分支会变红。**仍缺**：第三级 `remote.directoryPicker` 没有测试驱动（`grep directoryPicker` 在测试里只出现在一句注释中），且本仓库装到的 DSH 包中看不到桌面 preload 是否仍提供 `__DSH_DIRECTORY_PICKER__`，那是上游事实。
+- **可见性**：`promotion-poll.ts` 的 `HIDDEN_MS`（5s）贴着宿主 `VISIBLE_SESSION_TTL_MS`（5s），`STEADY_MS` 留了 10 倍余量（本地常量仍是 500 / 5 000 / 8 000 ms）。这一条**没有**差异（最小化也是 `hidden`），但宿主那侧的值不在本仓库源码里，改任一侧都要重核余量。
 
 三者的共同教训是：**「在浏览器里成立」不是证据**。测试桩必须能表达两个宿主，`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现（沙箱形态给加载构建产物的套件，全局形态给 import 源码的），端到端那一侧是 `--driver desktop`。
 
 ### 请求侧也生成字段表
 
-响应侧的守卫由 `schema-fields.ts` 的字段表生成，因为那边没有类型连接（守卫的返回值是一个布尔 `value is X`）。请求侧不这么做：`as*` 解析器的返回类型**就是** protocol 里的 interface，往接口加一个必填字段，解析器立刻编译不过。同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。
+响应侧的守卫由 `schema-fields.ts` 的字段表生成，因为那边没有类型连接（守卫的返回值是一个布尔 `value is X`）。请求侧不这么做：`as*` 解析器的返回类型**就是** protocol 里的 interface，往接口加一个必填字段，解析器立刻编译不过。同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。核对现状仍成立：字段表只被响应守卫使用，请求解析仍是 `http-bodies.ts` 里的手写 `as*`；个别 `as*` 返回内联结构与原始类型（如 `asWorkspaceRequest`、`asPresetRequest`），同样由返回注解约束，不需要字段表。
 
 ### 为测试加一条「让这条路由失败」的注入
 
@@ -603,18 +603,38 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 这一节原本在 [architecture.md](../internals/architecture.md) 的 §4.1。它是「评估过、决定不做」的记录，与上面那些被否掉的方案同类，所以并到这里。**「没做」和「做不动」是两件事**，而两者在代码里长得一样——区分它们靠的是当时量过的数字，数字不写下来就会丢。
 
-**这张表有多少行不写在这里**（写这段话时是 7 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
+**这张表有多少行不写在这里**：下面的表就是权威（核对时是 7 行；行数会随每一次「评估过」变化，写死的数会在下次加一行时安静地过期）。
 
-`mirror/service.ts` 还有三处**评估过、决定不动**的地方，从一份已删除的评审归档里并进来：它的**端口化**（只剩一条 type-only 边，运行时被擦除，而拆成结构化端口要多维护一份十个成员的声明）；`Mounting` 那 2671 行里 **`#mountRuntime`/`#ensureMirrorOnce` 的拆分**（两者共享 24 个可变字段，删任意单个方法都切不开——`architecture.md` §8.3 量过三十次重构的实际效果）；以及三份 `agentFor` 的**合并**（不成问题的是它们并不都走 `outdatedAgent`：三份各抛自己那一层的错，三个不同 code、三个不同类层级，所以能合的只是文案函数——合并前要先决定那三条路由该不该共用一次能力检查，那是行为问题不是整洁问题）。
+`mirror/service.ts` 还有三处**评估过、决定不动**的地方，从一份已删除的评审归档里并进来：它的**端口化**（只剩一条 type-only 边，运行时被擦除，而拆成结构化端口要多维护一份约十个成员的第二份声明）；`Mounting` 那一段里 **`#mountRuntime`/`#ensureMirrorOnce` 的拆分**（两者共享 24 个可变字段，删任意单个方法都切不开——`architecture.md` §8.3 量过三十次重构的实际效果；审时时 `Mounting` 这一段两位横幅之间约 3400 行，写这条时是 2671 行）；以及三份 `agentFor` 的**合并**（不成问题的是它们并不都走 `outdatedAgent`：三份各抛自己那一层的错，三个不同 code、三个不同类层级，所以能合的只是文案函数——合并前要先决定那三条路由该不该共用一次能力检查，那是行为问题不是整洁问题）。
 
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|
 | `mirrorSessions` 的**粒度** | 一个键，两个使用者（`start()` 的总开关与 `syncHostNow()` 的拒绝） | 名字已改成 `mirrorRemote`，因为它管的是**整套远端投影**：关掉它，工作区行、定时对账与手动同步一起停。旧名曾作为弃用别名保留，后来为只保留当前实现而移除；`resolveConfig` 现在显式拒绝该键并提示改用 `mirrorRemote`，避免非严格 schema 静默丢掉旧配置。**「只要工作区行、不要会话」仍然做不到**，那需要把 `#syncHost` 里会话镜像那半单独门控，属于新功能而非改名 |
-| `mirror/service.ts` 的读者/写入者端口化 | 只剩 **一条** type-only 边：`import type { RemoteMirrorService } from './service.ts'`（`mirror/agents.ts`，构造参数用）。`client-claim.ts` 与 `attribution.ts` 已经改成从 `types.ts` 取 `MirrorClock`，不再指回 `service.ts` | 两条理由中的一条已经不成立，另一条仍然成立。**不成立的那条**是「那是对公开面的改动」：`contracts.ts` 里的端口不在包入口里（入口只导出 `Config`、`LocalConfig`、`RemoteHostsService`、`HOST_API_PATH`、`apply`），所以端口化不是公开面变更。**成立的那条**是代价与收益：类型边在运行时被擦除，零成本；而拆成结构化端口要多维护一个有 10 个成员的第二份声明，且 `SessionLaunchPort` 也已经带着 `installSelection` |
+| `mirror/service.ts` 的读者/写入者端口化 | 只剩 **一条** type-only 边：`import type { RemoteMirrorService } from './service.ts'`（`mirror/agents.ts`，构造参数用）。`client-claim.ts` 与 `attribution.ts` 已经改成从 `types.ts` 取 `MirrorClock`，不再指回 `service.ts` | 两条理由中的一条已经不成立，另一条仍然成立。**不成立的那条**是「那是对公开面的改动」：`contracts.ts` 里的端口不在包入口里（入口导出标准插件字段 `name`、`inject`，以及 `Config`、`LocalConfig`、`RemoteHostsService`、`HOST_API_PATH`、`apply`），所以端口化不是公开面变更。**成立的那条**是代价与收益：类型边在运行时被擦除，零成本；而拆成结构化端口要多维护一份第二份声明（现有 `contracts.ts` 的端口大小从 `ClientClaimPort` 的 3 个到 `ForwardingPort` 的 20 个方法不等，**没有恰好 10 个成员的那个端口**，旧数字只是约数），且 `SessionLaunchPort` 也已经带着 `installSelection` |
 | 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper，调用点 6 / 6 / 3 | **它们并没有都走 `outdatedAgent`**，这条曾经写反过：三份各自抛自己那一层的错——`FsError('FS_IO_ERROR')`、`LocalError('agent/unavailable')`、`RemoteWorkingDirectoryError('WORKING_DIRECTORY_UNAVAILABLE')`，三个不同 code、三个不同类层级；`files.ts` 那份连 `hostId` 都不进消息。所以能合的不是这三份 helper，而是三份共用的那一个文案函数，因为**抛什么是各适配器的返回契约**，不是风格。合并前要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
-| `remote-agent/service.ts` 的单类拆分 | 2730 行、71 个方法（48 public / 23 private），**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（1158 行，`Record<kind, …>` + `satisfies` 覆盖 54 个 kind），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#83-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
-| `workspace-add.ts` 的手写 DOM → React | **1221 行 / 55 处 `document.*`**，另有 74 处元素方法调用与 67 处属性写入；39 个用例中**只有 7 个**直接断言 DOM 结构 | 这是一个独立项目，不是待办。改成 React 会把 `test/client/fake-dom.ts` 那套替身整套换掉，做之前要先回答「值不值得」，而不是顺手排进某个批次。两处旧数字（1195 行、17 个用例）都过期了：行数是文件增长，而 17 当年数是**那个测试文件**的用例数，不是断言 DOM 结构的用例数 |
+| `remote-agent/service.ts` 的单类拆分 | 写这条时 2730 行、71 个方法（48 public / 23 private）；审时（`4d3db4aa`）实测约 3638 行、86 个方法（56 非 `#` 含 1 个静态工厂 / 30 个 `#` 私有）加 2 个访问器，**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（审时 1408 行，`AGENT_HANDLERS` 用 `entry(...)` 逐 kind 列出、`satisfies Readonly<Record<AgentRoute['kind'], RouteHandlers>>` 与 `AgentRoute` 的 72 个 kind 一一对应；旧数字 1158 行 / 54 个 kind 已过期），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#83-这个文件值得哪种改动) 的标准，它没有可搬的独立状态。数字会继续涨，理由看增长不改结论 |
+| `workspace-add.ts` 的手写 DOM → React | **1221 行 / 55 处 `document.*`**（审时复核一致）；写这条时另有 74 处元素方法调用与 67 处属性写入，审时按点号计数是 **82 处**具名元素方法调用（剔除 `pick`/`bind`）与 **90 处**属性写入（另有 2 处 `style.*=`）；相关三个套件（`workspace-add-dialog` 21 + `workspace-add-cancel` 3 + `workspace-flow` 15）共 39 个用例；「只有 7 个直接断言 DOM 结构」与现行测试不符——单看 `workspace-add-dialog.test.ts` 前半就有多处 role/aria/disabled/节点摘除断言，这个数字口径过时 | 这是一个独立项目，不是待办。改成 React 会把 `test/client/fake-dom.ts` 那套替身整套换掉，做之前要先回答「值不值得」，而不是顺手排进某个批次。旧数字（1195 行、17 个用例、74/67、7 个 DOM 断言）都已过期或被重新计数改正；面积本身（手写 DOM、1221 行）没变，理由不变 |
 | `remote-agent` 三处 SSE 缓冲上限 `2_048` 合并成一个常量 | `AsyncQueue` 构造器的默认参数、`followLiveSession` 与 `followAssistantFrames` 各自传值 | 三个值相同不是一条规则：它们分别是「任意流的默认容量」与两条具体流的容量，改一条流只该动那一条。`check-limit-duplication.mjs` 只比较**两侧同名**的 `const`，这三个都在 agent 一侧且不进它的视野，所以没有检查会因为这次合并而变绿——合并唯一的收益是少两个字面量，代价是把局部改动放大成全局改动 |
 | `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
+
+## 核对遗留（2026-12-21，HEAD `4d3db4aa`）
+
+这一节是逐条重审本页之后仍待处理的事项，不是新踩的坑；修掉一条就从这里删掉对应行。本页的历史数字/符号没有在标题和正文里逐处改写，只有仍在误导当前判断的地方在对应条目里加了「核对」「现状」一句；以这里和代码为准。
+
+| 事项 | 现状与影响 | 建议 |
+|---|---|---|
+| **审批双发按请求探测，提问只在启动时探测一次**（详见[写入方向](#一条瀑布只分发一次所以认领等于独占)） | `packages/remote-agent/src/approvals.ts` 的 `#fanOut` 是 `boolean \| (() => boolean)` 并每次 `ask()` 经 `#dualUiEnabled()` 求值；`packages/remote-agent/src/questions.ts` 的 `#fanOut` 仍是构造时冻结的 `boolean`，而 `RemoteAgentService.create` 传给它的是启动瞬间求值的 `remoteUiAttached(ctx)`。`dualAnswer: both` 下，远端 agent 启动后才连上的远端 Web UI 看不到提问卡片（审批正常）；启动时有浏览器、之后断开的情况则下一次提问仍会走 `next()` 并因零投递挂起。现有 `dual-answer.test.ts` 只覆盖 `fanOut: true` 的静态值 | 把 `QuestionBridge` 的 `fanOut` 选项改成 `boolean \| (() => boolean)`，在每次 `ask()` 通过订阅者门后求值一次为局部值（同一请求内不二次求值），并补测试：函数从 false→true 后下一次提问双发、true→false 后只走本地不调 `next()`；静态值行为不变 |
+| **`cordis.patch.yml` 仍写已删除的 `provisionRetryLimit: 3`**（详见[重连预算](#重连预算按次数计时而重启按秒发生)） | 插件 bundle 配置里的死键；[config.ts](../../packages/local-plugin/src/config.ts) 的 schema 非严格，实测静默保留该键但 `resolveConfig` 结果里没有它，`reconnectWindowMs` 正常；不改变行为，但误导调参者并与「整个删掉了」矛盾；`local.test.ts` 的默认值断言不读此文件 | 删除 `packages/local-plugin/cordis.patch.yml` 的键和那三行注释；或让 `resolveConfig` 拒绝未知旧键 |
+| **无真实 `timeout` 的宿主上 `dsh plugin add` 的 300 s 上限失效**（详见[profile 锁](#profile-锁没有上限)） | `packages/installer/src/prelude.ts` 在找不到 `timeout` 时定义 shim；`packages/installer/src/script.ts` 只打印 `the plugin add is unbounded` 后照常执行，不会把 pnpm 放进进程组按组终止。只剩 `profile-lock.ts` 的 10 分钟回收与 60 s 报告兜底 | 明确支持范围并在文档写明条件性保证，或在无 `timeout` 时用 `setsid` + 看门狗执行有界终止 |
+| **镜像会话的路径打开入口在 pinned DSH 上是空操作**（[open-items.md](open-items.md#人工验收需要一个人不写进代码) 已登记） | 安装的 `dsh-api-session-controller` 已没有 `openWorkspacePath`/`workspacePathApplications`；`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredPathOpening` 什么都不替换；0.3.0-rc.4 的 `@deepseek-ai/dsh-api-workspace-files` 提供 host 级 `desktopFiles.open`/`applications`，本插件源码里 `desktopFiles` 零命中 | 适配 `desktopFiles` 的镜像路径拒绝，或明确决定不覆盖并同步内部页 |
+| **`release-preflight` 仍用旧二元 API**（详见[三态查询](#三态查询把问不到读成没发布)） | `scripts/release/release-preflight.mjs` 的 `registryProblem` 与查询仍返回 `{published, failure}`；`unknown` 打 FAIL 后以 exit 1 退出，不放行但不同于 `publish-local.mjs` 的 `UNVERIFIED_EXIT`（3）。`scripts/lib/registry.mjs` 本身三态齐全，测试也分在两边 | 改用 `readRegistryVersion` 并让 unknown 走 `UNVERIFIED_EXIT` |
+| **文档门禁不拦裸 `:123` 引用**（详见[页面用行号指代码](#页面用行号指代码)） | `scripts/check/check-docs-links.mjs` 的 `LINE_CITATION` 只匹配 `.<ext>:123`；`docs/contributing/development.md` 的「文档门禁」说两种拼法都拦。当前 `docs/` 未见实际裸行号引用 | 扩正则并加测试，或收回文档里的承诺 |
+| **三库包测试工程「`include` 带 `src`」没有门禁**（详见[测试工程](#36-个测试文件从未进过任何-tsc-program)） | `scripts/check/check-test-projects.mjs` 的 `simpleModeProblems` 只查库包测试工程存在、覆盖 `test/` 且被 `typecheck` 执行；不查 `include` 是否还含 `src`；`check-test-projects.test.mjs` 对该函数零用例。三包当前配置正确（`include: ["src","test"]`） | 在 `simpleModeProblems` 检查解析出的 `fileNames` 覆盖 `src/` 源文件，并补测试 |
+| **`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 的耦合 peer 没进 `peer-range.test.ts`**（详见[依赖范围](#依赖范围只随被测的-03-线移动)） | 测试只聚合 `@deepseek-ai/dsh*` 的 peer；`cordis`（`>=4.2.0 <4.3.0`）与 `schemastery`（`>=3.20.0 <4.0.0`）的范围字符串当前一致但没有守卫 | 把这两个耦合 peer 纳入一致的默认范围/拒绝测试，或收回「三个耦合 peer 都逐条钉住」的说法 |
+| **目录选择的第三级 `remote.directoryPicker` 无测试**（详见[两个宿主](#同一个能力在两个宿主上失败方式不同而测试只认识其中一个)） | `packages/local-plugin/test/client/workspace-add-dialog.test.ts` 的 `choosing a local folder` 已覆盖桌面桥（`__DSH_DIRECTORY_PICKER__`）与 `uiWorkspace.pickDirectory` 两级；没有驱动 `remote.directoryPicker` 的用例。宿主 preload 是否仍装桌面桥本仓库看不到 | 补一例 `remote.directoryPicker` 驱动；上游桥存在性需真桌面核实 |
+| **`fault.restart-remote` 的重复进程扫描在 macOS 上会恒为 0**（详见[断言](#一个断言写对了样子却比不出东西)） | `scripts/acceptance/verbs/fault-verbs.mjs` 的 `restartRemoteScript()` 用 `pgrep -f "dsh web"` 加读 `/proc/$q/environ` 取 `DSH_HOME`，无平台分支；macOS 没有 `/proc`。现因 `describeLiveSquatter` 已拒第二进程，这个检查只是观察者 | 若支持 macOS 验收宿主，改用 `ps eww`/`lsof` 的读法 |
+| **真主机/真模型/真浏览器验收未在本次复跑** | 本地 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm typecheck`、`pnpm test` 全部 exit 0：2671 通过、20 跳过（本机 Windows 无 POSIX shell/PTY/符号链接权限，与 Linux `timeout`/systemd 相关）、0 失败。跳过项里含 `profile-lock.test.ts` 的真实进程组与若干 `remote-agent` PTY 用例；`scripts/acceptance/` 各场景需要可达 SSH 主机，从不进 CI | 在真主机上跑 `node scripts/acceptance/suite.mjs --target <alias>`；本页涉及的真机数字与场景结论只作为历史/静态核对 |
+
+**与此相关但不属于本页历史条目的文档漂移**（内部机制页，供另行修正）：[session-events.md](../internals/session-events.md) 仍把轮询并发写成只有进程级 FIFO `MAX_CONCURRENT_POLLS`（未提 `PollGatePool` 的每主机 2 道），并把冷且追平分支写成「无论 `turnBoundary` 怎么说都置假 running、然后冲刷收件箱」（现行 `#settleColdRemote` 按 `openTurnStartSeq` 判断且只 `#refreshPending` 读远端、不写日志）；[connection.md](../internals/connection.md) 的发现伪代码仍用 `!isAgentLive(parsed)`（实际 `isAgentReachable(parsed, pidAlive)`），上限表仍列不存在的 `MAX_ENTRIES`（实为 `MAX_LISTED_ENTRIES`，且它是两端共享常量）；[discovery.ts](../../packages/protocol/src/discovery.ts) 的 JSDoc 引用了不存在的 `agentStatePidAlive`；若干源码注释仍指向已删除的 `docs/contributing/testing.md` 或写着 `fileUploads.upload`（实为 `uploadStream`）。
 
 相关页：[development.md](development.md)（构建、打包与文档门禁）、[acceptance.md](acceptance.md)（真实主机验收怎么跑）。
