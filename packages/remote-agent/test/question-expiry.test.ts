@@ -142,7 +142,6 @@ describe('question expiry', () => {
   it('leaves no tombstone for a question that was answered', async () => {
     const { service, ask } = await host()
     service.attachQuestionStream()
-    const detach = service.attachQuestionStream()
     let resolveRemote: ((value: { answers: Array<{ id: string; selected: string[] }> }) => void) | undefined
     // A fresh object per ask: the race assigns a child `signal` onto the request,
     // and reusing the module-level literal would make the next case inherit it.

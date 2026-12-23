@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A mirrored approval or question always appears in both UIs, and the `dualAnswer` setting is gone.**
+  The remote Web UI used to be handed a claimed request only when a `hasLiveClient` probe said an
+  owner browser was already attached, so a browser opening after the remote agent started never saw
+  question cards, and the `local` escape hatch kept a second exclusive behaviour around the same
+  decision. Both remote-agent bridges now always continue the waterfall after the local subscriber
+  gate; the Gateway keeps the pending event for a later browser and replays it, and the local card
+  can still answer first without leaving an unwithdrawable remote copy. A local `ApprovalBridge` now
+  also reconciles its on-screen cards against the reconnected stream's closing `snapshot`, so a card
+  the restarted host forgot closes silently instead of waiting on an answer the host rejects as
+  `not pending`.
+- **Native open, reveal and "open with" actions refuse paths owned by a mirrored host.**
+  `installMirroredPathOpening` now patches the host-level `desktopFiles.open` and `.applications`
+  surface (not the retired `sessionController` path methods). Both throw the same named refusal
+  naming the owning host; `applications` no longer answers an empty list that would read as "no
+  associated app". Ownership uses the shared `mirror/path-owner` rules, local paths pass through to
+  the stock opener unchanged, and local paths plus local application queries keep working.
+- **`release-preflight` distinguishes an unreachable registry from a retryable failure.** Its
+  registry check now reads the three-state `readRegistryVersion` answer from `scripts/lib/registry.mjs`
+  and exits with `UNVERIFIED_EXIT` (3) when a lookup went unanswered, matching `publish-local.mjs`.
+
+### Fixed
+
+- **The shipped bundle patch no longer advertises the removed `provisionRetryLimit` key.** The loader
+  schema silently accepted and ignored it while `reconnectWindowMs` was the real budget; the dead key
+  and its stale comment are removed, and a test pins every bundle config key to the live schema.
+- **The documentation gate rejects bare line-number citations such as `` `:123` ``.** The rule always
+  promised both spellings were forbidden; only the `file.ts:123` form was matched. Inline code that is
+  exactly a colon-line or colon-range is now refused, while IP:port, clock times and `name:number`
+  forms stay accepted.
+- **The test-project gate now checks that library test projects include `src`.** A `tsconfig.test.json`
+  with only `test` in `include` compiles tests without the module augmentations they rely on; each
+  `src/**/*.ts(x)` file must now be in the resolved program. The `cordis` and `schemastery` peer ranges
+  are pinned alongside the DSH range, and the dialog tests drive the `remote.directoryPicker`
+  fallback for success, cancel and failure.
+- **`fault.restart-remote` reads process environments through `ps eww` on macOS.** The Linux `/proc`
+  reads remain; on Darwin the missing `/proc` previously left the replacement without its inherited
+  environment and made the duplicate-process scan always report zero.
+- **Internal mechanism pages and source comments match the current tree.** `session-events.md`
+  describes `PollGatePool`'s per-host lanes and `#settleColdRemote`'s `openTurnStartSeq` check;
+  `connection.md` and the `discovery.ts` JSDoc reference `isAgentReachable` and `MAX_LISTED_ENTRIES`;
+  comments that pointed at the deleted `testing.md` or `fileUploads.upload` were corrected.
+
 ## 2.2.1
 
 ### Changed
