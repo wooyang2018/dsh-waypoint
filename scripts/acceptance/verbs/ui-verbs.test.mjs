@@ -368,7 +368,12 @@ test('a same-host handoff makes the Web UI entry same-site for DSH', async t => 
       const popup = await popupPromise
       assert.ok(popup !== null, 'the direct opening produced a popup')
       await popup.waitForLoadState('domcontentloaded').catch(() => {})
-      const direct = seen.at(-1)
+      // The first entry is the token navigation. The browser may already have
+      // requested `/favicon.ico` (same-origin) by the time `domcontentloaded`
+      // resolves, so `seen.at(-1)` is whichever request finished last, not the
+      // entry: under load the favicon won that race and the test failed even
+      // though the direct open was correctly refused with 403.
+      const direct = seen.find(entry => entry.url.startsWith('/?token='))
       assert.equal(direct?.secFetchSite, 'cross-site', 'the first entry request is cross-site')
       assert.equal((await popup.innerText('body').catch(() => '')).trim(), 'forbidden')
       await context.close()
