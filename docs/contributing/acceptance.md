@@ -74,7 +74,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 `requires.agentVersion` 由 `run.mjs` 从那个归档填入，不写进场景文件。场景自己写它只为钉一个旧构建（会以 `scenarios.lock.json` 的 diff 进评审），写 `false` 是「测部署本身」的退出，而 `pluginConfig.autoProvision: true` 把旧包降级成 warning：那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实。
 
-这四处判据各自的来历与守卫在 [pitfalls.md](pitfalls.md#一条写了两遍而没人执行的规矩) 与 `scripts/acceptance/env.test.mjs`，这一页不再复述。
+这四处判据的守卫在 `scripts/acceptance/env.test.mjs`，这一页不再复述。
 
 ## 驱动
 
@@ -107,7 +107,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 **driver 既不安装也不对账，所以它不能假设 agent 有某个能力。** 走能力门控控件的场景（`settings-workspaces` 重命名并移除远端注册）于是用 `agent.info` 断言它用到的那几项：旧 agent 以那条检查失败，而不是一个莫名其妙的点击超时。能力名只住在场景文件里，改动因此必须出现在 `scenarios.lock.json` 的 diff 里。
 
-版本那一半不靠场景自觉：`certify()` 在任何一步之前比对主机上的 agent 包与这次要装的插件归档，不一致就是 `environment-invalid`（[认证检查什么](#认证检查什么)；四处判据各自的来历在 [pitfalls.md](pitfalls.md#一条写了两遍而没人执行的规矩)），所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击。也正因如此，driver 刻意**不**开 `autoProvision: true`：另一个 DSH 客户端管着同一台主机时，那次对账会把远端重启、把这一趟的隧道带走（[pitfalls.md](pitfalls.md#另一个-dsh-客户端会在故障场景里抢同一台主机)记的正是这种抢主机）。要一台当前的 agent，就先按受支持的入口部署它——见 [development.md](development.md#把本地构建装进-profile)，不是手工放一个包。
+版本那一半不靠场景自觉：`certify()` 在任何一步之前比对主机上的 agent 包与这次要装的插件归档，不一致就是 `environment-invalid`（[认证检查什么](#认证检查什么)；判据由 `scripts/acceptance/env.test.mjs` 守卫），所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击。也正因如此，driver 刻意**不**开 `autoProvision: true`：另一个 DSH 客户端管着同一台主机时，那次对账会把远端重启、把这一趟的隧道带走。要一台当前的 agent，就先按受支持的入口部署它——见 [development.md](development.md#把本地构建装进-profile)，不是手工放一个包。
 
 ## 已有的场景
 

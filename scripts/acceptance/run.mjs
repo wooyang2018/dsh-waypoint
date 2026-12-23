@@ -801,9 +801,8 @@ if (requirements.fault === true) {
   // product defect: another DSH client connected to the host mid-run and
   // reconciled it to its own bundle, which restarts the agent. The operator's own
   // desktop application does exactly this whenever a host is registered there with
-  // `autoProvision: true` (that is what `docs/contributing/pitfalls.md` calls the
-  // ping-pong). Reporting it as a failure blames the scenario for a neighbour's
-  // reconnect; reporting it as `skipped` keeps the fact visible without pretending
+  // `autoProvision: true`. Reporting it as a failure blames the scenario for a
+  // neighbour's reconnect; reporting it as `skipped` keeps the fact visible without pretending
   // the build under test changed.
   const replacedVersion = afterState.agentVersion !== state.agentVersion
   const restartedOnly = !replacedVersion && afterState.pid !== state.pid

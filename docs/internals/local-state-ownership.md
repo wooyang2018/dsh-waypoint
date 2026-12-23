@@ -113,7 +113,7 @@
 | 文件 | 内容 | 谁读它 | 冲突面 |
 |---|---|---|---|
 | `mirrors.json` | `MirrorState`：`version`、`sessions`（`MirrorRecord`）、`workspaces`（`WorkspaceRecord`）、`testHidden` | 挂载、同步 pass、路径归属 | `lastSeq` 是重放地板；`remoteArchived` 是远端归档集合的缓存 |
-| `mirror-windows.json` | `MirrorRecord.replayWindow` 的边车（最多 `MIRROR_REPLAY_WINDOW` 对） | `#restoredMapping` | 只影响 fork 边界与压缩区间；逐对校验，落后只缩小范围 |
+| `mirror-windows.json` | 远端→本地序号表的边车（最多 `MIRROR_REPLAY_WINDOW` 对），由 `WindowsStore` 写入 | `#restoredMapping` | 只影响 fork 边界与压缩区间；逐对校验，落后只缩小范围 |
 | `hosts.json` | 主机登记与凭据 | 连接层 | 纯本地 |
 | `preferences.json` | Agent 工具开关 | 每个模型步 | 纯本地 |
 | `test-visibility.json` | 测试可见性 | 同步 pass | 纯本地，但会让镜像消失 |
@@ -127,7 +127,7 @@
 - `lastSeq` —— **唯一的持久进度声明**，且它和远端日志长度之间没有对账；
 - `localSeqAtLastSeq` —— 用来判断「记录落后于日志」还是「远端日志倒退」，没有它，一次失败的写盘会被读成发散；
 - `remoteArchived` —— 远端归档集合的**缓存**；
-- `replayWindow` —— 远端 seq → 本地 seq 的连续尾部；
+- `#replayWindows` 与运行时的 `replayWindow` —— 远端 seq → 本地 seq 的连续尾部，不写进 `mirrors.json`；
 - `updatedAt`。
 
 ### 2.3 运行时表
@@ -149,7 +149,7 @@
 
 `closedTurns` 不在这张表里：取消不合成 `turn/end`，`mirror/recovery.ts` 与 `isClosedTurnEnd` 不维护本地关过哪一轮。远端自己的 `turn/end` 就是结束。
 
-服务级另有一批表，它们的共同点是**只影响收敛过程**：`#runtimes`、`#registrations`、`#projectionLocks`、`#mirrorsInFlight`、`#pendingBlanks`、`#promotions`、`#retirements`、`#archivedNotices`、`#blankInFlight`、`#attachWarned`、`#polls`、`#internalWorkspaceDeletes`、`#localOnlyArchives`、`#localOnlyUnarchives`、`#syncQueued`、`#windowsDirty`、`#refuseRebuild`。
+服务级另有一批表，它们的共同点是**只影响收敛过程**：`#runtimes`、`#registrations`、`#projectionLocks`、`#mirrorsInFlight`、`#pendingBlanks`、`#promotions`、`#retirements`、`#archivedNotices`、`#blankInFlight`、`#attachWarned`、`#polls`、`#internalWorkspaceDeletes`、`#localOnlyArchives`、`#localOnlyUnarchives`、`#syncQueued`、`#replayWindows`、`#refuseRebuild`。
 
 两个协作者的表也在这里：`ApprovalBridge` 的 `#pendingApprovals` / `#approvingApprovals` / `#approvalStreams`，`QuestionWaits` 的等待表，`ClientClaimState` 的 `#visibleSessions`（5 秒 TTL）、`#notices`（60 秒 TTL，上限 5 条）、`#openSessions`（60 秒，上限 8 条），以及 `WorkspaceAttribution` 的 `#mintedPaths`（上限 1024）、`#sessionHosts`、`#routingMisses`（上限 512）、`#lastResolved`（5 秒 TTL）。`#lastResolved` 这条特别值得警惕：它把「最近一次 sandbox policy 解析」当成「马上要跑的 Git 命令属于哪个会话」，5 秒之外一概不认。
 
@@ -417,4 +417,3 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 - [上行事件与压缩](session-events.md) —— 两条流加一个 poll、游标推进、空洞的五种状态、序号映射为什么落盘；
 - [会话适配器](session-adapters.md) —— 命名空间分类：什么转发、什么拒绝、什么留本地；
 - [远端工作区](workspaces.md) —— 锚点、同步 pass、三种状态、移除与恢复；
-- [踩坑记录与历史决策](../contributing/pitfalls.md) —— 已经修掉的相关坑，以及被否掉的替代方案。

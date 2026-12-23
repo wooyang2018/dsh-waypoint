@@ -318,7 +318,7 @@ describe('the projection diagnostic accounts for consumed events', () => {
         {
           seq: 3,
           type: 'user/message',
-          data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+          data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
         },
       ], false, 4))
       await test.poll(parent.sessionId)

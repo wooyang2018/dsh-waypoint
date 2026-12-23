@@ -1,13 +1,11 @@
 /**
- * The replay-window sidecar.
+ * The replay-window sidecar and its write queue.
  *
  * `mirrors.json` is rewritten once per remote event: `RemoteMirrorService#saveCritical()` runs inside
  * `#followStream`, and `lastSeq` has to reach disk with the event that advanced
- * it. The replay table (`MirrorRecord.replayWindow`) is the only unbounded part
- * of that document — up to `MIRROR_REPLAY_WINDOW` pairs per Session — so keeping
- * it there turned every event into a stringify, temp write and rename of a
- * multi-megabyte file. It lives here instead, where a whole-file write is
- * merge-throttled by `RemoteMirrorService.#requestWindowsSave`.
+ * it. The replay table — up to `MIRROR_REPLAY_WINDOW` pairs per Session — is the
+ * only unbounded part of mirror state, so it lives here instead, where a
+ * whole-file write is merged and throttled by `WindowsStore.request()`.
  *
  * Staleness is safe by construction. `#restoredMapping` never trusts the table:
  * it verifies every pair against both logs — the remote event type at that
@@ -18,9 +16,8 @@
  * `mirrors.json`, written per event, so where the mirror has got to is exactly
  * as durable as it was.
  *
- * Written by `#saveCritical()` through `#requestWindowsSave`, read by `#load()` for the
- * records that carry no table of their own (a table found in `mirrors.json`
- * wins, so a file written before this split keeps working). The keys are
+ * The tables live on the mounted runtimes and are snapshotted into this class;
+ * `mirrors.json` carries no table and is never read for one. The keys are
  * `key(hostId, remoteSessionId)` from `util.ts` — the same key
  * `MirrorState.sessions` uses.
  *
@@ -29,13 +26,21 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeTextAtomic } from './atomic-write.ts'
+import { writeTextAtomic } from '../atomic-write.ts'
+
+/** The one logger method a failed sidecar write needs. */
+export interface WindowsStoreLog {
+  warn(format: string, ...args: unknown[]): void
+}
 
 /** Format version of `mirror-windows.json`; a different one is not read. */
 export const WINDOWS_VERSION = 1
 
 /** One remote→local seq table, as the file holds it. */
 export type StoredWindows = Record<string, Array<[number, number]>>
+
+/** One table as a caller hands it over: pairs need not be mutable. */
+export type ReplayTable = ReadonlyArray<readonly [remoteSeq: number, localSeq: number]>
 
 /**
  * Where a state directory keeps its replay tables.
@@ -81,6 +86,78 @@ export async function loadWindows(file: string): Promise<StoredWindows | undefin
     if (pairs.length > 0) windows[ref] = pairs
   }
   return windows
+}
+
+/**
+ * The writer for one `mirror-windows.json` file.
+ *
+ * Writes are queued so a burst of saves folds into one rewrite: at most one
+ * write is in flight, and a request that arrives while one runs marks the tables
+ * dirty and gets a trailing write once it finishes. A failed write is reported
+ * through the optional logger and never rejects: the file is advisory and the
+ * next request asks again.
+ */
+export class WindowsStore {
+  readonly #file: string
+  readonly #tables: () => Record<string, ReplayTable>
+  readonly #log: WindowsStoreLog | undefined
+  #write: Promise<void> | undefined
+  #dirty = false
+  #failing = false
+
+  /**
+   * @param file - path from {@link windowsFile}.
+   * @param tables - returns the tables to persist when a queued write runs, so a
+   *   burst of saves collapses into the newest snapshot rather than replaying
+   *   every intermediate one.
+   * @param log - receives one warning per failure streak; omitted means silent.
+   */
+  constructor(file: string, tables: () => Record<string, ReplayTable>, log?: WindowsStoreLog) {
+    this.#file = file
+    this.#tables = tables
+    this.#log = log
+  }
+
+  /** Ask for a write of the current tables; a burst folds into one trailing write. */
+  request(): void {
+    this.#dirty = true
+    if (this.#write !== undefined) return
+    this.#write = this.#drain().finally(() => {
+      this.#write = undefined
+      if (this.#dirty) this.request()
+    })
+  }
+
+  /** Wait for the write in flight and any trailing write it starts. */
+  async flush(): Promise<void> {
+    for (;;) {
+      const pending = this.#write
+      if (pending !== undefined) {
+        await pending
+        continue
+      }
+      if (!this.#dirty) return
+      this.request()
+    }
+  }
+
+  /** Write once per pending request, one write at a time. */
+  async #drain(): Promise<void> {
+    while (this.#dirty) {
+      this.#dirty = false
+      try {
+        await saveWindows(this.#file, this.#tables())
+        this.#failing = false
+      } catch (error) {
+        if (!this.#failing) {
+          this.#log?.warn('dsh-waypoint: could not persist mirror replay windows: %s', String(error))
+        }
+        this.#failing = true
+        // Do not spin on a failing destination: the next request retries.
+        this.#dirty = false
+      }
+    }
+  }
 }
 
 /**

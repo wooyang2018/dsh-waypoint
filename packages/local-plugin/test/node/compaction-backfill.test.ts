@@ -374,7 +374,7 @@ describe('compaction backfill on the replay path', () => {
       const injected = (seq: number): RawEvent => ({
         seq,
         type: 'user/message',
-        data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+        data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
       })
       test.setEventPages(parent.sessionId, stage([injected(3), injected(4)]))
       test.setSnapshot(parent.sessionId, snapshotOf([
@@ -588,7 +588,7 @@ describe('compaction backfill on the live stream path', () => {
 
 describe('proved backfilled ranges', () => {
   function runtime(overrides: Partial<ReplayState> = {}): ReplayState {
-    const record = { hostId: 'h', remoteSessionId: 'r', localSessionId: 'l', lastSeq: 0 } as never
+    const record = { hostId: 'h', remoteSessionId: 'r', localSessionId: 'l', lastSeq: 0, localSeqAtLastSeq: 0 } as never
     return {
       ...createReplayState(record),
       ...overrides,

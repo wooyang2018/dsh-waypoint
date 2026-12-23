@@ -81,7 +81,7 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 
 有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限，所以上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。脚本因此做两件事：add 本身跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s，按进程组发信号，所以 pnpm 随它一起结束，超时是 `install/plugin-add-timeout`，`exit 32`）——**这一条的上界只对装有真实 `timeout` 的宿主成立**；缺少它的宿主走直通 shim、打印 `the plugin add is unbounded`，该阶段没有上界，只剩下面这把锁的回收——而在 add 之前先看那把锁——持有者活着、命令是包管理器、锁比 10 分钟更老、且两次 CPU 采样没有变化时才判定为死锁并回收（锁的 pid 与 `run.json` 里那个 pnpm 一起停掉），否则为它等最多 60 s 后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid，pid 已经死掉的锁则直接删掉（`renderProfileLockGuard` in `packages/installer/src/profile-lock.ts`）。
 
-失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。**那张表在这里不抄一遍**——它此前抄成五项，其中 `install/profile-migrate-failed` 随 `2e75e7c` 删掉 profile 迁移之后就不存在了，于是这一页在描述一个已不存在的码。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`）；要判断某个码在不在里面，`grep` 那个常量。两条**故意不在**表上的仍然值得一提：`install/pnpm-missing` 与 `install/dsh-missing`——前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
+失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`），要判断某个码在不在里面，`grep` 那个常量。两条**故意不在**表上的仍然值得一提：`install/pnpm-missing` 与 `install/dsh-missing`——前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
 
 永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时（`#installBlocked` in `packages/local-plugin/src/service.ts`）。清掉它的只有两个动作，因为只有这两个能改变那条失败所描述的事实：**重装**（`provision`）与**成功的远端 Node.js 安装**（`installNode` 成功后，那条阻塞描述的旧运行时已经不在了）。**`connect`、`refresh` 与 `restart` 都不清**——所以"修好远端再点重连"不会让这条记录消失，卡片上仍然报原来那条原因。这是刻意的（重连不该假设远端变了），但它意味着排障顺序是「先重装或先装 Node.js」，而不是「先重连」。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
 
@@ -123,7 +123,7 @@ return [
 
 **自己退出的隧道**是最常见的故障：SSH 子进程死了，或者远端 `dsh web` 没了。`#onTunnelExit` 清掉 client 和隧道、停掉每一个已发布的端口（给一个已经断开的主机留一条转发，会让本地端口一直被占、页面一直打不开）、把 `phase` 设成 `'error'` 并带上 `ssh/tunnel-failed`，然后安排重连。
 
-**重连本身是有界的，而界是时间不是次数。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟仍是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），但停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。次数上限（`provisionRetryLimit`）随这次改动一起删掉了：它表达不了「够不够一次重启」，留着只会把一个更短的预算带到修好之后。
+**重连本身是有界的，而界是时间不是次数。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。次数没有上限（旧的 `provisionRetryLimit` 已不存在）：次数表达不了「够不够一次重启」。
 
 为什么用时间而不是次数：次数表达不了「够不够一次重启」。3 次加 1 s / 2 s / 4 s 退避是约七秒，而一台冷启动的远端 `dsh web` 要十秒左右——预算在它等的那个进程绑上端口之前就打完了。
 

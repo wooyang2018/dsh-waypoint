@@ -143,16 +143,6 @@ export function commentCitationsOf(source) {
 }
 
 /**
- * The one document that is allowed to name members which no longer exist.
- *
- * `pitfalls.md` is the repository's history page: it records fixed bugs, numbers
- * that were measured and overturned, and rejected alternatives. A member that
- * was renamed or deleted is exactly what such an entry is about, so holding this
- * page to the current vocabulary would delete the record instead of fixing it.
- */
-export const HISTORY_PAGE = 'docs/contributing/pitfalls.md'
-
-/**
  * Resolve every citation in `docs/` — and in comment lines under `packages/*\/src` —
  * against the members the packages declare.
  *
@@ -171,7 +161,6 @@ export function docSymbolProblems(root = repoRoot, documents = undefined, declar
   const texts = documents ?? documentsOf(root)
   const problems = []
   for (const [file, text] of texts) {
-    if (file.split(sep).join('/') === HISTORY_PAGE) continue
     for (const citation of citationsIn(text)) {
       if (members.has(citation.name)) continue
       problems.push(`${file}:${String(citation.line)}: cites \`#${citation.name}\`, which no package declares`)

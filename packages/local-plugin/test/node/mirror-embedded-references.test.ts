@@ -34,7 +34,7 @@ function snapshotOf(events: RawEvent[], live = false) {
 const injected = (seq: number): RawEvent => ({
   seq,
   type: 'user/message',
-  data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+  data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
 })
 
 const say = (seq: number, text: string): RawEvent => ({

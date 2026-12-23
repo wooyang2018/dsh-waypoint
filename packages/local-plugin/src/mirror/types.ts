@@ -117,21 +117,8 @@ export interface MirrorRecord {
    * the log grow past what the record accounts for, and the only durable witness
    * a mirror has — its Session log lives in memory.
    *
-   * Absent on records written before this field existed; such a record cannot be
-   * checked, so it is trusted as it stands rather than rewritten.
    */
-  localSeqAtLastSeq?: number
-  /**
-   * The tail of the remote→local seq table, as it stood at the last save.
-   *
-   * A re-attach has to place a replaying replacement, and cut a fork boundary, in
-   * the numbering of a log this process did not build. Rebuilding that table
-   * positionally (`local[i] ↔ remote[i]`) is wrong — the local log carries events
-   * the remote never sent — so the mirror keeps the table it actually recorded and
-   * verifies it against both logs before using it ({@link RemoteMirrorService.#restoredMapping}).
-   * Contiguous by construction; absent when the table had a hole.
-   */
-  replayWindow?: ReadonlyArray<readonly [remoteSeq: number, localSeq: number]>
+  localSeqAtLastSeq: number
   updatedAt: string
 }
 
@@ -499,6 +486,7 @@ export interface WorkspaceRecord {
   /**
    * The remote title this record was last seen under.
    *
+   * Present on `workspace` records; an `ungrouped` home has no remote title.
    * Only a title that actually changed on the host rewrites the local row. A
    * rename performed here sets it explicitly.
    */

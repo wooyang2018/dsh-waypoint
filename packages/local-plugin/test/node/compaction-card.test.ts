@@ -52,7 +52,7 @@ function snapshotOf(events: RawEvent[], live = false) {
 const HEAD: RawEvent = {
   seq: 0,
   type: 'user/message',
-  data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+  data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
 }
 
 function turn(turnNumber: number, at: number): RawEvent[] {

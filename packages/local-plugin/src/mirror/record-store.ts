@@ -1,24 +1,16 @@
 /**
  * The `mirrors.json` record file, and nothing else.
  *
- * Extracted from `RemoteMirrorService` because the file format had exactly two owners
- * there — `#load` and `#writeRecords` — while the class around them held 223 members.
- * The service still decides *what* to persist (which records exist, when a position
- * moved); this module decides *how*, and after this no method in the service names
- * `#state` at all.
- *
- * **Not the replay-table sidecar.** `mirror/windows-store.ts` already owns that file,
- * and it is reused rather than reimplemented: the sidecar's staleness contract
+ * **Not the replay-table sidecar.** `mirror/windows-store.ts` owns that file and
+ * its writer: the sidecar's staleness contract
  * (advisory, verified on read, `[number, number]` pairs only) is written down there
  * and a second copy would be a second set of rules. This module owns the record file's
- * temp-write-and-rename and the serialising chain; the sidecar keeps its own.
+ * serialising chain; `writeTextAtomic` owns the temp-write.
  *
  * Three properties the service relied on, preserved here:
  *
  * - **Writes are serialised through one chain**, and the chain survives a rejection so
  *   the *next* save still runs. The caller sees its own write's outcome.
- * - **`replayWindow` is stripped.** It is the only unbounded part of a record, this
- *   file is rewritten once per remote event, and the tables live in the sidecar.
  * - **The file is mode `0600`**: it carries workspace paths and Session titles.
  *
  * @module dsh-waypoint/mirror/record-store
@@ -26,7 +18,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { writeTextAtomic } from './atomic-write.ts'
+import { writeTextAtomic } from '../atomic-write.ts'
 
 /** Where a load ended up, so the owner can tell "first run" from "unreadable". */
 export interface MirrorRecordLoad<T> {
@@ -55,15 +47,6 @@ export type MirrorRecordsSnapshot = Readonly<Record<string, unknown>>
 export interface MirrorRecordStoreOptions {
   /** Directory holding the record file. */
   readonly stateDir: string
-  /**
-   * Run before each write, so the caller can refresh what it is about to serialise.
-   *
-   * This is the one piece of the service that would otherwise have had to move here,
-   * and it moved as a callback instead: the replay tables live on the records, so a
-   * save has to snapshot them first. As a callback the store stays ignorant of mirror
-   * state and the service keeps the decision.
-   */
-  readonly beforeWrite?: () => void
 }
 
 /** The record file this module owns. */
@@ -171,8 +154,7 @@ export class MirrorRecordStore {
    *   keeps running for the next caller.
    */
   async write(snapshot: MirrorRecordsSnapshot): Promise<void> {
-    this.#options.beforeWrite?.()
-    const text = `${JSON.stringify(snapshot, (key, value) => (key === 'replayWindow' ? undefined : value), 2)}\n`
+    const text = `${JSON.stringify(snapshot, null, 2)}\n`
     const task = this.#saveQueue.then(async () => {
       await writeTextAtomic(this.recordPath, text, 0o600)
     })

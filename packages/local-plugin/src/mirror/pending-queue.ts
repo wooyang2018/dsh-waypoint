@@ -12,8 +12,7 @@
  * package, and a queue that reads a host and translates its refusals is a
  * self-contained job with nothing of the state machine in it. That — "it has its
  * own state machine and can be tested on its own" — is the test for whether a
- * split is worth making; no check counts coupling, because the four that tried
- * were deleted (see `docs/contributing/pitfalls.md`, "计量类预算全部拆除").
+ * split is worth making.
  *
  * @module dsh-waypoint/mirror/pending-queue
  */

@@ -147,6 +147,6 @@ export function spanInsideWindow(runtime: ReplayState, event: RemoteSessionEvent
  * @param record - the persisted mirror record.
  * @param session - its live local Session.
  */
-export function markPlaced(record: { localSeqAtLastSeq?: number }, session: { readonly seq: number }): void {
+export function markPlaced(record: { localSeqAtLastSeq: number }, session: { readonly seq: number }): void {
   record.localSeqAtLastSeq = session.seq
 }

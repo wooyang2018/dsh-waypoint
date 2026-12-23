@@ -51,9 +51,9 @@
 | 被远端拒绝的模型选择在镜像会话的选择器里显示本地化提示且不记录 | **已覆盖，`native3` 上实测通过** | `session-model-refused-ui`：先取远端目录，再用 `host.model-source` 把主机切到本地代理（目录变成只含注入的 `acceptance-local` provider），在旧目录仍显示时点一个旧的 provider/model 行；主机拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。场景跑在 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 和 `ACCEPTANCE_LOCAL_MODEL_KEY`（仅用于目录，不发起调用）。触发器文案不动由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由，见 [pitfalls.md](pitfalls.md#为测试加一条让这条路由失败的注入) |
+| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由 |
 | 断连时的取消归档失败关闭 | 已覆盖（服务层） | `session-archive-remote-first` 的 `keeps a disconnected host’s Session archived`；UI 那一半没有单独场景，因为它是同一条快捷键的反向动作 |
-| 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3`。修复前同一场景停在 `eventCount: 3`、`attachmentParts: 0`；根因与两处修复见 [pitfalls.md](pitfalls.md#一个只被本地一侧证伪过的缺陷根因在选错了模型而不在转发) |
+| 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
 | 选中的模型确实随第一条提示被转发 | 已覆盖 | `session-model-first-turn`（非空 `model/selection` + `promptCount` 递增） |
@@ -156,4 +156,4 @@
 - `contributing/acceptance.md` 回答「怎么跑、怎么读、怎么加一个场景」；**这里**回答「哪些行为今天没有机器证据」。一条待办关闭时删行；一条覆盖缺口被覆盖时，把它从缺口列表移到覆盖归属表。
 - 如果一条待办曾是一个机制页上的断言，关闭时改那里。
 
-相关页：[acceptance.md](acceptance.md)（怎么跑验收、怎么加一个场景）、[development.md](development.md)（本地测试与构建）、[pitfalls.md](pitfalls.md)（已经修掉的坑与明知的未做项——那些**不是**待办，别在这里重开）、[architecture.md](../internals/architecture.md)（边界与决定的出处）。
+相关页：[acceptance.md](acceptance.md)（怎么跑验收、怎么加一个场景）、[development.md](development.md)（本地测试与构建）、[architecture.md](../internals/architecture.md)（边界与决定的出处）。

@@ -43,7 +43,7 @@
 
 Host 自带右栏文件面板（`@deepseek-ai/dsh-client-ui-sidebar-files`，**Workspace files** 页面）。它通过 `remote.workspaceFiles.list(sessionId, path)` 读一个会话的树，通过 `read`/`stat`/`readBytes` 预览，通过 `search` 搜索，通过 `changes` 跟随外部变化——从不经过 `node:fs`。因为镜像会话的 cwd 是**空的本地锚点**，那个面板本来会显示一棵空树；§1 的适配器才是让它去浏览远端工作区的东西。没有任何第三方侧栏插件参与。
 
-这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理（那条路已经走过并删掉了，见 [pitfalls.md](../contributing/pitfalls.md#浏览器侧再拦一层文件代理)）：
+这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理：
 
 **Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，不是挂载时解析一次。**
 
@@ -135,7 +135,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 ## 4. 终端
 
-终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：构建期 fork 客户端产物并禁用那一行的做法已经删掉，它让一次加载失败有机会让 Host 完全没有终端服务（[pitfalls.md](../contributing/pitfalls.md#构建期-fork-客户端产物)）。
+终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：构建期 fork 客户端产物会让一次加载失败有机会让 Host 完全没有终端服务。
 
 `installRemoteTerminalController` 每会话重定向网关的**全部终端方法**——清单是 `PATCHED_TERMINAL_METHODS` 那个字面量，不是这里的一个数字：DSH 每加一个终端方法，数字就过时一次，而 `remote-terminal-controller.test.ts` 拿这份清单和 Host 自己生成的 typert 面对比，漏一个就红。其中绝大多数映射到 `RemoteTerminals`，剩下的见[下面那张表](#每会话映射答不了的四个方法)；`RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）通过隧道的 `/terminals/*` 驱动远端 PTY。PTY 本身活在 agent 进程里：`packages/remote-agent/src/pty.ts` 加载 `@lydell/node-pty`（一个可选依赖，为 Linux x64/arm64 与 macOS 带预编译二进制），`RemoteTerminalManager.create` 直接 fork 登录 shell，所以没有 helper 程序、解释器或额外的控制描述符。这带来一个前提：主机平台需要有预编译二进制。没有的话，安装与会话照样工作，只有 **New terminal**（新建终端）失败，并给出一个点名平台的错误。
 

@@ -103,15 +103,14 @@ describe('docSymbolProblems', () => {
     assert.deepEqual(problems, [])
   })
 
-  it('exempts the history page, which records names that no longer exist', () => {
-    // The whole point of that entry is that the member was deleted, so holding
-    // it to the current vocabulary would delete the record instead of the bug.
+  it('holds every collected document to the current vocabulary', () => {
     const problems = docSymbolProblems(
       '/nonexistent',
-      new Map([['docs/contributing/pitfalls.md', 'The deleted `#gone` did this.']]),
+      new Map([['docs/contributing/open-items.md', 'The deleted `#gone` did this.']]),
       new Set(),
     )
-    assert.deepEqual(problems, [])
+    assert.equal(problems.length, 1)
+    assert.match(problems[0] ?? '', /open-items\.md:1: cites `#gone`/u)
   })
 })
 

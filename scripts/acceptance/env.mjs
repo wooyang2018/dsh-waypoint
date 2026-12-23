@@ -5,8 +5,7 @@
  * already failed in that shape, and the failure looked like a plugin bug:
  *
  * - a profile installed with `npm install` instead of pnpm makes **every**
- *   Session resume fail with a duplicate `deployment:persona-prefix`
- *   (docs/contributing/pitfalls.md "手工装的远端 profile 让每次 resume 都失败");
+ *   Session resume fail with a duplicate `deployment:persona-prefix`;
  * - two `dsh web` processes sharing one `DSH_HOME` overwrite each other's
  *   `agent.json`, so discovery reports a port whose owner has just exited —
  *   observed on the first real host this harness touched;

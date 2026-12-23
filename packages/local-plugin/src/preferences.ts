@@ -14,9 +14,9 @@
  * @module dsh-waypoint/preferences
  */
 
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { chmod, mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { writeTextAtomic } from './atomic-write.ts'
 import {
   AGENT_TOOL_GROUP_ORDER,
   AGENT_TOOL_SETTINGS_DEFAULT,
@@ -161,9 +161,6 @@ export class PreferencesStore {
     const existed = await stat(directory).then(() => true, () => false)
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (!existed) await chmod(directory, 0o700).catch(() => undefined)
-    const temp = `${this.file}.${randomUUID()}.tmp`
-    await writeFile(temp, `${JSON.stringify(document, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    await chmod(temp, 0o600)
-    await rename(temp, this.file)
+    await writeTextAtomic(this.file, `${JSON.stringify(document, null, 2)}\n`, 0o600)
   }
 }

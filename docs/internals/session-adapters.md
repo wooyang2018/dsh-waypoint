@@ -160,7 +160,7 @@
 
 那次准入发生在 `sessionController.prompt` **之前**，而后者才是 resume 一个还没人打开的会话的那一步。所以在准入时刻，一个冷会话没有活的 Agent，而读 `ctx.agents.get()`——一次同步表查找——会答回 `undefined`，于是整条提示以 `session/not-live` 被拒绝，尽管下一步马上就要唤醒它。文本提示不受影响，因为它们在那同一步之前不需要 Agent，所以故障表现为"文字能过、文件不能过"。准入现在走 `fileUploads.uploadStream`，它接一个会话 id 并自己解析 Agent，未命中时经控制器注册的解析器 resume。一条路径同时服务冷会话与热会话。
 
-同一个顺序约束对任何附件入口都成立：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"（[pitfalls.md](../contributing/pitfalls.md#附件准入发生在-resume-之前)）。
+同一个顺序约束对任何附件入口都成立：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"。
 
 两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——缺少该能力的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
 
@@ -276,7 +276,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 认领之后：两处都显示，先答者胜
 
-那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以认领后的请求总是两侧同时显示、先答者胜；`dualAnswer` 已删除，没有独占档，也不按"此刻有没有浏览器"决定是否双发。
+那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以认领后的请求总是两侧同时显示、先答者胜；没有独占档，也不按"此刻有没有浏览器"决定是否双发。
 
 `packages/remote-agent/src/fanout.ts` 是审批桥与提问桥共用的双发原语（`raceLocalAndRemote`），两侧只在本地委托/远端否决的判定与胜出后的清理回调上不同，它依赖三个容易被改坏的点：
 
@@ -441,7 +441,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这张表分类的是 **Remote 命名空间**：一个镜像会话经 Host 的 Typert Gateway 能到达什么。那不是一个镜像触碰的全部表面。门面 Agent 活在**这个**进程里，所以任何接受 `Agent` 或 `Session` 并往里写东西的服务都能被**进程内**调用，根本不经过 Gateway——而一张线上名字的表既不能路由那些调用、也不能证明它们被路由了。
 
-一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面（`grep -c '^### 缺口' docs/internals/session-adapters.md` 是这项的唯一权威，下文不写死数字）。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
+下面六个表面（`grep -c '^### 缺口' docs/internals/session-adapters.md` 是这项的唯一权威，下文不写死数字）中，前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
 
 ### 缺口一：生成续写能到达宿主机
 
@@ -481,7 +481,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 `desktopFiles.open` 不能用**这台** Host 的文件系统校验一条镜像路径，再把它交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。`desktopFiles.applications` 同样：给它一个本机没有的路径，或者恰巧同名的本机文件，只能得到错误的关联列表。两个方法都答同一个点名宿主机的 `RemoteError`（`gateway/bad-request`，形如 `"<path>" lives on <host>; open it there`），并且原生的 `openPath`/`revealPath`/`fileApplications` **一次都不调用**；`applications` 不再以空数组作答，因为空列表会被界面读成「没有关联应用」，而不是「这个文件在另一台机器上」。
 
-**现在的实现**：`installMirroredPathOpening`（`packages/local-plugin/src/remote/namespaces.ts`）由 `index.ts` 挂在 host 级 `desktopFiles` 服务上（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`，`open(request, signal)` 与 `applications(request, signal)` 都是两参异步 Remote）。归属判定是 `mirror/path-owner.ts` 的 `attributeRemotePath` 加 `mirroredPathWorld`：镜像锚点及其下路径由 `remoteFileContext` 判给所属主机，远端绝对路径按 `['claims','provenance']` 判给声明它的主机或产出它的主机，歧义用通用措辞 `a mirrored host`——与 `fs`/`subprocess`/`workingDirectory` 同一套规则，不再单独维护一份简化版。路径仍然本机时原样透传原方法（不复制其校验或业务逻辑）。`patch-contract.ts` 的 `REQUIRED_DESKTOP_FILE_METHODS` 与 `DESKTOP_FILE_SIGNATURES` 对照 pinned `DesktopFiles.prototype` 检查，名称缺失或形状变动时打 warn 并整体跳过安装，不抛错。旧的 `sessionController.openWorkspacePath`/`workspacePathApplications` 兼容层已删除——被 pin 的 `sessionController` 根本没有这两个方法，保留它是死代码；`remote.directoryPicker`、`desktopFiles.canOpen`/`hostDesktop` 都是本机能力或本地选择，不是路径动作，不在这个适配器的范围里。
+`installMirroredPathOpening`（`packages/local-plugin/src/remote/namespaces.ts`）由 `index.ts` 挂在 host 级 `desktopFiles` 服务上（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`，`open(request, signal)` 与 `applications(request, signal)` 都是两参异步 Remote）。归属判定是 `mirror/path-owner.ts` 的 `attributeRemotePath` 加 `mirroredPathWorld`：镜像锚点及其下路径由 `remoteFileContext` 判给所属主机，远端绝对路径按 `['claims','provenance']` 判给声明它的主机或产出它的主机，歧义用通用措辞 `a mirrored host`——与 `fs`/`subprocess`/`workingDirectory` 同一套规则。路径仍然本机时原样透传原方法（不复制其校验或业务逻辑）。`patch-contract.ts` 的 `REQUIRED_DESKTOP_FILE_METHODS` 与 `DESKTOP_FILE_SIGNATURES` 对照 pinned `DesktopFiles.prototype` 检查，名称缺失或形状变动时打 warn 并整体跳过安装，不抛错。`remote.directoryPicker`、`desktopFiles.canOpen`/`hostDesktop` 都是本机能力或本地选择，不是路径动作，不在这个适配器的范围里。
 
 它是**按路径寻址的 host 级**边界适配器，和 `workspaceFiles`、`terminal` 一样由 `index.ts` 的 `inject` 表安装，不进入 `MIRRORED_NAMESPACE_POLICY` 的 Agent/Session 计数表（`desktopFiles` 的方法不接受 Session，镜像门面也触不到它）。
 

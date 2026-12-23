@@ -208,4 +208,4 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 这一页只写可执行的动作，不记版本之间的对照数字：CHANGELOG 留着每次发布的摘要。
 
-相关页：[development.md](development.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)、[pitfalls.md](pitfalls.md)
+相关页：[development.md](development.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)

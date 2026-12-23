@@ -20,9 +20,8 @@
  * The third rule is about what a fault is *not*: it has to be something that can
  * really happen to the host, not a failure manufactured inside the product for the
  * test's benefit. A restart killed from outside and a connection the user dropped
- * are both real; "make this route fail" is not, and `fault.fail-route` was
- * rejected on exactly that ground (`docs/contributing/pitfalls.md`). What replaced
- * it is `host.disconnect` / `host.connect`: the same refusals a user meets when
+ * are both real; "make this route fail" is not. What a fault uses instead is
+ * `host.disconnect` / `host.connect`: the same refusals a user meets when
  * their host is down, produced by taking it down.
  *
  * @module scripts/acceptance/verbs/fault-verbs

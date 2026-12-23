@@ -51,7 +51,7 @@ const end = (turn: number, seq: number): RawEvent => ({ seq, type: 'turn/end', d
 const injected = (seq: number): RawEvent => ({
   seq,
   type: 'user/message',
-  data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+  data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
 })
 
 /** The remote compaction transaction's opening bracket; replayed as bookkeeping. */
@@ -243,7 +243,7 @@ describe('compaction in a mirrored Session', () => {
       const local = test.local.snapshotEvents()
       assert.equal(
         local.some(event => event.type === 'user/message'
-          && (event.data as { source?: { kind?: string } }).source?.kind === 'instructions'),
+          && (event.data as { source?: { kind?: string } }).source?.kind === 'agent-instructions'),
         false,
         'the preamble proves the two logs are offset',
       )

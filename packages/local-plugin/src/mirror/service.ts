@@ -26,9 +26,7 @@
  * each names at most three private fields but calls six to twelve named steps.
  * When adding to one, add a step rather than an inline branch: the length is a
  * surrogate for "a decision sequence rendered as inline branches", which is the
- * thing to avoid. No check measures it — the budgets that tried to were deleted
- * for reasoning about TypeScript with a regex (see
- * `docs/contributing/pitfalls.md`, "计量类预算全部拆除").
+ * thing to avoid.
  *
  * @module dsh-waypoint/mirror
  */
@@ -114,7 +112,7 @@ import { PendingQueueBridge } from './pending-queue.ts'
 import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq, readAllBytes } from './util.ts'
-import { loadWindows, saveWindows, windowsFile } from './windows-store.ts'
+import { WindowsStore, loadWindows, windowsFile, type StoredWindows } from './windows-store.ts'
 import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
   agentPresetState,
@@ -1424,17 +1422,16 @@ export class RemoteMirrorService {
    * the *content* is a mirror decision; the file is not.
    */
   readonly #records$: MirrorRecordStore
+  /** The `mirror-windows.json` sidecar owner; see mirror/windows-store.ts. */
+  readonly #windows: WindowsStore
   /**
-   * The replay-window write in flight, if any.
+   * The replay tables in memory, keyed like `#state.sessions`.
    *
-   * `mirror-windows.json` is written whole, so a rewrite per remote event would
-   * only move the amplification out of `mirrors.json`. One write runs at a
-   * time and a request that arrives meanwhile is folded into a trailing write;
-   * see {@link #requestWindowsSave}.
+   * `mirrors.json` carries no table. A mounted mirror's table is derived from
+   * `runtime.replay.remoteToLocalSeq` on every save; an unmounted record keeps
+   * the table it was loaded with so a save cannot drop it.
    */
-  #windowsWrite: Promise<void> | undefined
-  /** A window write was asked for while one was already in flight. */
-  #windowsDirty = false
+  #replayWindows: StoredWindows = {}
   /**
    * The ceiling on polls in flight, shared by every mirror in this process.
    *
@@ -1504,13 +1501,14 @@ export class RemoteMirrorService {
     this.#recordWriter = recordWriter
     this.#dshHome = dshHome
     this.#claims = new ClientClaimState({ clock })
-    // The record file's owner. `beforeWrite` is the one thing this class keeps: the
-    // replay tables live on the records, so a save has to snapshot them first, and
-    // that is a mirror decision rather than a file-format one.
-    this.#records$ = new MirrorRecordStore({
-      stateDir: config.stateDir,
-      beforeWrite: () => this.#rememberReplayWindows(),
-    })
+    // The record file's owner. The replay tables have their own sidecar owner;
+    // neither file knows the other's format.
+    this.#records$ = new MirrorRecordStore({ stateDir: config.stateDir })
+    this.#windows = new WindowsStore(
+      windowsFile(config.stateDir),
+      () => this.#windowsSnapshot(),
+      this.#log,
+    )
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` plus the two seams that default,
     // so every fixture that calls it keeps working without naming a clock or a
@@ -1659,7 +1657,6 @@ export class RemoteMirrorService {
     this.#selectionOff = () => { offSelection(); offCreated(); offDisposed(); offPreStep() }
     await loaded
     if (this.#disposed) return
-    await this.#archiveRemovedSessions()
     if (!this.#config.mirrorRemote) return
     // Catalog reconciliation is much less urgent than event delivery.
     this.#timer = setInterval(() => { void this.sync() }, Math.max(5_000, this.#config.mirrorPollMs * 4))
@@ -1711,9 +1708,8 @@ export class RemoteMirrorService {
     }))
     if (!this.#refuseRebuild) await this.#saveCritical()
     // The record file is what recovery depends on; the tables are advisory and
-    // written through a merged, fail-soft queue, so they are flushed after it
-    // rather than with it.
-    await this.#flushWindowsSave()
+    // written through their own fail-soft queue, so they flush after it.
+    await this.#windows.flush()
   }
 
   /** Reconcile connected hosts with the local workspace/session catalog. */
@@ -1979,6 +1975,9 @@ export class RemoteMirrorService {
       return
     }
     this.#sessionRows = Object.fromEntries(survivors)
+    for (const ref of Object.keys(this.#replayWindows)) {
+      if (this.#sessionRows[ref] === undefined) delete this.#replayWindows[ref]
+    }
     this.#log.warn(
       'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
       removed,
@@ -2651,9 +2650,8 @@ export class RemoteMirrorService {
   /**
    * Move one mirror record to the title that now matches its host.
    *
-   * `remoteTitle` is the drift alarm: it is absent on records written before this
-   * field existed, so those are left alone, and a user's local rename never
-   * rewrites it — only a title that actually changed on the host does.
+   * `remoteTitle` is the drift alarm, and a user's local rename never rewrites
+   * it — only a title that actually changed on the host does.
    * @param record - mirror record to retitle.
    * @param hostId - host owning the workspace.
    * @param remoteTitle - title the host now reports.
@@ -5035,6 +5033,7 @@ export class RemoteMirrorService {
       }
       await this.#archive(record.localSessionId as SessionId)
       delete this.#sessionRows[ref]
+      delete this.#replayWindows[ref]
       changed = true
     }
     if (!changed) return
@@ -5144,15 +5143,12 @@ export class RemoteMirrorService {
     }
     if (existing !== undefined) {
       if (this.#workspaceRemoved(existing)) return undefined
-      if (existing.remoteRoot === undefined) {
+      if (existing.remoteRoot !== remote.path) {
         existing.remoteRoot = remote.path
         await this.#saveCritical()
       }
-      // Only a title that changed on the host rewrites the local row. Records
-      // written before `remoteTitle` existed have none, so a user's local rename
-      // of such a row survives until they rename it here (which records the
-      // remote title and re-arms this check).
-      if (existing.remoteTitle !== undefined && existing.remoteTitle !== remote.title) {
+      // Only a title that changed on the host rewrites the local row.
+      if (existing.remoteTitle !== remote.title) {
         await this.#retitleWorkspace(existing, host.id, remote.title)
       }
       if (existing.localWorkspaceId !== undefined) {
@@ -7536,7 +7532,6 @@ export class RemoteMirrorService {
    */
   #transcriptBeyondRecord(record: MirrorRecord, session: Session): number | undefined {
     const placed = record.localSeqAtLastSeq
-    if (placed === undefined) return undefined
     if (session.seq <= placed) return undefined
     for (const event of session.snapshotEvents()) {
       if (event.seq < placed) continue
@@ -7582,7 +7577,7 @@ export class RemoteMirrorService {
     session: Session,
     snapshot: SessionSnapshot,
   ): { mapping: Map<number, number>; window: { first: number; last: number } } | undefined {
-    const pairs = record.replayWindow
+    const pairs = this.#replayWindows[key(record.hostId, record.remoteSessionId)]
     if (pairs === undefined || pairs.length === 0) return undefined
     const remoteType = new Map<number, string>()
     for (const event of snapshot.events) remoteType.set(event.seq, event.type)
@@ -7624,19 +7619,15 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Store each live runtime's replay table on its record, for the next mount.
-   *
-   * Called from {@link #save} rather than from every advance: the table is only
-   * read when a re-attach has no runtime of its own. The record is now the
-   * in-memory home of the table — `#requestWindowsSave` snapshots these records
-   * into `mirror-windows.json` — so refreshing here is what keeps that file, a
-   * same-process `#restoredMapping`, and a later mount agreeing on one table.
+   * Refresh each live runtime's replay table in memory, for the sidecar and the
+   * next mount. An unmounted record keeps the table it was loaded with.
    */
   #rememberReplayWindows(): void {
     for (const runtime of this.#runtimes.values()) {
+      const ref = key(runtime.record.hostId, runtime.record.remoteSessionId)
       const pairs = replayWindowPairs(runtime.replay.remoteToLocalSeq, MIRROR_REPLAY_WINDOW)
-      if (pairs === undefined) delete runtime.record.replayWindow
-      else runtime.record.replayWindow = pairs
+      if (pairs === undefined) delete this.#replayWindows[ref]
+      else this.#replayWindows[ref] = pairs
     }
   }
 
@@ -9389,19 +9380,6 @@ export class RemoteMirrorService {
     return this.#localOnlyUnarchives.has(localSessionId)
   }
 
-  /** Repair sessions left orphaned by removals persisted before archival existed. */
-  async #archiveRemovedSessions(): Promise<void> {
-    const archived = new Set(this.#workspaceRegistry.archivedSessionIds)
-    for (const record of Object.values(this.#workspaceRows)) {
-      if (!record.removed) continue
-      for (const session of Object.values(this.#sessionRows)) {
-        if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
-        const id = session.localSessionId as SessionId
-        if (!archived.has(id)) await this.#archive(id)
-      }
-    }
-  }
-
   #anchorFor(workspace: Workspace): string {
     for (const record of Object.values(this.#workspaceRows)) {
       if (record.localWorkspaceId === String(workspace.id)) return record.anchor
@@ -9475,10 +9453,14 @@ export class RemoteMirrorService {
       workspaces: loaded.records.workspaces as MirrorState['workspaces'],
       testHidden: loaded.records.testHidden as MirrorState['testHidden'],
     }
-    // New writes keep replay tables in their sidecar only. `#adoptWindows`
-    // reads that file, while preserving a legacy embedded table already present
-    // on a record loaded from an older `mirrors.json`.
-    await this.#adoptWindows()
+    // Replay tables live in `mirror-windows.json`, never in `mirrors.json`.
+    const windows = await loadWindows(windowsFile(this.#config.stateDir))
+    if (windows !== undefined) {
+      for (const ref of Object.keys(this.#sessionRows)) {
+        const pairs = windows[ref]
+        if (pairs !== undefined) this.#replayWindows[ref] = pairs
+      }
+    }
   }
 
   /**
@@ -9639,108 +9621,26 @@ export class RemoteMirrorService {
     // over. Disposal and every critical save share this guard; a successful
     // version discard leaves the flag false and writes the new document normally.
     if (this.#refuseRebuild) return
-    // Refresh the in-memory records first: `#restoredMapping` in THIS process reads
-    // the table off the record, and `#requestWindowsSave` below snapshots the records
-    // into the sidecar.
+    // Refresh the in-memory tables first, then let the record file and the sidecar
+    // write independently.
     this.#rememberReplayWindows()
-    // The sidecar request goes out *before* awaiting the record write, in this order
-    // and not the other one. It used to be issued between queueing the record write
-    // and awaiting it, which is what lets the two files be written concurrently; the
-    // first version of this extraction moved it after the `await` and the replay table
-    // then never reached disk for a save that followed a mount, because the request
-    // was issued against a snapshot taken after the caller had already read the file.
     const written = this.#records$.write(this.#document as unknown as MirrorRecordsSnapshot)
-    this.#requestWindowsSave()
+    this.#windows.request()
     await written
   }
 
   /**
    * The replay tables the sidecar should hold, keyed like `#state.sessions`.
    *
-   * Read off the records rather than off `#runtimes`: a Session this process has
-   * not mounted keeps the table it was loaded with, and writing only the live
-   * runtimes would drop every unmounted mirror's table at the next save. The
+   * A Session this process has not mounted keeps the table it was loaded with;
    * live ones were just refreshed by {@link #rememberReplayWindows}.
    */
-  #windowsSnapshot(): Record<string, ReadonlyArray<readonly [number, number]>> {
-    const windows: Record<string, ReadonlyArray<readonly [number, number]>> = {}
-    for (const [ref, record] of Object.entries(this.#sessionRows)) {
-      const pairs = record.replayWindow
+  #windowsSnapshot(): StoredWindows {
+    const windows: StoredWindows = {}
+    for (const ref of Object.keys(this.#sessionRows)) {
+      const pairs = this.#replayWindows[ref]
       if (pairs !== undefined && pairs.length > 0) windows[ref] = pairs
     }
     return windows
-  }
-
-  /**
-   * Give load-time records the tables their sidecar holds.
-   *
-   * A table already on the record wins: a `mirrors.json` written before the
-   * tables moved still carries them, and that file describes the same moment
-   * the record does. A missing sidecar simply leaves records without a table,
-   * which every reader already treats as "nothing can be proved".
-   */
-  async #adoptWindows(): Promise<void> {
-    const windows = await loadWindows(windowsFile(this.#config.stateDir))
-    if (windows === undefined) return
-    for (const [ref, record] of Object.entries(this.#sessionRows)) {
-      if (record.replayWindow !== undefined) continue
-      const pairs = windows[ref]
-      if (pairs !== undefined) record.replayWindow = pairs
-    }
-  }
-
-  /**
-   * Ask for a write of the replay-window sidecar.
-   *
-   * Called from every {@link #save}, which runs once per remote event. A whole
-   * rewrite per event would just move the write amplification to another file,
-   * so at most one write is in flight: a request that arrives while one runs
-   * only marks the tables dirty, and the running loop writes again once it is
-   * done — a trailing write that folds the whole burst into one file. The file
-   * is advisory (`#restoredMapping` verifies every pair it reads), so a failure
-   * is a warning and nothing else; the next `#requestWindowsSave` asks again.
-   */
-  #requestWindowsSave(): void {
-    if (this.#refuseRebuild) return
-    this.#windowsDirty = true
-    if (this.#windowsWrite !== undefined) return
-    this.#windowsWrite = this.#drainWindowsSave().finally(() => {
-      this.#windowsWrite = undefined
-      // A request can land between the loop's last check and this callback. It
-      // saw a write in flight and only set the flag, so start one now: without
-      // this the last request of a burst would wait for the next event.
-      if (this.#windowsDirty) this.#requestWindowsSave()
-    })
-  }
-
-  /** Write the window file until no request is pending, one write at a time. */
-  async #drainWindowsSave(): Promise<void> {
-    while (this.#windowsDirty) {
-      this.#windowsDirty = false
-      try {
-        await saveWindows(windowsFile(this.#config.stateDir), this.#windowsSnapshot())
-      } catch (error) {
-        // Not a correctness dependency: a stale table only narrows what a fork
-        // or a replacement can be proved against, and that refusal exists.
-        this.#log.warn(
-          'dsh-waypoint: could not persist mirror replay windows: %s',
-          String(error),
-        )
-        return
-      }
-    }
-  }
-
-  /** Wait for the window write in flight and any trailing write it starts. */
-  async #flushWindowsSave(): Promise<void> {
-    for (;;) {
-      const pending = this.#windowsWrite
-      if (pending !== undefined) {
-        await pending
-        continue
-      }
-      if (!this.#windowsDirty) return
-      this.#requestWindowsSave()
-    }
   }
 }

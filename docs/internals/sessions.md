@@ -48,7 +48,7 @@
 | `remoteArchived` | 宿主机说这个会话已归档 | `#sendPrompt` 的本地拒绝、可见性通知 |
 | `localSeqAtLastSeq` | `lastSeq` 上次推进时本地日志多长 | `#transcriptBeyondRecord`（记录落后那一态） |
 
-`mirrors.json` 与 `mirror-windows.json` 的分工就是从这个表来的：`lastSeq` 必须与推进它的那条事件一起落盘，所以它在主文件里；而重放表是唯一会增长的字段，把它搬出去才让"每条事件一次整文件重写"不再昂贵。
+`mirrors.json` 与 `mirror-windows.json` 的分工就是从这个表来的：`lastSeq` 必须与推进它的那条事件一起落盘，所以它在主文件里；而重放表是唯一会增长的字段，它由 `WindowsStore` 独立落盘，所以"每条事件一次整文件重写"不昂贵。
 
 **上面这张表只是本地状态的一部分。** 影子会话在这台机器上还留着更多东西——日志、磁盘、内存、以及**有意只属于本机**的那一类——而「哪些该随远端重建、哪些不该」是一条会反复被问到的判据（它和「这个值为什么和远端不一样」是同一个问题）。完整的盘点、两条公理、六类冲突来源，以及新增状态时该问什么，在 [local-state-ownership.md](local-state-ownership.md)；**给镜像加任何本地状态之前读那一页**，因为加错一个字段不会报错，只会在某次重建之后安静地消失。
 
@@ -115,7 +115,7 @@
 
 `MirrorAgent` 这个接口还有几个成员（`runMaintenance`、`options`、`scope`、`ctx`），它们都在构造时一次给定，门面不做转发：`scope` 由 `createScope(agentScopeContext(ctx), this)` 造，`options` 是 `#sendPrompt` 会就地更新的那个对象（所以模型选择可以在一次提示之后被丢掉而不必重建 Agent），而 `runMaintenance` 拿到一个从不触发的 `AbortController`——维护任务在远端是远端自己的事，本地给一个空信号比伪造一个可取消的句柄更诚实。
 
-`agentScopeContext` 取的是 DSH `AgentLoop` 服务的上下文——原生 Agent 的 scope 也从这里派生。门面因此继承与原生 Agent 相同的依赖表（`tools`、`systemPrompt`、`llm`、`sessionProjections`、`sessionData`、`agents`、`sessions`），而不是本插件较窄的 `inject` 列表；插件根 `inject` 声明 `agentLoop` 以保证首个门面创建前该服务已就绪。DSH 内置监听器会在 `agent/created` 或 `tools/change` 时读取 `agent.ctx.tools`（Timeline 会对注册表里每个 Agent 调 `agent.ctx.tools.restrict`），缺了它就会抛 `cannot get property "tools" without inject` 并否决新建会话（见 [pitfalls](../contributing/pitfalls.md)）。
+`agentScopeContext` 取的是 DSH `AgentLoop` 服务的上下文——原生 Agent 的 scope 也从这里派生。门面因此继承与原生 Agent 相同的依赖表（`tools`、`systemPrompt`、`llm`、`sessionProjections`、`sessionData`、`agents`、`sessions`），而不是本插件较窄的 `inject` 列表；插件根 `inject` 声明 `agentLoop` 以保证首个门面创建前该服务已就绪。DSH 内置监听器会在 `agent/created` 或 `tools/change` 时读取 `agent.ctx.tools`（Timeline 会对注册表里每个 Agent 调 `agent.ctx.tools.restrict`），缺了它就会抛 `cannot get property "tools" without inject` 并否决新建会话。
 
 **只实现 UI 会调用的方法**这条原则的判据是具体的：凡是"本地侧必须有一份答案才能渲染"的，门面要答；凡是"答案只在远端才有意义"的，门面要么返回一个诚实的空值（`model.current()`），要么把调用转给镜像服务（`send`/`steer`/`cancel`）。前者对应 `undefined`，后者对应 `#sendPrompt`。没有第三种情况——第三种会是"本地猜一个答案"，而那种答案在本页里反复出现为 bug 的来源。
 

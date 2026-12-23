@@ -488,7 +488,7 @@
   a *false pass* the agent would have had to advertise the capability: a name in `hostInfo`, in the protocol
   table and in the export-inventory gate. `host.disconnect` / `host.connect` cost none of that: every forwarded
   operation already checks the connection first, so the refusal is the product's own. See
-  `docs/contributing/acceptance.md` and `docs/contributing/pitfalls.md`, under "被否掉的替代方案".
+  `docs/contributing/acceptance.md`.
 
 - **A draft's permission preset, approval policy and model pick are recorded on the draft, not written into its
   log.** All three used to be appended to the blank Session's own log, on the argument that no remote Session
@@ -1063,8 +1063,8 @@
   where the person works, and `ui.composer` plus the existing `session.snapshot` fold the verdict. The
   shipped page `docs/internals/desktop-vs-web.md` is gone too: its capability table moved to
   [adapting-to-dsh-releases.md §7](docs/contributing/adapting-to-dsh-releases.md), where it is
-  re-checked on every baseline move because the facts live in `app.asar`, and its traps joined
-  [pitfalls.md](docs/contributing/pitfalls.md). What remained became executable instead of prose.
+  re-checked on every baseline move because the facts live in `app.asar`. What remained became
+  executable instead of prose.
 
 ### Fixed
 

@@ -182,7 +182,7 @@ runtime.record.lastSeq = event.seq + 1
 ### 三个远端失败场景要分开记
 
 - **冷会话不能跟随。** 远端 `assertCanFollow` 只接受内存中活着的会话（`session/not-live`），所以镜像对已结束的会话只靠轮询追平，追平后由 `#settleColdRemote` 按本地 `turnBoundaryState` 的 `openTurnStartSeq` 是否为空判断：投影说没有开着的轮次才置 `running` 假并最终停掉跟随（并刷新一次收件箱）；投影说轮次还开着时保持 `running` 并记下"远端没有活日志"，不合成任何事件。没有这条，"提示被接受但远端从未开始"就会让 `running` 永远为真，镜像永远轮询、之后每条提示都排进收件箱。
-- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择（走 `session.model`，不走提示）、权限预设（走 `/permission <preset>` 命令，而不是本地写三个键）——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 拒绝冷会话的代价是镜像权限芯片切不动预设，而症状读作"命令看起来执行了但没有效果"（[pitfalls.md](../contributing/pitfalls.md#冷会话可写不可跟随)）。
+- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择（走 `session.model`，不走提示）、权限预设（走 `/permission <preset>` 命令，而不是本地写三个键）——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 拒绝冷会话的代价是镜像权限芯片切不动预设，而症状读作"命令看起来执行了但没有效果"。
 - **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** 冷会话不可能在运行，而镜像的 `running` 只由重放出来的 `turn/start` / `turn/end` 驱动，所以 `#settleColdRemote` 读本地 `turnBoundary` 投影：投影说没有开着的轮次时，把 `running` 置否并停止跟随；投影说轮次还开着时保持 running，并记下"远端没有活日志"。**两种情况都不写任何事件**——轮次是远端的，一个冷远端的 `turn/end` 早就在这份投影里。
 
 「提示被接受但远端从未开始」会让 `running` 永远为真，但解法不是合成一个 `turn/end`——那会让本地日志成为第二个写入者：合成事件与真实事件同形，`#restoredMapping` 的成对检查认不出它，之后没有任何一致性检查能发现它；而远端真正的 `turn/end` 回来时，还得靠一张表把它滤掉，免得同一轮被关两次。留下的只有"不再报告 running"这个**报告**动作（`#settleColdRemote`），它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。
@@ -199,9 +199,9 @@ runtime.record.lastSeq = event.seq + 1
 
 有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。一次重新挂载没有运行时，所以这张表不能按位置重建——`local[i] ↔ remote[i]` 只有在两份日志长度与顺序都相同时才对，而镜像故意丢事件、故意注入事件，因此它们从不相同。
 
-所以记录携带它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项）。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。
+所以内存里保留它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项），并在每次保存时由 `#rememberReplayWindows` 刷新到 `#replayWindows`。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。
 
-它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `#requestWindowsSave`（`packages/local-plugin/src/mirror/service.ts`）写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
+它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `WindowsStore.request()` 写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
 
 为什么是 512 而不是更多：表只服务两个决策问题（fork 边界、压缩区间），而它们命名的都是用户正在看的事件，实践上远在最后几百条之内。512 覆盖这些还有富余，同时把表保持在每会话几 KB 而不是几十 KB。它**不是**正确性边界：表够不到的范围由既有的"打开会话再试一次"路径拒绝（`#restoredMapping`、`forwardFork`），绝不猜，所以更小的窗口只换来更短的可证明区间，别的什么也不变。
 
@@ -213,7 +213,7 @@ runtime.record.lastSeq = event.seq + 1
 
 一个明显的替代方案是：既然每次轮询都拿到一份快照，那就每次都用它重建映射，不必持久化。这个方案的失败点在于**两次轮询之间发生的事**：一次 `/compact` 或一次 fork 可能落在两次快照之间，而那时重建出来的表只覆盖刚刚那份快照，于是它证明不了那个区间——而拒绝一个区间的代价是一次丢失的压缩卡片或一次被拒的 fork，都是用户可见的失败。持久化的表覆盖的是"镜像真正见过的事件"，那比"最近一次快照"更接近这两类决策真正需要的范围。
 
-按位置重建（`local[i] ↔ remote[i]`）是同一族的另一个错法，两者为什么都不可行记在 [pitfalls.md](../contributing/pitfalls.md#按位置重建序号映射)。
+按位置重建（`local[i] ↔ remote[i]`）是同一族的另一个错法：两份日志的长度与顺序从不相同，一张位置表翻译不出真实映射。
 
 ### 为什么窗口是"连续尾部"而不是"最近 N 条"
 
@@ -271,7 +271,7 @@ runtime.record.lastSeq = event.seq + 1
 
 第三行是这个表格里唯一起草处要小心的形状：`isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
 
-**上表最后一条规则是六条里唯一曾把镜像弄坏的那条，代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
+**上表最后一条规则的代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
 
 丢弃是不可逆的——重放水位已经越过那个 seq，机制上没有任何办法把它补回来——所以判据只能倒过来写：**只丢弃本侧会自己重建或无法渲染成回合的东西，其余一律保留，包括这个版本从没见过的来源。** 保留错误来源的代价是一张多余的卡片；丢弃一个回合的代价是一个再也不会更新的投影。
 

@@ -87,14 +87,14 @@ describe('command lifecycle in a mirrored Session', () => {
     const injected: RawEvent = {
       seq: 0,
       type: 'user/message',
-      data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+      data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
     }
     const test = await mounted([injected, say(1, 'hello', 1), end(1, 2)])
     try {
       const local = test.local
       assert.equal(
         local.snapshotEvents().some(event => event.type === 'user/message'
-          && (event.data as { source?: { kind?: string } }).source?.kind === 'instructions'),
+          && (event.data as { source?: { kind?: string } }).source?.kind === 'agent-instructions'),
         false,
         'the preamble proves the two logs are offset',
       )

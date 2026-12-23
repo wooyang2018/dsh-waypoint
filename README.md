@@ -470,9 +470,6 @@ look.
   environment failure must not be reported as a product failure
 - [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md) — moving the tested DSH release,
   including the desktop shell's capability table, re-checked against `app.asar` on every baseline move
-- [Pitfalls and historical decisions](docs/contributing/pitfalls.md) — the bugs that were fixed, the numbers that
-  were measured and overturned, the alternatives that were rejected, and what is knowingly not built. Read it
-  before changing a mechanism: the thing you are about to try may already have been tried
 - [Open items](docs/contributing/open-items.md) — what is still not done, what each item turns on, and the
   assertion that closes it. Separate from the internals pages on purpose: a limitation is permanent, a decision is
   argued once, and these rows get claimed and closed

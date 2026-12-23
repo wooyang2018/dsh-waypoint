@@ -23,7 +23,7 @@ async function stateDir(): Promise<string> {
 }
 
 describe('mirror record store', () => {
-  it('strips the replay table from the per-event file while keeping the rest of the snapshot', async () => {
+  it('writes the snapshot as given; replay tables belong to the sidecar and are not its concern', async () => {
     const dir = await stateDir()
     const store = new MirrorRecordStore({ stateDir: dir })
     await store.write({
@@ -31,15 +31,14 @@ describe('mirror record store', () => {
       sessions: {
         one: {
           lastSeq: 7,
-          replayWindow: [[0, 1], [1, 2]],
+          localSeqAtLastSeq: 3,
         },
       },
     })
     const parsed = JSON.parse(await readFile(store.recordPath, 'utf8')) as {
       sessions: { one: Record<string, unknown> }
     }
-    assert.equal(parsed.sessions.one.lastSeq, 7)
-    assert.equal('replayWindow' in parsed.sessions.one, false)
+    assert.deepEqual(parsed.sessions.one, { lastSeq: 7, localSeqAtLastSeq: 3 })
     assert.equal(store.recordPath, join(dir, 'mirrors.json'))
   })
 

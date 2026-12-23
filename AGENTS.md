@@ -320,13 +320,11 @@ against a real page.
    and a deleted testing page claimed 18 skipped cases above a table of 14. Both read as facts. When
    a count is worth stating, state the command that recounts it.
 4. **Every claim carries a landing point**: a symbol name, a file, a test name, or a command. This
-   is what `check-docs-links.mjs` enforces for links, `check-doc-symbols.mjs` for `` `#member` ``
-   citations, and what `pitfalls.md`'s four-part entry — *what was seen → root cause → where it is
-   guarded now → who guards it* — turns from a habit into a format.
-5. **Record and reference are separate pages.** The log of one run, the conclusions that run
-   overturned, and the commits it produced belong beside the other fixed bugs. How to run it again
-   belongs in the page about running it. Mixed together, a reader cannot tell which half is still
-   current — and the half that is not is the half that sounds most specific.
+   is what `check-docs-links.mjs` enforces for links and `check-doc-symbols.mjs` for `` `#member` ``
+   citations.
+5. **Pages describe the current implementation, not its history.** A fixed bug's guarded behaviour
+   belongs in a test or the mechanism page; the commits, superseded conclusions and rejected
+   alternatives stay in version control, not in a living document.
 
 Rule 4 is partly machine-enforced by the gates in `development.md`'s "文档门禁" section; that section
 says how the gates work, this one says what to write before they are needed.
@@ -381,9 +379,6 @@ The documents an agent reaches for while working in this repository:
 - `docs/contributing/development.md` — workspace layout, build scripts, test project layout, the documentation
   gate, and the Windows package-manager shims this repository has to work around.
 - `docs/contributing/adapting-to-dsh-releases.md` — moving to a new DSH release.
-- `docs/contributing/pitfalls.md` — the fixed bugs, the measured-and-overturned conclusions, the rejected
-  alternatives, and the knowingly-not-built list. Read it before changing a mechanism: the internals pages
-  describe only the current implementation, so "we already tried that" lives here.
 
 ## Deleting what looks dead
 

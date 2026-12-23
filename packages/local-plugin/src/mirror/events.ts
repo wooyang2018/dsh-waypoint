@@ -946,11 +946,6 @@ export const INJECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
   // it. The change is the fact and replays as a projection; the sentence is
   // context the local working-directory projection already states.
   'working-directory',
-  // `instructions` is the pre-`agent-instructions` spelling still present in
-  // older logs and fixtures. Keeping it costs nothing — no current producer
-  // writes it — and dropping it would replay a block of project rules as a user
-  // prompt.
-  'instructions',
   // Local-view state this side projects or bridges itself.
   'plan-mode',
   'model-selection',

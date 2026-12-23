@@ -1,11 +1,11 @@
 /**
- * Atomic UTF-8 text writes shared by the mirror record and replay-table files.
+ * Atomic UTF-8 text writes for the plugin's local JSON state files.
  *
- * The records carry workspace paths and Session titles, so callers keep the
- * mode owner-only (`0o600`) and write through a uniquely named temp file
- * before renaming. A crash leaves the previous file, not half of this one.
+ * The files carry workspace paths, Session titles and preference switches, so
+ * callers keep the mode owner-only (`0o600`) and write through a uniquely named
+ * temp file before renaming. A crash leaves the previous file, not half of this one.
  *
- * @module dsh-waypoint/mirror/atomic-write
+ * @module dsh-waypoint/atomic-write
  */
 
 import { randomUUID } from 'node:crypto'

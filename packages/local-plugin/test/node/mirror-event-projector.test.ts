@@ -26,7 +26,7 @@ import { createReplayState, type ReplayState } from '../../src/mirror/replay/sta
 
 /** The smallest replay state the projection helpers read. */
 function runtime(overrides: Partial<ReplayState> = {}): ReplayState {
-  const record = { hostId: 'h', remoteSessionId: 'r', localSessionId: 'l', lastSeq: 0 } as never
+  const record = { hostId: 'h', remoteSessionId: 'r', localSessionId: 'l', lastSeq: 0, localSeqAtLastSeq: 0 } as never
   return {
     ...createReplayState(record),
     ...overrides,
@@ -87,7 +87,7 @@ describe('projection predicates', () => {
   })
 
   it('records the local position without touching the remote one', () => {
-    const record: { localSeqAtLastSeq?: number; lastSeq?: number } = { lastSeq: 40 }
+    const record = { localSeqAtLastSeq: 0, lastSeq: 40 }
     markPlaced(record, { seq: 12 })
     assert.equal(record.localSeqAtLastSeq, 12)
     assert.equal(record.lastSeq, 40, 'the remote position is not this function\'s business')

@@ -82,11 +82,7 @@ describe('mirror replay-window persistence', () => {
     try {
       await test.poll(parent.sessionId)
       const text = await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')
-      assert.equal(
-        text.includes('replayWindow'),
-        false,
-        'the per-event file no longer carries tables',
-      )
+      assert.equal(text.includes('replayWindow'), false, 'the per-event file carries no tables')
       assert.ok(text.includes('lastSeq'), 'the replay floor still travels with the record')
 
       const file = windowsFile(test.stateDir)
