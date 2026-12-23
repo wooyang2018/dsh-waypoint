@@ -5,7 +5,7 @@
  * every few dozen runs with `fetch failed`, on a different test each time. Two
  * independent causes, and the second is why a list of numbers is not enough:
  *
- * - `fetch` refuses 81 ports before opening a socket (`bad port`);
+ * - `fetch` refuses 82 ports before opening a socket (`bad port`);
  * - a managed endpoint-security agent on this machine installs `Block`/`In`
  *   firewall rules over service ports — 8888, 8899, 6379, 1433, 3306 and others —
  *   so a connection to one times out at the TCP layer even though our own server
@@ -25,7 +25,7 @@ describe('binding a port this machine can reach', () => {
   it('still names the ports fetch refuses before connecting', () => {
     // Cause 1, kept as a cheap rejection. A list that missed these would send the
     // probe into a wait for a connection no client will ever attempt.
-    for (const port of [6000, 6665, 6666, 6667, 6668, 6669, 10080, 123, 587]) {
+    for (const port of [6000, 6665, 6666, 6667, 6668, 6669, 6679, 10080, 123, 587]) {
       assert.equal(isBlockedPort(port), true, `${String(port)} must be recognised as blocked`)
     }
     for (const port of [3000, 8080, 42999, 51234]) {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-waypoint-agent",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "DSH remote agent: loopback HTTP/SSE companion the dsh-waypoint plugin installs on an SSH host.",
   "keywords": [
     "dsh",

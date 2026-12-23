@@ -230,9 +230,9 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 ## 把本地构建装进 profile
 
 ```sh
-node scripts/build/package-agent.mjs             # 远端 agent，dsh-waypoint-agent-2.2.1-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs            # dsh-waypoint-2.2.1-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs --release  # dsh-waypoint-2.2.1.tgz，用于发布
+node scripts/build/package-agent.mjs             # 远端 agent，dsh-waypoint-agent-2.2.2-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs            # dsh-waypoint-2.2.2-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs --release  # dsh-waypoint-2.2.2.tgz，用于发布
 node scripts/release/release-plugin.mjs --out /tmp/pack  # 打包到包目录之外
 ```
 

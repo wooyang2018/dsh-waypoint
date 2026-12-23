@@ -4,7 +4,7 @@
  * `server.listen(0)` asks the kernel for any free port, and "free" is not the
  * property these tests need. Two independent things make a bound port unreachable:
  *
- * 1. **`fetch` refuses 81 numbers** as a request-smuggling defence (undici bundles
+ * 1. **`fetch` refuses 82 numbers** as a request-smuggling defence (undici bundles
  *    the list; 6000, 6665–6669, 10080 and others). Connecting throws
  *    `TypeError: fetch failed` with `cause.code === 'bad port'`.
  * 2. **A host firewall can block inbound connections to a port even when nothing
@@ -40,7 +40,7 @@ const BLOCKED_PORTS: readonly number[] = [
   87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
   139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540,
   548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
-  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697,
+  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697,
   10080,
 ]
 
