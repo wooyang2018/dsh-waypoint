@@ -12,7 +12,7 @@
  * file proves is that the published port speaks HTTP and carries a WebSocket.
  *
  * ssh's own argv handling is covered by `forward-args.test.ts`, and the real
- * remote run is documented in `docs/contributing/testing.md`.
+ * remote run is documented in `docs/contributing/acceptance.md`.
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'

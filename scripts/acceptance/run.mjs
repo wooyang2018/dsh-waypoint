@@ -306,8 +306,8 @@ const markers = { manifest: String(manifest.version), build: buildVersion, build
 
 // One build on both sides of the tunnel, enforced instead of remembered.
 //
-// `AGENTS.md` states the rule and `docs/contributing/testing.md` explains what it
-// costs to break: the run measures this checkout's plugin against whatever agent
+// `AGENTS.md` states the rule and `docs/contributing/acceptance.md` explains what
+// it costs to break: the run measures this checkout's plugin against whatever agent
 // another client last pushed, and a protocol drift between the halves then reads
 // as a product defect in whichever half happens to report it. Nothing checked it,
 // so it held only as long as an operator read the page before every run.
@@ -766,7 +766,7 @@ if (requirements.fault === true) {
   // product defect: another DSH client connected to the host mid-run and
   // reconciled it to its own bundle, which restarts the agent. The operator's own
   // desktop application does exactly this whenever a host is registered there with
-  // `autoProvision: true` (that is what `docs/contributing/testing.md` calls the
+  // `autoProvision: true` (that is what `docs/contributing/pitfalls.md` calls the
   // ping-pong). Reporting it as a failure blames the scenario for a neighbour's
   // reconnect; reporting it as `skipped` keeps the fact visible without pretending
   // the build under test changed.

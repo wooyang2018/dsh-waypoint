@@ -13,7 +13,7 @@
  *     → `RemoteAgentClient.executeCommand`               (real wire)
  *     → `POST /commands/execute`                          (real handler)
  *     → `RemoteCatalogService.execute`                    (real service)
- *     → `#admitForwardedFile` → `fileUploads.upload`      (real staging)
+ *     → `#admitForwardedFile` → `fileUploads.uploadStream` (real staging)
  *     → real `CommandRuntime.execute`                     (real registry)
  *
  * The registry is the genuine `@deepseek-ai/dsh-commands`, so the assertion that

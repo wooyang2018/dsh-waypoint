@@ -57,8 +57,8 @@ export interface AgentDiscoveryState {
  * dead port.
  *
  * A caller that can ask the host must therefore combine this with
- * {@link agentStatePidAlive}; the probe does, and `agent/stopped` is what it
- * reports when the pid is gone.
+ * {@link isAgentReachable} and the pid liveness the probe reports; `discoverAgent`
+ * does, and `agent/stopped` is what it reports when the pid is gone.
  *
  * @param state - the parsed state file.
  * @returns true when the document names a port and carries no stop note.

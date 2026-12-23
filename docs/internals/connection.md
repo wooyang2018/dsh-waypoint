@@ -42,13 +42,13 @@ sequenceDiagram
 
 ## 2. 发现：只读一个文件
 
-连接的第一步不是拉隧道，而是取端点。`discoverAgent` 用 `execFile` 跑**一条固定形状**的 `cat`，读远端那个私有状态文件，再用 `isAgentDiscoveryState` / `isAgentLive` 校验它的形状（`discoverAgent` in `packages/local-plugin/src/ssh/probe.ts`）。命令本身由 `discoveryCommand` 拼出来，路径只来自插件配置并且做了引号转义（`discoveryCommand` in 同一文件）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
+连接的第一步不是拉隧道，而是取端点。`discoverAgent` 用 `execFile` 跑**一条固定形状**的 `cat`，读远端那个私有状态文件，再用 `isAgentDiscoveryState` 校验它的形状、用 `isAgentReachable(parsed, pidAlive)` 把「文档写出监听端口」与「那个 pid 还活着」合起来判断（`discoverAgent` in `packages/local-plugin/src/ssh/probe.ts`）。命令本身由 `discoveryCommand` 拼出来，路径只来自插件配置并且做了引号转义（`discoveryCommand` in 同一文件）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
 
 ```ts
 export async function discoverAgent(target, options): Promise<DiscoveryResult> {
   // ...
   if (!isAgentDiscoveryState(parsed)) throw new LocalError('agent/state-unreadable', 'remote agent state file has an unexpected shape', ...)
-  if (!isAgentLive(parsed)) throw new LocalError('agent/stopped',
+  if (!isAgentReachable(parsed, pidAlive)) throw new LocalError('agent/stopped',
     'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host', ...)
 }
 ```
@@ -190,7 +190,7 @@ return [
 | 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/service.ts` | 代码 |
 | 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
 | 每客户端（宿主侧表） | `VISIBLE_SESSION_TTL_MS` / `NOTICE_TTL_MS` / `MAX_PENDING_NOTICES` | 5 000 / 60 000 ms / 5 | `mirror/client-claim.ts` | 代码 |
-| 每远端进程 | `MAX_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `remote-agent/src/files.ts` | 代码 |
+| 每远端进程 | `MAX_LISTED_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `MAX_LISTED_ENTRIES` 在 `protocol/src/files.ts` 定义、由两端的列表路由共享；其余在 `remote-agent/src/files.ts` | 代码 |
 | 每会话（远端） | `MAX_QUESTION_EXPIRIES` / `QUESTION_EXPIRY_TTL_MS` | 64 / 15 min | `remote-agent/src/questions.ts` | 代码 |
 | 配置项（受 schema 约束） | `mirrorPollMs` / `mirrorMaxEvents` / `healthIntervalMs` / `reconnectWindowMs` / `provisionTimeoutMs` / `maxReconnectDelayMs` | 见 `config.ts` 的 `CONFIG_DEFAULTS` 与 `Config` 的 `min`/`max` | `local-plugin/src/config.ts` | 用户 |
 

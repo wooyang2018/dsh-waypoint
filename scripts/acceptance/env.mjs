@@ -6,7 +6,7 @@
  *
  * - a profile installed with `npm install` instead of pnpm makes **every**
  *   Session resume fail with a duplicate `deployment:persona-prefix`
- *   (docs/contributing/testing.md, "A hand-installed remote profile breaks every resume");
+ *   (docs/contributing/pitfalls.md "手工装的远端 profile 让每次 resume 都失败");
  * - two `dsh web` processes sharing one `DSH_HOME` overwrite each other's
  *   `agent.json`, so discovery reports a port whose owner has just exited —
  *   observed on the first real host this harness touched;
@@ -496,8 +496,8 @@ export function certify(facts, state, requirements) {
   }
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)
 
-  // One build on both sides of the tunnel. `docs/contributing/testing.md` asks
-  // for this by hand and `AGENTS.md` repeats it as a rule; it was the one
+  // One build on both sides of the tunnel. `AGENTS.md` states this as a rule and
+  // `docs/contributing/acceptance.md` explains how the harness enforces it; it was the one
   // precondition of an acceptance run that nothing enforced. The failure it
   // prevents is silent rather than red: a scenario then measures the plugin from
   // this checkout against an agent another client pushed, and a protocol drift
@@ -534,7 +534,7 @@ export function certify(facts, state, requirements) {
     }
     // `agent.json` is written by whichever process started, so it can still name a
     // build the package on disk no longer is — that is the "desktop overwrote it"
-    // fingerprint in testing.md, and only the package decides.
+    // fingerprint documented in docs/contributing/acceptance.md, and only the package decides.
     if (state.present && state.agentVersion !== '' && state.agentVersion !== facts.agentPackageVersion) {
       warnings.push(
         `agent.json records ${state.agentVersion} but the deployed package is ${facts.agentPackageVersion || '<unreadable>'}`,

@@ -166,7 +166,8 @@ progress(`installing into profile ${profile}`)
 run(dsh, ['plugin', '--profile', profile, 'add', tarball], { DSH_HOME: testHome })
 
 // Hide this run's test workspaces from the sidebar rather than deleting them:
-// the data stays available for review. See docs/contributing/testing.md.
+// the data stays available for review. See docs/contributing/acceptance.md and
+// docs/internals/workspaces.md (test-visibility manifest).
 const waypointDir = join(testHome, 'waypoint')
 mkdirSync(waypointDir, { recursive: true })
 const manifestPath = join(waypointDir, 'test-visibility.json')
