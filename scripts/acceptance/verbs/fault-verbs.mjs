@@ -96,6 +96,8 @@ export function restartRemoteScript(remoteHome) {
     // through `tr` and take only well-formed assignments, keeping the same `$ENVF`
     // file the replay below sources; the `tr` clause above becomes a no-op there
     // (no `/proc/$OLDPID`), so this arm owns the file on Darwin.
+    // Verified by rendering checks in `fault-verbs.test.mjs` only (static
+    // commands); a real macOS acceptance host is still required to prove the verb.
     'if [ "$(uname -s)" = "Darwin" ]; then',
     '  ps eww -p "$OLDPID" 2>/dev/null | tr " " "\\n" | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
     'fi',
