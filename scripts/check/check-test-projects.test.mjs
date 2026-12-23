@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { coversWorld, testProjectProblems } from './check-test-projects.mjs'
+import { coversWorld, simpleModeProblems, testProjectProblems } from './check-test-projects.mjs'
 
 /** @type {string[]} Temporary trees this suite created, removed when it ends. */
 const created = []
@@ -174,5 +174,55 @@ describe('what a project config actually says', () => {
     // directory has to be asserted separately.
     assert.equal(problems.length, 1, problems.join('\n'))
     assert.match(problems[0] ?? '', /nothing narrower reads the whole directory/u)
+  })
+})
+
+/**
+ * Build one single-test library package shaped like `protocol`, with a `src/`
+ * module whose ambient augmentation the test project has to see.
+ *
+ * @param {string} include - The test project's `include` value.
+ * @param {string[]} [exclude] - Files the config takes back out of the program.
+ * @returns {string} The fixture root.
+ */
+function libraryTree(include, exclude) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-waypoint-lib-projects-'))
+  created.push(root)
+  const packageDir = join(root, 'packages', 'protocol')
+  write(join(packageDir, 'src', 'index.ts'), 'export {}\n')
+  write(join(packageDir, 'src', 'nested', 'deep.ts'), 'export {}\n')
+  write(join(packageDir, 'test', 'one.test.ts'), 'export {}\n')
+  write(join(packageDir, 'package.json'), JSON.stringify({
+    scripts: { typecheck: 'tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json' },
+  }))
+  write(join(packageDir, 'tsconfig.test.json'), JSON.stringify({
+    compilerOptions: { noEmit: true },
+    include,
+    ...exclude === undefined ? {} : { exclude },
+  }))
+  return root
+}
+
+describe('library test projects include their sources', () => {
+  it('accepts a test project whose include reads src and test', () => {
+    assert.deepEqual(simpleModeProblems(libraryTree(['src', 'test'])), [])
+  })
+
+  it('reports source files a test-only include leaves out of the program', () => {
+    // `include: ["test"]` compiles the tests, but module augmentations declared
+    // in `src/` are then invisible to them — the old 36-files-untyped gap was
+    // fixed by adding `src` to this list, and nothing stopped it from drifting
+    // back until this check existed.
+    const problems = simpleModeProblems(libraryTree(['test']))
+    assert.equal(problems.length, 2, problems.join('\n'))
+    assert.ok(problems.every(problem => /is in src\/ but not in .*tsconfig\.test\.json.*must include src/u.test(problem)))
+    assert.ok(problems.some(problem => /src\/index\.ts/u.test(problem)))
+    assert.ok(problems.some(problem => /src\/nested\/deep\.ts/u.test(problem)))
+  })
+
+  it('reports a source file an exclude takes back out of the program', () => {
+    const problems = simpleModeProblems(libraryTree(['src', 'test'], ['src/nested/deep.ts']))
+    assert.equal(problems.length, 1, problems.join('\n'))
+    assert.match(problems[0] ?? '', /src\/nested\/deep\.ts is in src\/ but not in/u)
   })
 })

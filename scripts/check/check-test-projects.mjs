@@ -249,6 +249,20 @@ export function simpleModeProblems(root) {
       if (covered.has(comparable(file))) continue
       problems.push(`${show(root, file)} is in test/ but not in ${show(root, project)}`)
     }
+    // `include: ["test"]` alone makes every test compile, but leaves `src/` out of
+    // the program: a `declare module` augmentation in `src/index.ts` (for example
+    // `ctx.webServer`) is then invisible to the test project, and tests compile
+    // against a world that does not have the service. The three library packages
+    // declare `["src", "test"]`; pin that they actually include every source file.
+    const srcRoot = join(packageDir, 'src')
+    const sources = existsSync(srcRoot) ? sourceFiles(srcRoot) : []
+    for (const file of sources) {
+      if (covered.has(comparable(file))) continue
+      problems.push(
+        `${show(root, file)} is in src/ but not in ${show(root, project)}: `
+          + 'a test project must include src so module augmentations are in the program',
+      )
+    }
     // The contract above is only worth anything if `pnpm typecheck` runs it.
     const manifest = join(packageDir, 'package.json')
     if (!existsSync(manifest)) continue
@@ -264,6 +278,29 @@ export function simpleModeProblems(root) {
     }
   }
   return problems
+}
+
+/**
+ * Every TypeScript source file under one directory, recursively.
+ *
+ * @param {string} dir Directory to scan.
+ * @returns {string[]} Absolute paths of `.ts`/`.tsx` files.
+ */
+function sourceFiles(dir) {
+  /** @type {string[]} */
+  const found = []
+  /** @type {string[]} */
+  const stack = [dir]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined) continue
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) found.push(full)
+    }
+  }
+  return found
 }
 
 if (isMain(import.meta.url)) {
