@@ -34,7 +34,12 @@ The bootstrap script:
    live holder and then fails with `exit 29` (`install/profile-locked`) naming the pid, and removes a
    lock whose pid is dead. It also runs the add itself under `timeout` (`PLUGIN_ADD_TIMEOUT_SECONDS`,
    300 s), which signals the add's process group so the pnpm goes with it; that path fails with
-   `exit 32` (`install/plugin-add-timeout`) and is safe to retry. It also clears
+   `exit 32` (`install/plugin-add-timeout`) and is safe to retry. **That bound requires a real
+   `timeout` on the host** (GNU coreutils, or an equivalent that signals the whole process group):
+   a host without one falls back to a pass-through shim, prints `the plugin add is unbounded`, and
+   keeps running — only the profile-lock reclaim above (ten-minute stale threshold, then a 60 s
+   wait) remains as a backstop. Such hosts are still installable; the missing bound is a stated
+   support limit, not a second code path to maintain. It also clears
    `.plugin-manager/run.json` when its pid is gone or no longer names a `node`/`pnpm` process, because
    `dsh` judges that record with `kill -0` alone and a recycled pid would block every later add;
 5. proves the install by running `dsh -V` and comparing it with the requested version;
