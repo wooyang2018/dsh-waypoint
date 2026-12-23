@@ -74,6 +74,18 @@ const FENCE = /^\s*(?:```|~~~)/u
 const LINE_CITATION = /[A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|cjs|json):(\d+)(?:-\d+)?/gu
 
 /**
+ * A bare line citation in an inline code span: `:123` or `:4-9`.
+ *
+ * `development.md` states that both spellings — the full `file.ts:123` form and a
+ * bare `:123` that points back at the previous file — are rejected, but the
+ * pattern above only ever matched the first. Inside backticks, a colon followed
+ * by digits and nothing else is that second spelling: an IP address with a port,
+ * a clock time, or a URL path never starts the span with `:` or continues after
+ * the digits with more path characters, so those forms stay accepted.
+ */
+const BARE_LINE_CITATION = /`(?::\d+(?:-\d+)?)`/gu
+
+/**
  * Documents whose citations are a record rather than an instruction.
  *
  * `CHANGELOG.md` narrates released versions, and an entry saying which line a bug
@@ -321,6 +333,9 @@ export function checkDocumentation(options = {}) {
     const lines = blankFences(readFileSync(file, 'utf8')).split(/\r?\n/u)
     for (const [index, text] of lines.entries()) {
       for (const match of text.matchAll(LINE_CITATION)) {
+        report(file, index + 1, match[0], 'cites a line number; name the symbol instead')
+      }
+      for (const match of text.matchAll(BARE_LINE_CITATION)) {
         report(file, index + 1, match[0], 'cites a line number; name the symbol instead')
       }
     }

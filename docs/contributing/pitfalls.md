@@ -238,7 +238,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 这条约束上线前实测过 `docs/internals/` 的 57 处引用：38 处已经不再指向旁边那个符号名，其中一处偏了 168 行、落在了一个 `}` 上。
 
-**现在的规则**：写符号名，不写行号，`check-docs-links.mjs` 从 `pretypecheck` 拒绝带数字的引用，`CHANGELOG.md` 豁免（历史条目描述的是那次发布时的树，改它的数字等于改历史）。**守卫的覆盖面比规则窄**：`LINE_CITATION` 的正则要求 `.<ext>:123` 形状的完整路径引用，裸 `:123` 并不匹配；[development.md](development.md) 的「文档门禁」却宣称两种拼法都拒绝。当前 `docs/` 下没有实际的裸行号引用，属门禁缺口加文档夸大，需扩正则补测试或收回文档。
+**现在的规则**：写符号名，不写行号，`check-docs-links.mjs` 从 `pretypecheck` 拒绝带数字的引用，`CHANGELOG.md` 豁免（历史条目描述的是那次发布时的树，改它的数字等于改历史）。两种拼法都拦：`.<ext>:<行号>` 形状的完整路径引用（`LINE_CITATION`），以及行内代码里的裸 `:<行号>`／`:<起>-<止>`（`BARE_LINE_CITATION`）——后者曾经漏掉，[development.md](development.md) 的「文档门禁」却已宣称两种都拒绝，现在补上了正则与测试。IP:端口、时钟时间、带路径的 URL 以及 `name:123` 这类非引用写法不受影响。
 
 ## 连接与安装
 
@@ -630,7 +630,6 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 | **无真实 `timeout` 的宿主上 `dsh plugin add` 的 300 s 上限失效**（详见[profile 锁](#profile-锁没有上限)） | `packages/installer/src/prelude.ts` 在找不到 `timeout` 时定义 shim；`packages/installer/src/script.ts` 只打印 `the plugin add is unbounded` 后照常执行，不会把 pnpm 放进进程组按组终止。只剩 `profile-lock.ts` 的 10 分钟回收与 60 s 报告兜底 | 明确支持范围并在文档写明条件性保证，或在无 `timeout` 时用 `setsid` + 看门狗执行有界终止 |
 | **镜像会话的路径打开入口在 pinned DSH 上是空操作**（[open-items.md](open-items.md#人工验收需要一个人不写进代码) 已登记） | 安装的 `dsh-api-session-controller` 已没有 `openWorkspacePath`/`workspacePathApplications`；`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredPathOpening` 什么都不替换；0.3.0-rc.4 的 `@deepseek-ai/dsh-api-workspace-files` 提供 host 级 `desktopFiles.open`/`applications`，本插件源码里 `desktopFiles` 零命中 | 适配 `desktopFiles` 的镜像路径拒绝，或明确决定不覆盖并同步内部页 |
 | **`release-preflight` 仍用旧二元 API**（详见[三态查询](#三态查询把问不到读成没发布)） | `scripts/release/release-preflight.mjs` 的 `registryProblem` 与查询仍返回 `{published, failure}`；`unknown` 打 FAIL 后以 exit 1 退出，不放行但不同于 `publish-local.mjs` 的 `UNVERIFIED_EXIT`（3）。`scripts/lib/registry.mjs` 本身三态齐全，测试也分在两边 | 改用 `readRegistryVersion` 并让 unknown 走 `UNVERIFIED_EXIT` |
-| **文档门禁不拦裸 `:123` 引用**（详见[页面用行号指代码](#页面用行号指代码)） | `scripts/check/check-docs-links.mjs` 的 `LINE_CITATION` 只匹配 `.<ext>:123`；`docs/contributing/development.md` 的「文档门禁」说两种拼法都拦。当前 `docs/` 未见实际裸行号引用 | 扩正则并加测试，或收回文档里的承诺 |
 | **三库包测试工程「`include` 带 `src`」没有门禁**（详见[测试工程](#36-个测试文件从未进过任何-tsc-program)） | `scripts/check/check-test-projects.mjs` 的 `simpleModeProblems` 只查库包测试工程存在、覆盖 `test/` 且被 `typecheck` 执行；不查 `include` 是否还含 `src`；`check-test-projects.test.mjs` 对该函数零用例。三包当前配置正确（`include: ["src","test"]`） | 在 `simpleModeProblems` 检查解析出的 `fileNames` 覆盖 `src/` 源文件，并补测试 |
 | **`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 的耦合 peer 没进 `peer-range.test.ts`**（详见[依赖范围](#依赖范围只随被测的-03-线移动)） | 测试只聚合 `@deepseek-ai/dsh*` 的 peer；`cordis`（`>=4.2.0 <4.3.0`）与 `schemastery`（`>=3.20.0 <4.0.0`）的范围字符串当前一致但没有守卫 | 把这两个耦合 peer 纳入一致的默认范围/拒绝测试，或收回「三个耦合 peer 都逐条钉住」的说法 |
 | **目录选择的第三级 `remote.directoryPicker` 无测试**（详见[两个宿主](#同一个能力在两个宿主上失败方式不同而测试只认识其中一个)） | `packages/local-plugin/test/client/workspace-add-dialog.test.ts` 的 `choosing a local folder` 已覆盖桌面桥（`__DSH_DIRECTORY_PICKER__`）与 `uiWorkspace.pickDirectory` 两级；没有驱动 `remote.directoryPicker` 的用例。宿主 preload 是否仍装桌面桥本仓库看不到 | 补一例 `remote.directoryPicker` 驱动；上游桥存在性需真桌面核实 |

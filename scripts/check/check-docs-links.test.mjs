@@ -290,7 +290,37 @@ describe('line-number citations', () => {
   it('accepts a path with no line, and an anchor or port that is not a line', () => {
     const { root, cleanup } = fixture(withPage({
       'docs/guide.md': '# Guide\n\nSee `packages/local-plugin/src/mirror/service.ts`, '
-        + '`docs/guide.md#4-two-parts`, and `127.0.0.1:6948`.\n',
+        + '`docs/guide.md#4-two-parts`, `127.0.0.1:6948`, `12:30`, and `https://example.com/a:12`.\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('fails on a bare :123 citation inside an inline code span, including a range', () => {
+    // `development.md` promises both spellings are rejected; the old pattern only
+    // matched the `file.ts:123` form, so `:123` sitting on its own in backticks
+    // reached the docs gate unchallenged.
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\nSee `:123` and `:4-9`.\n',
+    }))
+    try {
+      const messages = checkDocumentation({ root }).problems.map(describeProblem)
+      assert.deepEqual(messages, [
+        'docs/guide.md:3 → `:123` (cites a line number; name the symbol instead)',
+        'docs/guide.md:3 → `:4-9` (cites a line number; name the symbol instead)',
+      ])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('does not mistake a port, a clock time, or a with-ext path for a bare line citation', () => {
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\nBind `127.0.0.1:6948` at `12:30`, open `https://example.com/a:12`, '
+        + 'and use `pnpm test:unit` or `foo:123` (a name, not a citation).\n',
     }))
     try {
       assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
@@ -318,6 +348,17 @@ describe('line-number citations', () => {
     // since moved.
     const { root, cleanup } = fixture(withPage({
       'CHANGELOG.md': '## 1.0.0\n\n- Fixed `packages/local-plugin/src/mirror/service.ts:123`, which returned early.\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('ignores a bare citation inside a fenced block too', () => {
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\n```text\n`:123`\n```\n',
     }))
     try {
       assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
