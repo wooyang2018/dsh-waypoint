@@ -2,11 +2,18 @@
   "id": "session-question-card",
   "title": "A question the host raises reaches the mirror's card, and the answer travels back into the host's log",
   "requires": {
-    "agent": true,
+    "agent": false,
     "driver": "ui",
-    "model": true,
+    "scriptedModel": true,
     "pluginConfig": {
-      "mirrorRemote": false
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-question/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-question/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true,
+      "credentialProxy": false,
+      "remoteModelBaseUrl": "http://127.0.0.1:27931"
     }
   },
   "steps": [
@@ -14,12 +21,59 @@
       "verb": "env.certify"
     },
     {
+      "verb": "model.start-scripted",
+      "args": {
+        "port": 27931,
+        "anchor": "WP-QUESTION-CARD",
+        "title": "Question card",
+        "reply": "WP-QUESTION-ANSWERED",
+        "toolUse": true,
+        "toolId": "toolu_wp_question_card",
+        "toolName": "ask_user_question",
+        "toolInput": {
+          "questions": [
+            {
+              "id": "continue",
+              "question": "Ready to continue?",
+              "header": "Question card",
+              "options": [
+                {
+                  "label": "Yes",
+                  "description": "Continue the run."
+                },
+                {
+                  "label": "No",
+                  "description": "Stop here."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ready": true,
+        "pid": {
+          "min": 1
+        },
+        "port": 27931
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
       "verb": "agent.state",
       "expect": {
         "present": true,
         "pidAlive": true,
-        "agentVersion": {
-          "matches": "^$buildBase"
+        "port": {
+          "min": 1
         }
       }
     },
@@ -61,7 +115,7 @@
     {
       "verb": "session.prompt",
       "args": {
-        "text": "Use the ask_user_question tool to ask me exactly one question: \"Ready to continue?\" with two options \"Yes\" and \"No\". Do not call any other tool and do not describe it; just call ask_user_question, then wait for my answer."
+        "text": "WP-QUESTION-CARD: ask the user one question through ask_user_question."
       },
       "expect": {
         "accepted": true
@@ -86,7 +140,7 @@
       "verb": "ui.wait",
       "args": {
         "role": "treeitem",
-        "name": "dsh-waypoint-question",
+        "name": "$target · dsh-waypoint-question",
         "timeoutMs": 90000
       },
       "expect": {
@@ -97,7 +151,7 @@
       "verb": "ui.click",
       "args": {
         "role": "treeitem",
-        "name": "dsh-waypoint-question"
+        "name": "$target · dsh-waypoint-question"
       },
       "expect": {
         "clicked": true
@@ -150,7 +204,8 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": "[data-question-key] button:last-of-type"
+        "selector": "[data-question-key] button",
+        "index": -1
       },
       "expect": {
         "clicked": true
@@ -160,7 +215,8 @@
       "verb": "session.await",
       "args": {
         "types": [
-          "tool/result"
+          "tool/result",
+          "turn/end"
         ],
         "timeoutMs": 120000
       },
@@ -177,6 +233,32 @@
         "questionAnswered": {
           "min": 1
         }
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-QUESTION-ANSWERED",
+        "timeoutMs": 90000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "toolResultRequests": 1,
+        "toolResultErrors": 0,
+        "unknownRequests": 0
+      }
+    },
+    {
+      "verb": "model.stop-scripted",
+      "expect": {
+        "stopped": true
       }
     }
   ]

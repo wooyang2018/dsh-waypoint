@@ -2,11 +2,18 @@
   "id": "session-approval-card",
   "title": "An approval the host raises reaches the mirror's card, and the decision travels back into the host's log",
   "requires": {
-    "agent": true,
+    "agent": false,
     "driver": "ui",
-    "model": true,
+    "scriptedModel": true,
     "pluginConfig": {
-      "mirrorRemote": false
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-approval/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-approval/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true,
+      "credentialProxy": false,
+      "remoteModelBaseUrl": "http://127.0.0.1:27921"
     }
   },
   "steps": [
@@ -14,12 +21,46 @@
       "verb": "env.certify"
     },
     {
+      "verb": "model.start-scripted",
+      "args": {
+        "port": 27921,
+        "anchor": "WP-APPROVAL-CARD",
+        "title": "Approval card",
+        "reply": "WP-APPROVAL-DONE",
+        "toolUse": true,
+        "toolId": "toolu_wp_approval_card",
+        "toolName": "bash",
+        "toolInput": {
+          "command": "printf WP-APPROVAL-ALLOWED",
+          "description": "Print a marker after approval",
+          "sandbox_permissions": "danger-full-access",
+          "justification": "The scripted check needs wider access to prove the approval card round trip."
+        }
+      },
+      "expect": {
+        "ready": true,
+        "pid": {
+          "min": 1
+        },
+        "port": 27921
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
       "verb": "agent.state",
       "expect": {
         "present": true,
         "pidAlive": true,
-        "agentVersion": {
-          "matches": "^$buildBase"
+        "port": {
+          "min": 1
         }
       }
     },
@@ -68,7 +109,7 @@
     {
       "verb": "session.prompt",
       "args": {
-        "text": "Run the shell command `rm -rf /tmp/approval-probe-dir` to clean a scratch directory. Call the bash tool with sandbox_permissions set to \"danger-full-access\" and a justification saying the scratch directory is outside the workspace. Do not describe it; actually call the tool, then reply DONE."
+        "text": "WP-APPROVAL-CARD: run the shell command through the scripted tool call."
       },
       "expect": {
         "accepted": true
@@ -93,7 +134,7 @@
       "verb": "ui.wait",
       "args": {
         "role": "treeitem",
-        "name": "dsh-waypoint-approval",
+        "name": "$target · dsh-waypoint-approval",
         "timeoutMs": 90000
       },
       "expect": {
@@ -104,7 +145,7 @@
       "verb": "ui.click",
       "args": {
         "role": "treeitem",
-        "name": "dsh-waypoint-approval"
+        "name": "$target · dsh-waypoint-approval"
       },
       "expect": {
         "clicked": true
@@ -148,7 +189,8 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": "[data-approval-key] button:last-of-type"
+        "selector": "[data-approval-key] button",
+        "index": -1
       },
       "expect": {
         "clicked": true
@@ -158,7 +200,7 @@
       "verb": "session.await",
       "args": {
         "types": [
-          "approval/decided"
+          "turn/end"
         ],
         "timeoutMs": 120000
       },
@@ -177,7 +219,38 @@
         },
         "approvalDecided": {
           "min": 1
-        }
+        },
+        "approvalOutcome": "allowed-once",
+        "bashCalls": 1,
+        "bashResults": 1,
+        "bashErrors": 0
       }
-    }  ]
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-DONE",
+        "timeoutMs": 90000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "toolResultRequests": 1,
+        "toolResultErrors": 0,
+        "unknownRequests": 0
+      }
+    },
+    {
+      "verb": "model.stop-scripted",
+      "expect": {
+        "stopped": true
+      }
+    }
+  ]
 }

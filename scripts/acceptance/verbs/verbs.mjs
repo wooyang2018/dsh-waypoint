@@ -66,6 +66,7 @@ import {
   lastEventData,
   lastEventSeq,
   lastGoalChange,
+  lastApprovalOutcome,
 } from '../session-events.mjs'
 
 /**
@@ -790,6 +791,7 @@ export const CORE_VERBS = {
       // it cannot see any of those.
       approvalAsked: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/asked').length,
       approvalDecided: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/decided').length,
+      approvalOutcome: lastApprovalOutcome(events),
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
       // The count a multi-turn assertion actually wants.
       //

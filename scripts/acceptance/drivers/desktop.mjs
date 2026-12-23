@@ -43,7 +43,6 @@
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appExecutable } from '../../lib/dsh-runtime.mjs'
@@ -52,7 +51,7 @@ import { repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
 import { redact } from '../redact.mjs'
 import { connectPage } from './page.mjs'
-import { addAndWaitConnected, patchYaml, stopChild, waitForExit, writeSshConfig } from './host.mjs'
+import { addAndWaitConnected, initialConnectTimeoutMs, patchYaml, selectLoopbackPort, stopChild, waitForExit, writeSshConfig } from './host.mjs'
 
 /**
  * @typedef {import('node:child_process').ChildProcess} ChildProcess
@@ -85,30 +84,6 @@ const PROFILE_INIT_TIMEOUT_MS = 120_000
  * and the window is attachable well before any of that is finished.
  */
 const ROUTE_READY_TIMEOUT_MS = 180_000
-
-/**
- * Pick a loopback port nothing is listening on.
- *
- * `--remote-debugging-port=0` would let Chromium choose, but the chosen port is
- * then only discoverable from a file this driver would have to poll; asking the
- * OS for a free port and passing it is shorter and has one fewer failure mode.
- * The race between closing this server and the application binding is real but
- * negligible in a test run, and a lost race surfaces as a DevTools port that
- * never answers — reported with the log, not as a hang.
- *
- * @returns {Promise<number>}
- */
-async function freePort() {
-  return await new Promise((resolvePort, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      server.close(() => { resolvePort(port) })
-    })
-  })
-}
 
 /**
  * Install this build's plugin into one throwaway home's desktop profile.
@@ -324,7 +299,7 @@ export async function startDesktop(options) {
     `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n`,
   )
 
-  const port = await freePort()
+  const port = await selectLoopbackPort()
   const endpoint = `http://127.0.0.1:${String(port)}`
   const logFd = openSync(logPath, 'a')
 
@@ -374,7 +349,9 @@ export async function startDesktop(options) {
     // which names nothing useful. So the driver waits for the plugin's own route to
     // answer before handing the page to anything that calls it.
     await waitForPluginRoute(attached.page, logPath)
-    if (options.addHost !== false) await addAndWaitConnected(attached.page, destination)
+    if (options.addHost !== false) {
+      await addAndWaitConnected(attached.page, destination, initialConnectTimeoutMs(options.pluginConfig))
+    }
 
     /**
      * The window this driver currently drives.

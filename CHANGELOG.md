@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **The acceptance harness no longer leaves throwaway remote agents behind or needs a real model for the two card scenarios.** `run.mjs` now cleans an `autoProvision: true` `/tmp/waypoint-*` remote home after the run, stopping only `dsh web` processes whose `DSH_HOME` is under that root and fault stand-ins whose command line names it; pre-provisioned `autoProvision: false` homes stay untouched. The host driver gives a cold provisioning connect the same 600 s budget as the scenario's wait step and picks a loopback port Chromium will open instead of letting the OS choose a restricted one. `session-question-card` and `session-approval-card` drive the scripted model fixture's `tool_use`/`tool_result` path without `--allow-model`, and the fixture reads `tool_result` blocks structurally so `toolResultErrors` is no longer a substring guess.
 - **The shipped bundle patch no longer advertises the removed `provisionRetryLimit` key.** The loader
   schema silently accepted and ignored it while `reconnectWindowMs` was the real budget; the dead key
   and its stale comment are removed, and a test pins every bundle config key to the live schema.

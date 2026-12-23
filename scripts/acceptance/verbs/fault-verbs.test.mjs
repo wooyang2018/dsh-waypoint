@@ -69,6 +69,17 @@ test('the wedged lock names a package run, because that is what the guard reads'
   assert.match(script, /"\$HOLDER_DIR\/pnpm" 3600/u, 'the holder is started from that name')
 })
 
+test('the wedged holder lives under the throwaway root, never a production home', () => {
+  const throwaway = wedgePluginLockScript('/tmp/waypoint-lock/dsh-home')
+  assert.match(throwaway, /HOLDER_PARENT="\$\{WP_HOME%\/\*\}"/u)
+  assert.match(throwaway, /case "\$WP_HOME" in \/tmp\/waypoint-\*\/\*\) ;; \*\) HOLDER_PARENT=\/tmp ;; esac/u)
+  assert.match(throwaway, /mktemp -d "\$HOLDER_PARENT\/holder-XXXXXX"/u)
+  assert.match(throwaway, /WP_HOME="\/tmp\/waypoint-lock\/dsh-home"/u)
+  const production = wedgePluginLockScript(undefined)
+  assert.match(production, /WP_HOME="\$HOME\/\.dsh"/u)
+  assert.match(production, /HOLDER_PARENT=\/tmp/u)
+})
+
 test('the wedged lock is written to both records, and aged past the threshold', () => {
   // Two records, because they name different processes in the real fault and the
   // guard has to clear both: the lock named `dsh plugin`, the run record named its

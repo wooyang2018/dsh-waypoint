@@ -9,7 +9,9 @@ import {
   countBashCallsWithoutDescription,
   countContinuations,
   countPrompts,
+  countQuestionResults,
   continuationSummary,
+  lastApprovalOutcome,
   toolResultCounts,
 } from './session-events.mjs'
 
@@ -105,4 +107,28 @@ test('diagnoses the rc.4 bash omit-description call shape from durable arguments
     { seq: 3, type: 'tool/call', data: { callId: 'c4', name: 'pwsh', arguments: '{"command":"echo ok"}' } },
   ]
   assert.equal(countBashCallsWithoutDescription(events), 1)
+})
+
+test('the last approval outcome is the durable decision, not an earlier one', () => {
+  const events = [
+    { seq: 0, type: 'approval/decided', data: { outcome: 'rejected' } },
+    { seq: 1, type: 'approval/decided', data: { outcome: 'allowed-once' } },
+  ]
+  assert.equal(lastApprovalOutcome(events), 'allowed-once')
+  assert.equal(lastApprovalOutcome([]), null)
+  assert.equal(lastApprovalOutcome([{ seq: 0, type: 'approval/decided', data: {} }]), null)
+})
+
+test('a question is answered only when its own tool call has a result', () => {
+  const events = [
+    { seq: 0, type: 'tool/call', data: { callId: 'q1', name: 'ask_user_question' } },
+    { seq: 1, type: 'tool/call', data: { callId: 'b1', name: 'bash' } },
+    { seq: 2, type: 'tool/result', data: { message: { toolCallId: 'b1', isError: false } } },
+  ]
+  assert.equal(countQuestionResults(events), 0)
+  assert.equal(countQuestionResults([...events, {
+    seq: 3,
+    type: 'tool/result',
+    data: { message: { toolCallId: 'q1', isError: false } },
+  }]), 1)
 })

@@ -30,6 +30,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { electronCliLaunch } from '../../lib/dsh-runtime.mjs'
@@ -58,6 +59,80 @@ const START_TIMEOUT_MS = 120_000
 
 /** How long a host may take to reach `connected` after `host/add`. */
 const CONNECT_TIMEOUT_MS = 120_000
+
+/**
+ * How long a host that provisions the remote agent on first connect may take.
+ *
+ * The first connection runs the installer on the remote host: pnpm materialises
+ * DSH and the agent into a throwaway home, which was measured to exceed the
+ * ordinary two-minute cap while the phase was still `installing`. Scenarios that
+ * declare `autoProvision: true` already allow their later `host.wait-connected`
+ * steps ten minutes for the same work; the driver's initial connect now matches
+ * that budget instead of failing before the first step could run.
+ */
+export const PROVISIONING_CONNECT_TIMEOUT_MS = 600_000
+
+/**
+ * How long `initialConnectTimeoutMs` allows for a configuration's first connect.
+ *
+ * @param {Record<string, unknown> | undefined} pluginConfig Config passed to the driver.
+ * @returns {number} Milliseconds.
+ */
+export function initialConnectTimeoutMs(pluginConfig) {
+  return pluginConfig?.autoProvision === true ? PROVISIONING_CONNECT_TIMEOUT_MS : CONNECT_TIMEOUT_MS
+}
+
+/**
+ * Ports Chromium refuses to navigate to (`ERR_UNSAFE_PORT`).
+ *
+ * The OS may hand `listen(0)` one of these — on Windows an excluded port range
+ * made the host choose 5061 (SIP) — and then the host is running while the
+ * browser rejects its URL. A driver asks for a port outside this set instead of
+ * discovering the refusal at `page.goto`.
+ */
+export const CHROMIUM_UNSAFE_PORTS = /** @type {ReadonlySet<number>} */ (new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
+  179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563,
+  587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060,
+  5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]))
+
+/**
+ * Whether Chromium's network stack refuses connections to this port.
+ *
+ * @param {number} port Candidate port.
+ * @returns {boolean} True when the browser would report ERR_UNSAFE_PORT.
+ */
+export function isChromiumUnsafePort(port) {
+  return !Number.isInteger(port) || port < 1024 || port > 65_535 || CHROMIUM_UNSAFE_PORTS.has(port)
+}
+
+/**
+ * Pick a loopback port nothing is listening on and Chromium may navigate to.
+ *
+ * The window between closing the probe and binding by the child is the same
+ * small race `desktop.mjs` already accepts; a lost race surfaces as a child that
+ * exits before printing its URL, reported with the log.
+ *
+ * @param {number} [attempts] How many OS-chosen candidates to try.
+ * @returns {Promise<number>} A safe loopback port.
+ */
+export async function selectLoopbackPort(attempts = 32) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const port = await new Promise((resolvePort, reject) => {
+      const server = createServer()
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address()
+        const candidate = typeof address === 'object' && address !== null ? address.port : 0
+        server.close(() => resolvePort(candidate))
+      })
+    })
+    if (!isChromiumUnsafePort(port)) return port
+  }
+  throw new Error('could not allocate a loopback port Chromium will open')
+}
 
 /** Paths inside a Windows app install, relative to `<app>/resources/runtime/cli/bin`. */
 const WIN_APP_ROOT = ['..', '..', '..', '..']
@@ -406,10 +481,14 @@ export async function startHost(options) {
   const logStream = createWriteStream(logPath)
   /** @type {Record<string, string>} */
   const modelEnv = fixtureModelEnv(options.fixtureModel === true)
-  const startChild = () => {
+  const startChild = async () => {
+    const port = await selectLoopbackPort()
     const spawned = spawn(
       launch.command,
-      [...launch.prefixArgs, '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'],
+      // An explicit Chromium-safe loopback port rather than `--port 0`: letting
+      // DSH pick once bound 5061 and the browser refused the URL with
+      // ERR_UNSAFE_PORT after the host had started.
+      [...launch.prefixArgs, '--profile', 'web', '--host', '127.0.0.1', '--port', String(port), '--no-open'],
       {
         cwd: home,
         env: { ...process.env, ...launch.env, ...modelEnv, DSH_HOME: home },
@@ -423,14 +502,16 @@ export async function startHost(options) {
     return spawned
   }
 
-  let child = startChild()
+  let child = await startChild()
   try {
     const url = await waitForUrl(child, logPath)
     // Mutable on purpose: `restart()` replaces this, and every accessor below reads
     // through it so a caller that restarted does not keep a closed browser handle.
     let attached = await connectPage(carrier, { url })
     let page = attached.page
-    if (options.addHost !== false) await addAndWaitConnected(page, destination)
+    if (options.addHost !== false) {
+      await addAndWaitConnected(page, destination, initialConnectTimeoutMs(options.pluginConfig))
+    }
     return {
       home,
       url,
@@ -464,7 +545,7 @@ export async function startHost(options) {
         const previous = child
         stopChild(previous)
         await waitForExit(previous)
-        child = startChild()
+        child = await startChild()
         const next = await waitForUrl(child, logPath)
         await attached.close()
         attached = await connectPage(carrier, { url: next })
@@ -747,11 +828,12 @@ export async function hostApi(pageOrResolver) {
  *
  * @param {Page} page
  * @param {string} target
+ * @param {number} timeoutMs How long to wait; a provisioning connect gets longer.
  * @returns {Promise<void>}
  */
-export async function addAndWaitConnected(page, target) {
+export async function addAndWaitConnected(page, target, timeoutMs = CONNECT_TIMEOUT_MS) {
   await apiCall(page, 'host/add', { sshTarget: target, autoConnect: true })
-  const deadline = Date.now() + CONNECT_TIMEOUT_MS
+  const deadline = Date.now() + timeoutMs
   /** @type {string} */
   let last = 'no host rows'
   while (Date.now() < deadline) {
@@ -769,7 +851,7 @@ export async function addAndWaitConnected(page, target) {
     }).join(', ') || 'no host rows'
     await new Promise(done => setTimeout(done, 500))
   }
-  throw new Error(`host ${target} did not reach "connected" within ${String(CONNECT_TIMEOUT_MS)}ms (last: ${last})`)
+  throw new Error(`host ${target} did not reach "connected" within ${String(timeoutMs)}ms (last: ${last})`)
 }
 
 /**

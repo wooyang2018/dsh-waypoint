@@ -38,6 +38,7 @@ import { certify, probe, readAgentState } from './env.mjs'
 import { archiveFreshnessProblems, bundledAgentIn, inspectPluginTarball } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
+import { cleanupThrowawayRemote, throwawayRemoteRoot } from './remote-cleanup.mjs'
 import { VERBS } from './verbs/verbs.mjs'
 
 /**
@@ -237,6 +238,14 @@ const configuredRemoteHome = String(
   /** @type {{ pluginConfig?: { remoteDshHome?: unknown } }} */ (requirements).pluginConfig?.remoteDshHome ?? '',
 )
 const remoteHome = configuredRemoteHome.startsWith('/') ? configuredRemoteHome : ''
+/**
+ * The `/tmp/waypoint-*` root this run provisioned and may remove at the end.
+ *
+ * Narrow on purpose: only an `autoProvision: true` run owns its remote home.
+ * A home used with `autoProvision: false` was prepared by the operator and is
+ * left alone. See `remote-cleanup.mjs` for the process-selection rule.
+ */
+const throwawayRoot = throwawayRemoteRoot(/** @type {import('./env.mjs').Requirements} */ (requirements))
 const driver = stringArg(args, 'driver', requirements.driver ?? 'agent')
 if (!DRIVERS.has(driver)) {
   process.stderr.write(`run.mjs: unknown driver ${JSON.stringify(driver)} (known: ${[...DRIVERS].join(', ')})\n`)
@@ -591,23 +600,46 @@ if (environment.status === 'invalid' && args.force !== true) finish('environment
 // an add it did not ask for.
 const hasPage = driver === 'ui' || driver === 'desktop'
 const addHost = requirements.noHost !== true
-const host = driver === 'agent'
-  ? undefined
-  : driver === 'desktop'
-    ? await startDesktop({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
-    : await startHost({
-        target,
-        pluginSpec: artifactSnapshot,
-        pluginConfig: requirements.pluginConfig,
-        ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
-        addHost,
-        fixtureModel: requirements.scriptedModel === true,
-      })
+
+/** @type {Record<string, unknown>} */
+const scratch = {}
+let cleaned = false
+/** Stop the remote agent this run provisioned and delete its throwaway root. */
+async function cleanupThrowaway() {
+  if (throwawayRoot === undefined || cleaned) return
+  cleaned = true
+  try {
+    const result = await cleanupThrowawayRemote(target, throwawayRoot)
+    log(`throwaway remote cleanup ${throwawayRoot}: stopped=${String(result.stopped)} remaining=${String(result.remaining)} removed=${String(result.removed)}`)
+  } catch (error) {
+    // Cleanup is best effort: it must not replace a scenario's own verdict.
+    log(`throwaway remote cleanup ${throwawayRoot} failed: ${redact(String(error))}`)
+  }
+}
+
+/** @type {Awaited<ReturnType<typeof startHost>> | Awaited<ReturnType<typeof startDesktop>> | undefined} */
+let host
+try {
+  host = driver === 'agent'
+    ? undefined
+    : driver === 'desktop'
+      ? await startDesktop({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
+      : await startHost({
+          target,
+          pluginSpec: artifactSnapshot,
+          pluginConfig: requirements.pluginConfig,
+          ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
+          addHost,
+          fixtureModel: requirements.scriptedModel === true,
+        })
+} catch (error) {
+  await cleanupThrowaway()
+  throw error
+}
+
 // A resolver, not the page: `session.restart-host` replaces the driver's page, and
 // a facade holding the old one fails every later call against a closed target.
 const api = host === undefined ? undefined : await hostApi(() => host.page)
-/** @type {Record<string, unknown>} */
-const scratch = {}
 
 // Declared before the steps, not after: the checks a scenario asks a reader to
 // answer have to exist in the list a resume folds, or the fold would drop them.
@@ -615,6 +647,9 @@ for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, i
 
 try {
   await runSteps()
+} catch (error) {
+  await cleanupThrowaway()
+  throw error
 } finally {
   // What the page said about itself, written beside the verdict whether the run
   // passed or not. A client-side throw happens before any route the driver calls,
@@ -840,6 +875,7 @@ exact(
     : homeCount(remoteHome) <= 1,
   hygieneDetail,
 )
+await cleanupThrowaway()
 
 // Judged checks the scenario declares. They stay open until a judgement file
 // answers them, which is why an unjudged run is `inconclusive`, never `pass`.

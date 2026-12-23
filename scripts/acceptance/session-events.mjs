@@ -182,6 +182,26 @@ export function countToolResults(events, toolName) {
 }
 
 /**
+ * The outcome recorded for the most recent `approval/decided` event.
+ *
+ * A scenario that clicks Allow needs to distinguish "the decision reached the
+ * host and was a grant" from "an earlier deny or cancelled outcome is in the
+ * log". The audit event is the durable fact; the card's text is not.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {string | null} Outcome in log order, or null when there is none.
+ */
+export function lastApprovalOutcome(events) {
+  let outcome = null
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'approval/decided') continue
+    const data = isRecord(event.data) ? event.data : {}
+    outcome = typeof data.outcome === 'string' ? data.outcome : null
+  }
+  return outcome
+}
+
+/**
  * Tool call/result/error counts for every tool name in one snapshot.
  *
  * @param {readonly unknown[]} events Snapshot events.

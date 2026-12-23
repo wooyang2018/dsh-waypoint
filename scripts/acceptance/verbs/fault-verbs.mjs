@@ -288,7 +288,12 @@ export function wedgePluginLockScript(remoteHome, args = {}) {
     'mkdir -p "$PROFILE_DIR/.plugin-manager"',
     // A copy of sleep under the name the guard looks for. `cp` of a binary keeps
     // it runnable, so `comm` is `pnpm` and nothing has to be installed.
-    'HOLDER_DIR="$(mktemp -d /tmp/waypoint-lock-holder-XXXXXX)"',
+    // Keep the stand-in inside the throwaway root when the run owns one, so the
+    // run's cleanup removes both the process and the directory it ran from. A
+    // production home is never a place to create a test binary.
+    'HOLDER_PARENT="${WP_HOME%/*}"',
+    'case "$WP_HOME" in /tmp/waypoint-*/*) ;; *) HOLDER_PARENT=/tmp ;; esac',
+    'HOLDER_DIR="$(mktemp -d "$HOLDER_PARENT/holder-XXXXXX")"',
     'if command -v sleep >/dev/null 2>&1; then :; else echo "holderpid=0"; exit 0; fi',
     'HOLDER_BIN="$(command -v sleep)"',
     'cp "$HOLDER_BIN" "$HOLDER_DIR/pnpm" || { echo "holderpid=0"; exit 0; }',
