@@ -33,6 +33,27 @@ interface Manifest {
   readonly peerDependencies: Readonly<Record<string, string>>
 }
 
+/** The other two coupled peers, with the exact ranges both manifests must carry. */
+const COUPLED_PEERS: readonly {
+  readonly name: '@deepseek-ai/cordis' | '@deepseek-ai/schemastery'
+  readonly range: string
+  readonly admitted: readonly string[]
+  readonly refused: readonly string[]
+}[] = [
+  {
+    name: '@deepseek-ai/cordis',
+    range: '>=4.2.0 <4.3.0',
+    admitted: ['4.2.0', '4.2.1', '4.2.9'],
+    refused: ['4.1.9', '4.3.0', '4.3.0-rc.1', '4.0.0'],
+  },
+  {
+    name: '@deepseek-ai/schemastery',
+    range: '>=3.20.0 <4.0.0',
+    admitted: ['3.20.0', '3.20.1', '3.99.0'],
+    refused: ['3.19.9', '4.0.0', '4.0.0-rc.1'],
+  },
+]
+
 /**
  * Every DSH release this range has to decide, with what each evaluator answers.
  *
@@ -192,6 +213,27 @@ describe('DSH dependency range', () => {
     }
     for (const version of ['0.2.2-rc.5', '0.2.2']) {
       assert.equal(satisfies(version, range, false), false, `npm must refuse ${version}`)
+    }
+  })
+
+  it('pins both coupled peer ranges in both manifests and match the release-line contract', () => {
+    // Moving the DSH baseline means moving cordis and schemastery with it. Their
+    // range strings used to be consistent by coincidence with no guard, so a
+    // single-sided edit could re-open a line the rest of the package refuses.
+    for (const peer of COUPLED_PEERS) {
+      for (const { label, manifest } of MANIFESTS) {
+        assert.equal(
+          manifest.peerDependencies[peer.name],
+          peer.range,
+          `${label} must declare ${peer.name} ${peer.range}`,
+        )
+      }
+      for (const version of peer.admitted) {
+        assert.equal(satisfies(version, peer.range, false), true, `${peer.name} ${version} must be admitted`)
+      }
+      for (const version of peer.refused) {
+        assert.equal(satisfies(version, peer.range, false), false, `${peer.name} ${version} must be refused`)
+      }
     }
   })
 })

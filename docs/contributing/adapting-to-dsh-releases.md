@@ -108,7 +108,7 @@ zh: '其会话将显示在“未分组”下。'
 
     >=0.3.0-rc.1 <0.4.0-0
 
-DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
+DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定，也钉住 `cordis`（`>=4.2.0 <4.3.0`）与 `schemastery`（`>=3.20.0 <4.0.0`）在两个 manifest 里的默认范围及接受/拒绝版本。
 
 支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.4。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
 
