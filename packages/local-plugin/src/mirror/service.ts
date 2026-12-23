@@ -7710,6 +7710,7 @@ export class RemoteMirrorService {
       pending: undefined,
       // Card de-duplication.
       expiredQuestions: new Set(),
+      expiredApprovals: new Set(),
       remoteAnswered: new Set(),
       approvalCalls: new Map(),
       // Convergence, terminal state and once-per-runtime warnings.

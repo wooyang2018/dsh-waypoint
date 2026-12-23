@@ -162,7 +162,6 @@ import {
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
 import { ApprovalBridge } from './approvals.ts'
-import { remoteUiAttached } from './fanout.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -372,13 +371,11 @@ export class RemoteAgentService {
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
     this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
-      fanOut: () => config.dualAnswer !== 'local' && remoteUiAttached(ctx),
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
       },
     })
     this.#questions = new QuestionBridge(config.questionTimeoutMs, {
-      fanOut: config.dualAnswer !== 'local' && remoteUiAttached(ctx),
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
       },

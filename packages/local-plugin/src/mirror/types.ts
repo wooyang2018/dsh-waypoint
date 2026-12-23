@@ -323,6 +323,17 @@ export interface MirrorRuntime {
    */
   expiredQuestions: Set<string>
   /**
+   * Remote approval ids the host reported it no longer holds while the local
+   * card was up (a `snapshot` after reconnect or restart).
+   *
+   * The same role `expiredQuestions` plays for questions: aborting the card
+   * makes the local waterfall return `cancelled`/`unavailable`, and without this
+   * marker the dispatch tail would report that as if a human had declined. A
+   * host that restarted lost its pending table and cannot accept a decision, so
+   * the card is closed silently instead.
+   */
+  expiredApprovals?: Set<string>
+  /**
    * Requests a browser answered while this mirror's own card was still up.
    *
    * With `dualAnswer: both` a bridge on the host claims the request *and* shows

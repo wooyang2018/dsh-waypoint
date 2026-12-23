@@ -56,7 +56,7 @@ describe('approval bridge', () => {
     assert.equal(request.displayReason, 'Write file')
     assert.deepEqual(bridge.answer(request.id, 'allowed-once'), { accepted: true })
     assert.equal(await pending, 'allowed-once')
-    assert.equal(delegated, 0)
+    assert.equal(delegated, 1, 'both UIs are offered the request; the local answer won the race')
     assert.deepEqual(bridge.requests(), [])
     detach()
   })
@@ -129,8 +129,8 @@ describe('approval bridge', () => {
     assert.equal(bridge.hasSubscriber(), false)
   })
 
-  it('does not call the remote half when fan-out is off', async () => {
-    const bridge = new ApprovalBridge(0, { fanOut: false })
+  it('offers the request to the remote half too and accepts the local answer when it wins', async () => {
+    const bridge = new ApprovalBridge(0)
     const detach = bridge.attachStream()
     let delegated = 0
     const pending = bridge.ask(approvalRequest(), async () => {
@@ -141,12 +141,12 @@ describe('approval bridge', () => {
     assert.ok(request !== undefined)
     bridge.answer(request.id, 'allowed-once')
     assert.equal(await pending, 'allowed-once')
-    assert.equal(delegated, 0)
+    assert.equal(delegated, 1, 'the remote UI is never excluded from a claimed decision')
     detach()
   })
 
   it('withdraws the remote card when the local card answers first', async () => {
-    const bridge = new ApprovalBridge(0, { fanOut: true })
+    const bridge = new ApprovalBridge(0)
     const detach = bridge.attachStream()
     const request = approvalRequest()
     let observedSignal: AbortSignal | undefined
@@ -172,7 +172,7 @@ describe('approval bridge', () => {
   })
 
   it('uses the remote answer when the browser answers first and retires the local record', async () => {
-    const bridge = new ApprovalBridge(0, { fanOut: true })
+    const bridge = new ApprovalBridge(0)
     const detach = bridge.attachStream()
     const request = approvalRequest()
     let resolveRemote: ((outcome: 'allowed-once') => void) | undefined
@@ -187,7 +187,7 @@ describe('approval bridge', () => {
   })
 
   it('keeps waiting for the local card when the remote chain fails closed', async () => {
-    const bridge = new ApprovalBridge(0, { fanOut: true })
+    const bridge = new ApprovalBridge(0)
     const detach = bridge.attachStream()
     const request = approvalRequest()
     const pending = bridge.ask(request as never, async () => 'unavailable')
@@ -199,7 +199,7 @@ describe('approval bridge', () => {
   })
 
   it('keeps waiting for the local card when the remote chain rejects', async () => {
-    const bridge = new ApprovalBridge(0, { fanOut: true })
+    const bridge = new ApprovalBridge(0)
     const detach = bridge.attachStream()
     const request = approvalRequest()
     const pending = bridge.ask(request as never, async () => {

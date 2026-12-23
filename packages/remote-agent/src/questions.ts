@@ -105,30 +105,20 @@ export class QuestionBridge {
    */
   readonly #streams = new Set<object>()
   readonly #timeoutMs: number
-  /**
-   * Whether a claimed question is also shown in the remote Web UI.
-   *
-   * Off for `dualAnswer: 'local'` and for a Host whose Gateway cannot be probed,
-   * because in both cases the bridge keeps the exclusive claim it had before
-   * fan-out existed. See `fanout.ts`.
-   */
-  readonly #fanOut: boolean
   /** Diagnostic sink, so this module never reaches for a host logger itself. */
   readonly #log: (message: string, ...args: unknown[]) => void
 
   /**
    * @param timeoutMs - how long to wait for an answer; `0` waits indefinitely.
-   * @param options - fan-out switch and diagnostics.
+   * @param options - diagnostics sink.
    */
   constructor(
     timeoutMs: number,
     options: {
-      readonly fanOut?: boolean
       readonly log?: (message: string, ...args: unknown[]) => void
     } = {},
   ) {
     this.#timeoutMs = timeoutMs
-    this.#fanOut = options.fanOut === true
     this.#log = options.log ?? (() => {})
   }
 
@@ -277,6 +267,11 @@ export class QuestionBridge {
     }
     let timedOut = false
     let expiredCallId: string | undefined
+    // The request's own signal, captured before `raceLocalAndRemote` replaces
+    // `request.signal` with its child controller. Reading the reason off the
+    // mutated property later would see the child (not yet aborted) and miss
+    // DSH's `ASK_TIMED_OUT` classification.
+    const parentSignal = request.signal
     // Captured out of the executor so a browser that answers first can retire this
     // card: without it the pending record, its timer and its abort listener would
     // outlive the decision, and the mirrored composer would keep offering an
@@ -288,7 +283,7 @@ export class QuestionBridge {
         if (settled) return
         settled = true
         if (timer !== undefined) clearTimeout(timer)
-        request.signal?.removeEventListener('abort', onAbort)
+        parentSignal?.removeEventListener('abort', onAbort)
         // `keep` is only ever set on the expiry paths. It leaves the record for
         // `#recordExpiry` below, which deletes it and publishes the
         // tombstone in one step, so a reader never sees neither a pending
@@ -302,7 +297,7 @@ export class QuestionBridge {
         // with an `ASK_TIMED_OUT` reason and keeps the call answerable as a late
         // reply, so it is marked as an expiry; a cancelled turn carries any other
         // reason and withdraws the question.
-        const reason = request.signal?.reason as { code?: unknown } | undefined
+        const reason = parentSignal?.reason as { code?: unknown } | undefined
         if (reason?.code === 'ASK_TIMED_OUT') {
           timedOut = true
           expiredCallId = projected.callId
@@ -329,11 +324,11 @@ export class QuestionBridge {
       // between the handler being chosen and the bridge seeing it. Run the same
       // classification the listener would instead of assuming a withdrawal: an
       // `ASK_TIMED_OUT` reason still owes DSH its late-reply code.
-      if (request.signal?.aborted === true) {
+      if (parentSignal?.aborted === true) {
         onAbort()
         return
       }
-      request.signal?.addEventListener('abort', onAbort, { once: true })
+      parentSignal?.addEventListener('abort', onAbort, { once: true })
       this.#pending.set(id, {
         request: projected,
         resolve: finish,
@@ -341,16 +336,12 @@ export class QuestionBridge {
       })
       this.#events.emit('request', projected)
     })
-    // Fan-out: the mirrored card and the remote browser's card both describe this
-    // pending question, so both may show it and the first answer wins. See
-    // `fanout.ts` for why the waterfall cannot do this by itself.
-    //
-    // The remote half starts here, before any `await`, because a Cordis `next()`
-    // may be called exactly once and the local answer below consumes several
-    // turns of the microtask queue.
-    const outcome = !this.#fanOut
-      ? await localOutcome
-      : await this.#askBoth(request, next, localOutcome, value => { settleLocal(value) })
+    // Both UIs see a claimed question: the local card above and the remote Web UI
+    // through `next()`, whichever answers first wins. A browser that connects
+    // later receives the Gateway's replay of the pending event. The remote half
+    // starts here, before any `await`, because a Cordis `next()` may be called
+    // exactly once. See `fanout.ts`.
+    const outcome = await this.#askBoth(request, next, localOutcome, value => { settleLocal(value) })
     // An expiry is not a decision, and the record cannot stay: a submission would
     // land on a waterfall nobody awaits, because DSH's late-reply path needs the
     // live Agent that asked. What survives is a tombstone, so a bridge that
@@ -368,7 +359,6 @@ export class QuestionBridge {
       throw questionError(reason, expiredCallId === undefined ? 'ASK_CANCELLED' : 'ASK_TIMED_OUT')
     }
     if (outcome.kind === 'delegated') {
-      if (!this.#fanOut) return await next()
       throw questionError('no UI could show the question', 'ASK_ABORTED')
     }
     if (outcome.kind === 'cancelled') {

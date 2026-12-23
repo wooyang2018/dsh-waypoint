@@ -93,7 +93,7 @@ describe('question expiry', () => {
     // process stays alive — so the tombstone is polled for and the rejection read after
     // it: the test asserts the deadline actually fired, instead of inferring it from
     // whichever way the ask happened to settle.
-    const settled = ask(asked, async () => ({ answers: [] })).then(
+    const settled = ask({ ...asked }, async () => await new Promise(() => {})).then(
       () => undefined,
       (error: { code?: string }) => error,
     )
@@ -113,7 +113,7 @@ describe('question expiry', () => {
     service.attachQuestionStream()
     const controller = new AbortController()
     const pending = ask({ ...asked, wait: { callId: 'call-1' }, signal: controller.signal },
-      async () => ({ answers: [] }))
+      async () => await new Promise(() => {}))
     await waitFor(() => service.questionRequests().length === 1)
 
     controller.abort(Object.assign(new Error('timed out'), { code: 'ASK_TIMED_OUT' }))
@@ -132,7 +132,7 @@ describe('question expiry', () => {
     const controller = new AbortController()
     controller.abort(Object.assign(new Error('timed out'), { code: 'ASK_TIMED_OUT' }))
     const pending = ask({ ...asked, wait: { callId: 'call-2' }, signal: controller.signal },
-      async () => ({ answers: [] }))
+      async () => await new Promise(() => {}))
 
     await assert.rejects(() => pending, (error: { code?: string }) => error.code === 'ASK_TIMED_OUT')
     assert.deepEqual(service.questionRequests(), [], 'the record must not stay pending')
@@ -142,11 +142,18 @@ describe('question expiry', () => {
   it('leaves no tombstone for a question that was answered', async () => {
     const { service, ask } = await host()
     service.attachQuestionStream()
-    const pending = ask(asked, async () => ({ answers: [] }))
+    const detach = service.attachQuestionStream()
+    let resolveRemote: ((value: { answers: Array<{ id: string; selected: string[] }> }) => void) | undefined
+    // A fresh object per ask: the race assigns a child `signal` onto the request,
+    // and reusing the module-level literal would make the next case inherit it.
+    const pending = ask({ ...asked }, () => new Promise(resolve => { resolveRemote = resolve }))
     await waitFor(() => service.questionRequests().length === 1)
     const id = service.questionRequests()[0]!.id
+    assert.ok(id.length > 0)
 
-    service.answerQuestion(id, { kind: 'answer', answers: [{ id: 'q1', selected: ['fast'] }] })
+    // The remote Web UI answers first; the bridge must resolve with that batch and
+    // leave no tombstone (this is not an expiry).
+    resolveRemote?.({ answers: [{ id: 'q1', selected: ['fast'] }] })
     const answer = await pending as { answers?: unknown[] }
 
     assert.equal(answer.answers?.length, 1, 'the batch reaches the waiter')

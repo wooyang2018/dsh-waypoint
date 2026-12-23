@@ -69,7 +69,7 @@ describe('question bridge subscriber gate', () => {
     // enforces; anything else reads as "answered by omission" to the model.
     bridge.answer(request!.id, { kind: 'answer', answers: [{ id: 'q1', selected: ['a'] }] })
     await pending
-    assert.equal(delegated, 0, 'an attached bridge answers instead of the chain')
+    assert.equal(delegated, 1, 'an attached bridge also hands the question to the chain, never instead of it')
     detach()
   })
 
@@ -176,7 +176,7 @@ describe('approval bridge subscriber gate', () => {
     assert.ok(request !== undefined, 'an attached bridge must park the request')
     service.answerApproval(request.id, 'allowed-once')
     assert.equal(await pending, 'allowed-once')
-    assert.equal(delegated, 0, 'an attached bridge answers instead of the chain')
+    assert.equal(delegated, 1, 'an attached bridge also hands the approval to the chain, never instead of it')
     detach()
     assert.equal(service.hasApprovalSubscriber(), false)
   })

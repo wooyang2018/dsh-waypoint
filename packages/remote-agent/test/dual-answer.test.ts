@@ -9,22 +9,27 @@
  * exclusivity was the reported defect: opening the remote Web UI showed no card at
  * all, because this side had already claimed it.
  *
- * These cases pin the four arrangements that matter, and each maps to a way the
- * fan-out can go wrong:
+ * There is no longer a mode or a probe that decides whether to fan out. A claimed
+ * request always starts `next()` as well; the Gateway keeps a pending forwarded
+ * event and replays it to an owner Client that connects later, and a child-signal
+ * abort withdraws it when the local card answers first. These cases pin the
+ * arrangements that matter, using a `next()` that behaves the way the Gateway
+ * does:
  *
- * - the local card answers first — the remote card must be withdrawn, or the
- *   Gateway keeps the pending event and replays it to every browser that connects
- *   later;
+ * - the local card answers first — the remote card must be withdrawn, so the
+ *   pending event is not replayed to every browser that connects later;
  * - a browser answers first — its decision is the one that counts;
- * - no browser is attached — the chain's fail-closed `unavailable` must not
- *   outvote the human looking at the mirrored card;
- * - the Host cannot be probed — the exclusive claim must come back.
+ * - no browser is attached yet — the pending event waits for an owner Client,
+ *   which receives it on connect; the local answer is still accepted meanwhile;
+ * - the chain refuses or delegates — that is not a human decision, so the local
+ *   card keeps waiting and decides;
+ * - the Host cannot be probed — there is nothing to probe any more.
  */
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { raceLocalAndRemote, remoteUiAttached } from '../src/fanout.ts'
+import { raceLocalAndRemote } from '../src/fanout.ts'
 import { QuestionBridge } from '../src/questions.ts'
 
 /** One browser answer, as `$events/result` would deliver it. */
@@ -35,43 +40,61 @@ type Outcome = string
  *
  * With a browser attached it stays pending until {@link answer}; withdrawing the
  * projected signal rejects it, exactly like a Gateway cancel frame. With none it
- * resolves immediately with the chain's own fail-closed answer — which is what
- * `dsh-user-approval` produces once every listener has declined, and the trap the
- * "no browser" case exists for.
+ * stays pending too: the pending event is kept and replayed by {@link connect},
+ * which is what the Gateway's `openRemoteEvents` does for owner Clients. A
+ * fail-closed chain (a Host with no remote carrier listening) answers
+ * `unavailable` immediately instead, and a delegating question answers with an
+ * empty batch.
  */
 class RemoteHalf {
   /** How many browsers the request reached, for the "both cards" assertion. */
   delivered = 0
   /** How many withdrawals reached the browser. */
   cancelled = 0
+  /** Whether the projected event is still waiting for an owner Client. */
+  pending: boolean
+  /** Whether a local withdrawal removed the pending event. */
+  withdrawn = false
   readonly #browsers: number
+  readonly #refusal: Outcome | undefined
+  readonly #delegated: boolean | undefined
   #resolve: ((outcome: Outcome) => void) | undefined
+  #reject: ((error: Error) => void) | undefined
   #answered = false
 
   /**
-   * @param browsers - owner Clients that could show the request; `0` means none.
+   * @param options.browsers - owner Clients attached when the request is projected.
+   * @param options.refusal - a fail-closed answer, when the Host has no remote carrier.
+   * @param options.delegated - answer with an empty batch, as a delegating carrier does.
    */
-  constructor(browsers: number) {
-    this.#browsers = browsers
+  constructor(options: { readonly browsers: number; readonly refusal?: Outcome; readonly delegated?: boolean }) {
+    this.#browsers = options.browsers
+    this.#refusal = options.refusal
+    this.#delegated = options.delegated
+    this.pending = this.#refusal === undefined && !this.#delegated
   }
 
   /** The continuation `dsh-api-remotes` installs: forward, then wait. */
-  /**
-   * The continuation `dsh-api-remotes` installs: forward, then wait.
-   *
-   * With no owner Client the frame is projected but delivered to nobody, and the
-   * Gateway has no zero-delivery fallback — it settles `next` only once a
-   * *delivery* is removed (`receiveRemoteEventResult`). So the promise simply never
-   * settles, which is exactly why the exclusive claim still exists.
-   */
-  readonly next = (): Promise<Outcome> => new Promise<Outcome>(resolve => {
-    this.#resolve = resolve
-    this.delivered += this.#browsers
-  })
+  readonly next = (): Promise<Outcome> => {
+    if (this.#refusal !== undefined) return Promise.resolve(this.#refusal)
+    if (this.#delegated) return Promise.resolve('')
+    if (this.#browsers > 0) this.delivered += this.#browsers
+    return new Promise<Outcome>((resolve, reject) => {
+      this.#resolve = resolve
+      this.#reject = reject
+    })
+  }
+
+  /** An owner Client connects: the Gateway replays every pending event to it. */
+  connect(): void {
+    if (!this.pending || this.#answered) return
+    this.delivered += 1
+  }
 
   /** A browser answers the card. */
   answer(outcome: Outcome): void {
     this.#answered = true
+    this.pending = false
     this.#resolve?.(outcome)
   }
 
@@ -86,18 +109,30 @@ class RemoteHalf {
     signal?.addEventListener('abort', () => {
       if (this.#answered) return
       this.cancelled += 1
+      if (this.pending) {
+        this.pending = false
+        this.withdrawn = true
+        // `cancelRemoteEvent` rejects the forwarded promise. Nothing awaits `next`
+        // besides the race, which handles it.
+        this.#reject?.(new Error('typert gateway: Remote event was cancelled'))
+      }
     }, { once: true })
   }
 }
 
 /** One run of the race, with both sides' handles. */
-function startRace(options: { readonly browsers: number; readonly signal?: AbortSignal }): {
+function startRace(options: {
+  readonly browsers: number
+  readonly refusal?: Outcome
+  readonly delegated?: boolean
+  readonly signal?: AbortSignal
+}): {
   readonly remote: RemoteHalf
   readonly answerLocally: (outcome: Outcome) => void
   readonly settle: Promise<{ outcome: Outcome; winner: string }>
 } {
   const request: { signal?: AbortSignal } = options.signal === undefined ? {} : { signal: options.signal }
-  const remote = new RemoteHalf(options.browsers)
+  const remote = new RemoteHalf(options)
   let resolveLocal: ((outcome: Outcome) => void) | undefined
   const local = new Promise<Outcome>(resolve => { resolveLocal = resolve })
   const next = async (): Promise<Outcome> => {
@@ -115,6 +150,7 @@ function startRace(options: { readonly browsers: number; readonly signal?: Abort
       next,
       local,
       isRefusal: outcome => outcome === 'unavailable',
+      isLocalDelegation: outcome => outcome === 'delegated',
     }),
   }
 }
@@ -133,6 +169,7 @@ describe('fan-out: both UIs show one pending request', () => {
     assert.equal(settled.outcome, 'allowed-once')
     assert.equal(settled.winner, 'local')
     assert.equal(run.remote.cancelled, 1, 'the remote card must be withdrawn')
+    assert.equal(run.remote.pending, false, 'the pending event is removed, not left for a later browser')
   })
 
   it('takes the browser answer when it wins', async () => {
@@ -144,18 +181,28 @@ describe('fan-out: both UIs show one pending request', () => {
     assert.equal(run.remote.cancelled, 0, 'a decision was delivered, so nothing is withdrawn')
   })
 
-  it('still settles on the local answer when no browser ever shows the card', async () => {
-    // The reason the exclusive claim cannot simply be deleted: with no owner Client
-    // the forwarded event is projected but delivered to nobody, and the Gateway has
-    // no zero-delivery fallback — it settles `next` only once a delivery is
-    // *removed*. So the remote half never settles. The local card must still decide,
-    // and withdrawing the projection is what keeps the pending event from
-    // accumulating on the Host.
+  it('starts pending with no browser, replays to an owner that connects later, and lets it answer', async () => {
+    // The old exclusive claim existed because a zero-delivery projection never
+    // settles. The Gateway keeps it pending and replays it when an owner Client
+    // connects; so it is safe to project without probing.
+    const run = startRace({ browsers: 0 })
+    assert.equal(run.remote.delivered, 0)
+    assert.equal(run.remote.pending, true, 'the event waits for an owner Client')
+    run.remote.connect()
+    assert.equal(run.remote.delivered, 1, 'the owner receives the replayed pending event')
+    run.remote.answer('rejected')
+    const settled = await run.settle
+    assert.equal(settled.outcome, 'rejected')
+    assert.equal(settled.winner, 'remote')
+  })
+
+  it('still settles on the local answer when no browser ever shows the card, and clears the pending event', async () => {
     const run = startRace({ browsers: 0 })
     run.answerLocally('allowed-once')
     const settled = await run.settle
     assert.equal(settled.outcome, 'allowed-once', 'the local human decides')
     assert.equal(settled.winner, 'local')
+    assert.equal(run.remote.withdrawn, true, 'the pending projection is cancelled so no later browser replays it')
   })
 
   it('does not treat an aborted turn as a remote decision', async () => {
@@ -167,32 +214,21 @@ describe('fan-out: both UIs show one pending request', () => {
     assert.equal(settled.outcome, 'cancelled')
     assert.equal(settled.winner, 'local', 'a cancelled turn is never a browser decision')
   })
-})
 
-describe('fan-out: the Host probe', () => {
-  it('answers false for a Host with no gateway at all', () => {
-    // The exclusive claim is the safe default: a projection this side cannot
-    // withdraw leaves a card in a browser that may never be cleaned up.
-    const ctx = { get: () => undefined, logger: { debug() {} } }
-    assert.equal(remoteUiAttached(ctx as never), false)
+  it('does not treat a fail-closed remote chain as a decision and keeps waiting for the local card', async () => {
+    const run = startRace({ browsers: 0, refusal: 'unavailable' })
+    run.answerLocally('allowed-once')
+    const settled = await run.settle
+    assert.equal(settled.outcome, 'allowed-once')
+    assert.equal(settled.winner, 'local')
   })
 
-  it('answers false when the gateway offers no probe (an older Host)', () => {
-    const ctx = { get: () => ({ invoke() {}, stream() {} }), logger: { debug() {} } }
-    assert.equal(remoteUiAttached(ctx as never), false)
-  })
-
-  it('answers false when the probe throws', () => {
-    const ctx = {
-      get: () => ({ hasLiveClient: () => { throw new Error('gateway not ready') } }),
-      logger: { debug() {} },
-    }
-    assert.equal(remoteUiAttached(ctx as never), false)
-  })
-
-  it('answers true only for an attached owner client', () => {
-    const ctx = { get: () => ({ hasLiveClient: () => true }), logger: { debug() {} } }
-    assert.equal(remoteUiAttached(ctx as never), true)
+  it('a local delegation waits on the already-started remote half instead of calling next twice', async () => {
+    const run = startRace({ browsers: 1, delegated: true })
+    run.answerLocally('delegated')
+    const settled = await run.settle
+    assert.equal(settled.outcome, '')
+    assert.equal(settled.winner, 'remote')
   })
 })
 
@@ -205,7 +241,7 @@ describe('fan-out: question bridge', () => {
     // No stream: the pre-existing gate still wins and the browser keeps the
     // question. Double-dispatching here would show a card in a mirror nobody has
     // attached to.
-    const bridge = new QuestionBridge(0, { fanOut: true })
+    const bridge = new QuestionBridge(0)
     let delegated = 0
     const answer = await bridge.ask(question(), async () => {
       delegated += 1
@@ -216,7 +252,7 @@ describe('fan-out: question bridge', () => {
   })
 
   it('answers from the local card and does not ask the chain a second time', async () => {
-    const bridge = new QuestionBridge(0, { fanOut: true })
+    const bridge = new QuestionBridge(0)
     const detach = bridge.attachStream()
     let asked = 0
     const pending = bridge.ask(question(), async () => {
@@ -240,7 +276,7 @@ describe('fan-out: question bridge', () => {
     // `delegated` is not a decision: no mirror can show the question, so the
     // browser answers it. With fan-out that half is already running, so the
     // delegation must not call `next()` a second time.
-    const bridge = new QuestionBridge(0, { fanOut: true })
+    const bridge = new QuestionBridge(0)
     const detach = bridge.attachStream()
     let delegated = 0
     const pending = bridge.ask(question(), async () => {

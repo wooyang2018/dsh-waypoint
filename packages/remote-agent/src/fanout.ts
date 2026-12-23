@@ -24,48 +24,16 @@
  * 2. **`next()` may reject, and the rejection is handled here.** Withdrawing the
  *    card rejects the forwarded event, and an unhandled rejection is a process
  *    exit for Node. Nothing else awaits this call.
- * 3. **A refusing `next()` is not a decision.** With no browser attached the
- *    chain answers `unavailable` immediately — "no answerer was reachable", not
- *    "a human declined". Reporting that would turn a waiting mirror into a
- *    refusal, so the local half keeps waiting instead.
+ * 3. **A refusing `next()` is not a decision.** The chain can answer
+ *    `unavailable` — "no answerer was reachable", not "a human declined".
+ *    Reporting that would turn a waiting mirror into a refusal, so the local
+ *    half keeps waiting instead. A Host with no browser attached does not need
+ *    a probe before calling `next()`: the Gateway keeps the pending event and
+ *    replays it to an owner Client that connects later, and aborting the child
+ *    signal withdraws it when the local card answers first.
  *
  * @module dsh-waypoint-agent/fanout
  */
-
-import type { Context } from '@deepseek-ai/cordis'
-
-/** The slice of the Typert gateway the fan-out probe reads. */
-interface LiveClientProbe {
-  hasLiveClient?: () => boolean
-}
-
-/**
- * Whether this Host can show a forwarded request in a remote browser.
- *
- * A Host that does not offer the probe answers `false`, deliberately: the caller
- * then keeps the exclusive claim, whose failure mode — one card, in the mirror,
- * nothing in the browser — is the known one. Guessing "yes" against an absent
- * probe would project the request anyway and leave a card in a browser that this
- * side may never be able to withdraw.
- *
- * The rule is inverted from `answeringClientAttached` on the local plugin side on
- * purpose. There, an absent probe must not read as "nobody is there", because the
- * cost of the wrong answer is refusing a question nobody declined. Here the cost
- * is a stranded duplicate card, so the conservative answer is the other one.
- *
- * @param ctx - the host context that owns the gateway.
- * @returns whether a browser is attached that could answer a forwarded request.
- */
-export function remoteUiAttached(ctx: Context): boolean {
-  const gateway = ctx.get('typertGateway') as LiveClientProbe | undefined
-  if (gateway === undefined || typeof gateway.hasLiveClient !== 'function') return false
-  try {
-    return gateway.hasLiveClient()
-  } catch (error) {
-    ctx.logger.debug('dsh-waypoint-agent: gateway probe failed: %s', String(error))
-    return false
-  }
-}
 
 /** One side's answer, tagged so a race can tell which produced it. */
 type Settled<L, R> =

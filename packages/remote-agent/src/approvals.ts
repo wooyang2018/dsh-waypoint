@@ -33,25 +33,20 @@ export class ApprovalBridge {
   /** Opaque tokens, one per attached local stream. */
   readonly #streams = new Set<object>()
   readonly #timeoutMs: number
-  readonly #fanOut: boolean | (() => boolean)
   readonly #log: (message: string, ...args: unknown[]) => void
 
   /**
    * @param timeoutMs - how long a bridged approval waits before answering
    *   `unavailable`; `0` waits indefinitely, matching DSH.
-   * @param options - fan-out switch and diagnostics. The caller decides
-   *   {@link fanOut} per request when the Gateway probe can change; a stable
-   *   value is enough for a bridge whose host cannot gain a browser mid-run.
+   * @param options - diagnostics sink.
    */
   constructor(
     timeoutMs: number,
     options: {
-      readonly fanOut?: boolean | (() => boolean)
       readonly log?: (message: string, ...args: unknown[]) => void
     } = {},
   ) {
     this.#timeoutMs = timeoutMs
-    this.#fanOut = options.fanOut ?? false
     this.#log = options.log ?? (() => {})
   }
 
@@ -91,10 +86,8 @@ export class ApprovalBridge {
   /**
    * Bridge one approval to the local mirror, or hand it back to the remote UI.
    *
-   * No attached stream means `next()`: the prepended waterfall would otherwise
-   * hide the request from the chain's own remote-browser answerer while nobody
-   * can see the local card. Everything after the gate follows the same
-   * signal-before-next and first-decision-wins rules as the question bridge.
+   * A claimed approval is raced against the remote Web UI's copy: the local card
+   * and the browser both show it, and the first answer wins. See `fanout.ts`.
    */
   async ask(
     request: ApprovalRequestEvent,
@@ -139,7 +132,10 @@ export class ApprovalBridge {
       request.signal?.addEventListener('abort', onAbort, { once: true })
       this.#events.emit('request', projected)
     })
-    if (!this.#dualUiEnabled()) return local
+    // Both UIs see a claimed approval: the local card above and the remote Web UI
+    // through `next()`, whichever answers first wins. A browser that connects
+    // later receives the Gateway's replay of the pending event; a browser that
+    // disconnects before answering does not turn into a decision.
     const race = await raceLocalAndRemote({
       request,
       next,
@@ -152,9 +148,5 @@ export class ApprovalBridge {
     })
     if (race.winner === 'remote') settle(race.outcome)
     return race.outcome
-  }
-
-  #dualUiEnabled(): boolean {
-    return typeof this.#fanOut === 'function' ? this.#fanOut() : this.#fanOut
   }
 }

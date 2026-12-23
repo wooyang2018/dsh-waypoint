@@ -276,17 +276,19 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 认领之后：两处都显示，先答者胜
 
-那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以默认（`dualAnswer: both`）改成两侧同时显示、先答者胜。
+那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以认领后的请求总是两侧同时显示、先答者胜；`dualAnswer` 已删除，没有独占档，也不按"此刻有没有浏览器"决定是否双发。
 
 `packages/remote-agent/src/fanout.ts` 是审批桥与提问桥共用的双发原语（`raceLocalAndRemote`），两侧只在本地委托/远端否决的判定与胜出后的清理回调上不同，它依赖三个容易被改坏的点：
 
 - **信号必须在 `next()` 之前替换。** `dsh-api-gateway` 的 `startRemoteEvent` 从链上交给它的那个对象读 `signal`，所以把子控制器赋到 `request.signal` 上才是"远端那张卡也能被这边收回"的唯一途径。abort 父信号会取消工具调用，那是另一件事。
 - **`next()` 的 rejection 必须当场挂上。** 收回卡片会让转发的事件 reject，而这次调用没有别的 await 者，一次未处理的 rejection 在 Node 里就是进程退出。
-- **没有浏览器时 `next()` 根本不会 settle。** 这不是"链条立刻 fail-closed"——Gateway 只在某个**投递**被移除之后才回退到 `next`（`receiveRemoteEventResult` 里 `deliveries.size === 0` 那一条），而零投递的 frame 没有任何投递可移除，于是那个 promise 永远挂着。这是独占认领那条路仍然存在的**唯一**理由：没有它就等于把一次审批交给一个永不到达的答案。反过来，`isRefusal` 覆盖的是另一种情形——有浏览器、但它把请求 `delegate` 回来了，那时链条确实会给出 `unavailable`，而那不是"用户拒绝了"，本地卡应当继续等。
+- **没有浏览器时 `next()` 暂时不会 settle，但事件不会丢。** 这不是"链条立刻 fail-closed"——Gateway 只在某个**投递**被移除之后才回退到 `next`（`receiveRemoteEventResult` 里 `deliveries.size === 0` 那一条），而零投递的 frame 没有任何投递可移除，于是那个 promise 先挂着；Gateway 把这条 pending 留在 `pendingRemoteEvents`，新的 owner Client 连上时 `openRemoteEvents` 会把它重放给该客户端（`deliverRemoteEvent`），由它作答。本地卡片若先答，`withdraw()` abort 子控制器，Gateway 的 `cancelRemoteEvent` 清掉 pending、让 `next` 拒绝并被竞速吸收，不会留一张永远撤不掉的卡。所以不需要探测浏览器是否存在。每个玩家都要注意：业务上的"有人但把请求 `delegate` 回来了"或"链条直接拒绝"是另一件事，链路给出 `unavailable`/`delegated` 时那不是"用户拒绝了"，`isRefusal` 让本地卡继续等。
 
 反方向——浏览器先答——不需要新增协议帧：DSH 自己把决定写进远端会话日志（审批是 `approval/asked` + `approval/decided` 这对审计事件，提问是关掉那次调用的 `tool/result`），而镜像本来就在重放这两类。`#noteRemoteAnswer`（`packages/local-plugin/src/mirror/service.ts`）在重放时把 id 记进 `runtime.remoteAnswered` 并 abort 对应卡片的控制器，桥的收尾看到这个标记就**不**再向宿主机提交决定——那个决定已经存在，再发一次只会得到 `not pending`，而把 abort 报成 `cancelled` 等于告诉模型有人拒绝了一个已经有答案的问题。代价是宿主机先答时，本地卡片最多晚一个轮询周期（`mirrorPollMs`，默认 1.5s）才关闭。
 
-探测不到宿主机 Gateway（没有 `typertGateway.hasLiveClient`）时自动退回 `dualAnswer: 'local'`，也就是本插件此前的独占认领。这个方向的"保守"与本地侧 `answeringClientAttached` 的相反，是刻意的：那边猜错的代价是拒绝一个没人拒绝的提问，这边猜错的代价是在某个浏览器里留下一张这边收不回的卡片。
+不再有探测与回退：`remote-agent` 侧不对 `hasLiveClient` 求值，`fanout.ts` 也没有 `remoteUiAttached`。本地插件侧 `answeringClientAttached` 仍然用于「本机有没有窗口能画出站点自己的卡片」，与远端浏览器是否开着是两回事。
+
+**重启后的旧卡片由 `snapshot` 收尾。** 远端 agent 进程重启会清空内存里的审批与提问待决表，且不会补写 `approval/decided` 或 `tool/result`；本地卡片在屏上不能靠事件重放关闭。两条流重连时都以 `snapshot { pending }` 收尾，两个本地桥都按它核对：提问桥的 `QuestionWaits` 与审批桥的 `#openCards` 都会 abort 不在 `pending` 里的本地卡，并把 id 记进 runtime 的 `expiredQuestions`/`expiredApprovals`，使 `#dispatch` 尾部不把它报告成人拒绝了或向远端 POST 一份会被判 `not pending` 的答复；`pending` 里仍有的卡片保持原样。浏览器先如期答复的卡片仍由 `#noteRemoteAnswer` 根据 `approval/decided`/`tool/result` 关闭。
 
 > **plan review 走的是同一条路。** `dsh-plan-mode` 的 `EXIT_PLAN_MODE` 用 `userQuestions.ask` 带着 `intent.kind === 'plan-review'` 提问，所以提问桥的双发一落地，计划审阅也自动两侧都出现；本地门面 Agent 没有预设绑定不影响这件事，那只决定**呈现**（各自的 `dsh-client-ui-user-questions` 会把它渲染成计划面板）。
 

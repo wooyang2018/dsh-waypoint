@@ -59,13 +59,20 @@ export class ApprovalBridge {
    * The local wait of every approval card currently on screen, keyed by host and
    * tool call id.
    *
-   * `noteAnswered` needs a handle to abort: with `dualAnswer: both` the remote Web
-   * UI may answer while this card is still up, and the only thing that closes a
-   * local card is aborting the controller its waterfall was given. The tool call
-   * is the key because that is what `approval/decided` is correlated to on replay
-   * (see `#noteRemoteAnswer` in `service.ts`).
+   * The remote Web UI may answer while this card is still up, and the only thing
+   * that closes a local card is aborting the controller its waterfall was given.
+   * The tool call is the key because that is what `approval/decided` is
+   * correlated to on replay (see `#noteRemoteAnswer` in `service.ts`). The wire
+   * id and the runtime are kept beside it so a `snapshot` on a reconnected stream
+   * can find the card the host no longer holds, the same way `QuestionWaits`
+   * does for questions.
    */
-  readonly #openCards = new Map<string, { controller: AbortController; mark: string }>()
+  readonly #openCards = new Map<string, {
+    readonly controller: AbortController
+    readonly mark: string
+    readonly approvalId: string
+    readonly runtime: MirrorRuntime
+  }>()
 
   constructor(deps: ApprovalBridgeDeps) {
     this.#ctx = deps.ctx
@@ -184,7 +191,7 @@ export class ApprovalBridge {
     const cardKey = `${hostId}\u0000${mark}`
     // Registered before the waterfall runs, so an `approval/decided` that the
     // replay delivers while the card is up still finds a handle to abort.
-    this.#openCards.set(cardKey, { controller: local, mark })
+    this.#openCards.set(cardKey, { controller: local, mark, approvalId: request.id, runtime })
     let outcome: ApprovalOutcome = 'unavailable'
     try {
       const waterfall = this.#ctx.waterfall as unknown as (
@@ -213,6 +220,19 @@ export class ApprovalBridge {
       this.#openCards.delete(cardKey)
     }
     if (runtime.stopped) return
+    // A card closed by `#reconcile` belongs to an approval the host no longer
+    // holds (it restarted and lost its pending table, or another UI answered it
+    // while this stream was away). Posting the abort outcome would earn a
+    // `not pending` rejection, and reporting it as a user decision would make
+    // the model believe someone declined. Leave the record silent.
+    if (runtime.expiredApprovals?.delete(request.id) === true) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: approval %s is no longer pending on %s; closing the local card without an answer',
+        request.id,
+        hostId,
+      )
+      return
+    }
     // A card closed by `noteAnswered` was answered in the remote UI, so the Host
     // already holds a decision: posting this one would be refused as `not pending`
     // and would leave a second audit event behind if it were not.
@@ -265,7 +285,7 @@ export class ApprovalBridge {
    * when it is not exactly one this answers `undefined` rather than closing the
    * wrong card.
    */
-  #onlyOpenCard(hostId: string): { controller: AbortController; mark: string } | undefined {
+  #onlyOpenCard(hostId: string): { readonly controller: AbortController; readonly mark: string } | undefined {
     const prefix = `${hostId}\u0000`
     const open = [...this.#openCards.entries()].filter(([key]) => key.startsWith(prefix))
     return open.length === 1 ? open[0]?.[1] : undefined
@@ -303,7 +323,7 @@ export class ApprovalBridge {
   }
 
   /**
-   * Drop queued approvals this host no longer holds, after a stream replay.
+   * Drop queued and open approvals this host no longer holds, after a stream replay.
    *
    * The local counterpart of the remote's `snapshot` frame, and the answer to a
    * state nothing else on this path can express. Two causes produce it and neither
@@ -312,10 +332,13 @@ export class ApprovalBridge {
    * both cases the host would reject a later answer as `not pending`, so the entry
    * must go rather than wait for a flush that can only produce a rejected card.
    *
-   * Only *queued* entries are touched. A card already on screen is closed by
-   * `noteAnswered` from the replayed `approval/decided`, not by this: the two carry
-   * different information, and aborting a card from a membership check would close
-   * it without the explanation the replay provides.
+   * A queued entry is simply dropped: no card exists yet, so nothing is aborted.
+   * A card already on screen is aborted and its runtime is marked through
+   * `expiredApprovals`, so the dispatch tail closes it without reporting
+   * `cancelled` or `unavailable` as a human decision and without posting an answer
+   * the host would reject as `not pending`. A card the snapshot still names is
+   * left alone; an answered approval is closed by `noteAnswered` from the
+   * replayed `approval/decided` instead.
    *
    * @param hostId host whose stream just finished its replay.
    * @param pending approval ids the host still holds.
@@ -334,10 +357,24 @@ export class ApprovalBridge {
       if (remaining.length === 0) this.#pendingApprovals.delete(pendingKey)
       else this.#pendingApprovals.set(pendingKey, remaining)
     }
-    if (dropped === 0) return
+    // Cards already on screen: the snapshot is the only frame that tells a
+    // reconnecting bridge the host forgot an approval. A restart empties the
+    // pending table without writing `approval/decided`, so `noteAnswered` never
+    // fires for these and the card would otherwise wait forever.
+    let closed = 0
+    for (const [cardKey, card] of [...this.#openCards]) {
+      if (!cardKey.startsWith(`${hostId}\u0000`)) continue
+      if (held.has(card.approvalId)) continue
+      this.#openCards.delete(cardKey)
+      card.runtime.expiredApprovals?.add(card.approvalId)
+      card.controller.abort(new Error('the approval is no longer pending on the remote'))
+      closed++
+    }
+    if (dropped === 0 && closed === 0) return
     this.#ctx.logger.debug(
-      'dsh-waypoint: %d queued approval(s) on %s were no longer pending after its replay',
+      'dsh-waypoint: %d queued and %d open approval(s) on %s were no longer pending after its replay',
       dropped,
+      closed,
       hostId,
     )
   }
