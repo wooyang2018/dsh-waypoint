@@ -44,7 +44,7 @@ import { fileURLToPath } from 'node:url'
 import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { readRegistryTarball, readRegistryVersion } from '../lib/registry.mjs'
+import { readRegistryTarball, readRegistryVersion, UNVERIFIED_EXIT } from '../lib/registry.mjs'
 import { tarballName } from '../lib/tarball-path.mjs'
 
 /**
@@ -307,15 +307,10 @@ export function oneTimePassword(flags, env) {
   return value
 }
 
-/**
- * The exit status for "the registry could not be read, so nothing was done".
- *
- * Distinct from 1, which is an ordinary failure an operator retries: this one
- * means the state of the release is *unknown*, and the safe action is to look at
- * the registry by hand rather than to re-run. A script, a CI wrapper or a shell
- * `set -e` handler can tell the two apart and refuse to retry the second.
- */
-export const UNVERIFIED_EXIT = 3
+// Re-exported for the suites and callers that already import it from this script;
+// the constant lives in `registry.mjs` so the preflight and the publisher cannot
+// disagree about what an unverifiable answer means.
+export { UNVERIFIED_EXIT }
 
 /**
  * Stop the run because the registry could not answer.

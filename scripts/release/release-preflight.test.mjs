@@ -18,10 +18,13 @@ import { repoRoot } from '../lib/paths.mjs'
 import {
   changelogNewestProblem,
   classifyViewFailure,
+  preflightExitCode,
   readmeVersionProblem,
+  registryCheck,
   registryProblem,
   unreleasedAbove,
 } from './release-preflight.mjs'
+import { UNVERIFIED_EXIT } from '../lib/registry.mjs'
 
 const PREFLIGHT = join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')
 // A bare Windows path is not a valid ESM specifier; the import needs a file URL.
@@ -135,7 +138,7 @@ describe('what a failed registry lookup means', () => {
 
   it('fails the check when the registry could not be read', () => {
     const problem = registryProblem(['dsh-waypoint@9.9.9'], () => ({
-      published: false,
+      state: 'unknown',
       failure: 'ECONNREFUSED 127.0.0.1:1',
     }))
     assert.match(problem ?? '', /could not read the registry/u)
@@ -143,9 +146,40 @@ describe('what a failed registry lookup means', () => {
   })
 
   it('passes when every version is absent and names the ones that are not', () => {
-    assert.equal(registryProblem(['a@1.0.0', 'b@1.0.0'], () => ({ published: false })), null)
-    const taken = registryProblem(['a@1.0.0', 'b@1.0.0'], spec => ({ published: spec === 'b@1.0.0' }))
+    assert.equal(registryProblem(['a@1.0.0', 'b@1.0.0'], () => ({ state: 'absent' })), null)
+    const taken = registryProblem(['a@1.0.0', 'b@1.0.0'], spec => (
+      spec === 'b@1.0.0' ? { state: 'published', version: '1.0.0' } : { state: 'absent' }
+    ))
     assert.match(taken ?? '', /already published: b@1\.0\.0/u)
+  })
+
+  it('reports whether an answer was unknown separately from the message', () => {
+    const unknown = registryCheck(['dsh-waypoint@9.9.9'], () => ({ state: 'unknown', failure: 'EAI_AGAIN' }))
+    assert.equal(unknown.unverified, true)
+    assert.match(unknown.problem ?? '', /could not read the registry/u)
+    const taken = registryCheck(['a@1.0.0'], () => ({ state: 'published', version: '1.0.0' }))
+    assert.equal(taken.unverified, false)
+    assert.match(taken.problem ?? '', /already published/u)
+    const absent = registryCheck(['a@1.0.0'], () => ({ state: 'absent' }))
+    assert.deepEqual(absent, { problem: null, unverified: false })
+  })
+
+  it('exits 3 for an unknown registry answer and 1 for ordinary failures', () => {
+    assert.equal(preflightExitCode([{ label: 'a', problem: null }]), 0)
+    assert.equal(preflightExitCode([{ label: 'a', problem: 'taken' }]), 1)
+    assert.equal(
+      preflightExitCode([{ label: 'registry', problem: 'could not read', unverified: true }]),
+      UNVERIFIED_EXIT,
+    )
+    assert.notEqual(UNVERIFIED_EXIT, 1, 'an unreadable registry must not look like a retryable failure')
+    // An ordinary failure beside an unknown one keeps the non-retryable code.
+    assert.equal(
+      preflightExitCode([
+        { label: 'changelog', problem: 'missing' },
+        { label: 'registry', problem: 'could not read', unverified: true },
+      ]),
+      UNVERIFIED_EXIT,
+    )
   })
 })
 

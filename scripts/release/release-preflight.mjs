@@ -25,7 +25,7 @@ import { join } from 'node:path'
 
 import { npmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { classifyViewFailure } from '../lib/registry.mjs'
+import { readRegistryVersion, UNVERIFIED_EXIT } from '../lib/registry.mjs'
 import { changelogBounds, changelogHeadings } from './release-notes.mjs'
 import { isMain } from '../lib/entry.mjs'
 
@@ -263,8 +263,8 @@ check('the tag is not already used', () => {
  * check is entirely in telling "absent" from "could not ask".
  *
  * @param {readonly string[]} specs `name@version` specs to look up.
- * @param {(spec: string) => { published: boolean, failure?: string }} lookup One
- *   registry answer per spec.
+ * @param {(spec: string) => import('../lib/registry.mjs').RegistryVersionAnswer} lookup
+ *   One three-state registry answer per spec.
  * @returns {string | null} The problem, or null when every version is free.
  */
 export function registryProblem(specs, lookup) {
@@ -272,8 +272,8 @@ export function registryProblem(specs, lookup) {
   const unreadable = []
   for (const spec of specs) {
     const answer = lookup(spec)
-    if (answer.published) taken.push(spec)
-    else if (answer.failure !== undefined) unreadable.push(`${spec}: ${answer.failure}`)
+    if (answer.state === 'published') taken.push(spec)
+    else if (answer.state === 'unknown') unreadable.push(`${spec}: ${answer.failure}`)
   }
   if (unreadable.length > 0) {
     return `could not read the registry for ${unreadable.join('; ')}. A version nobody could`
@@ -284,28 +284,97 @@ export function registryProblem(specs, lookup) {
   return `already published: ${taken.join(', ')}. A version cannot be republished — bump it.`
 }
 
-check('the registry does not already have this version', () => {
-  const specs = [`${plugin.name}@${version}`, `${agent.name}@${agent.version}`]
-  return registryProblem(specs, spec => {
+/**
+ * How a completed run should report itself.
+ *
+ * An unverifiable registry answer is not a retryable failure: exit 1 tells an
+ * operator (or `set -e` wrapper) to run the same thing again, while
+ * `UNVERIFIED_EXIT` says the state is unknown and a person has to look. When both
+ * kinds of failure are present, the unknown one wins — printing fewer failures
+ * would hide the reasons, and reporting exit 1 would invite a retry that cannot
+ * tell whether the version already exists.
+ *
+ * @param {{ label: string, problem: string | null, unverified?: boolean }[]} results
+ * @returns {number} 0 for all clear, UNVERIFIED_EXIT if any lookup was unknown, else 1.
+ */
+export function preflightExitCode(results) {
+  if (results.every(result => result.problem === null)) return 0
+  return results.some(result => result.unverified === true) ? UNVERIFIED_EXIT : 1
+}
+
+/**
+ * Run every registered check, collecting its problem and whether it was caused
+ * by a question the registry never answered.
+ *
+ * @returns {{ label: string, problem: string | null, unverified?: boolean }[]}
+ */
+export function runPreflightChecks() {
+  return CHECKS.map(({ label, run }) => {
     try {
-      execFileSync(npm.command, [...npm.prefixArgs, 'view', spec, 'version'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'ignore', 'pipe'],
-      })
-      return { published: true }
+      return { label, problem: run() }
     } catch (error) {
-      const stderr = typeof error === 'object' && error !== null && 'stderr' in error
-        ? String(error.stderr)
-        : String(error)
-      return classifyViewFailure(stderr)
+      return { label, problem: error instanceof Error ? error.message : String(error) }
     }
   })
+}
+
+/**
+ * The registry answer for one spec, in three states.
+ *
+ * A successful `npm view` that prints nothing is `unknown`, not "absent": npm exits
+ * 0 for an unmatched field, so an empty stdout says the question was not answered.
+ *
+ * @param {string} spec `name@version`.
+ * @returns {import('../lib/registry.mjs').RegistryVersionAnswer}
+ */
+function lookupRegistryVersion(spec) {
+  return readRegistryVersion(args => execFileSync(npm.command, [...npm.prefixArgs, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }), spec)
+}
+
+// `unverified` is set when any spec got an `unknown` answer, so the CLI can exit
+// with UNVERIFIED_EXIT instead of the retryable 1 even though the check's public
+// shape is still just `string | null`.
+let registryUnknown = false
+check('the registry does not already have this version', () => {
+  const specs = [`${plugin.name}@${version}`, `${agent.name}@${agent.version}`]
+  const result = registryCheck(specs, lookupRegistryVersion)
+  registryUnknown = result.unverified
+  return result.problem
 })
 
+/**
+ * The registry check as a result carrying whether any lookup went unanswered,
+ * so the CLI can tell a retryable failure (exit 1) from an unknown state
+ * (UNVERIFIED_EXIT) while `registryProblem` keeps its simple string shape.
+ *
+ * @param {readonly string[]} specs `name@version` specs to look up.
+ * @param {(spec: string) => import('../lib/registry.mjs').RegistryVersionAnswer} lookup
+ * @returns {{ problem: string | null, unverified: boolean }}
+ */
+export function registryCheck(specs, lookup) {
+  let unverified = false
+  const problem = registryProblem(specs, spec => {
+    const answer = lookup(spec)
+    if (answer.state === 'unknown') unverified = true
+    return answer
+  })
+  return { problem, unverified }
+}
+
 if (isMain(import.meta.url)) {
+  registryUnknown = false
+  const inputs = runPreflightChecks()
+  for (const result of inputs) {
+    if (result.label === 'the registry does not already have this version' && registryUnknown) {
+      result.unverified = true
+    }
+  }
+  const results = inputs
   let failures = 0
-  for (const { label, run } of CHECKS) {
-    const problem = run()
+  for (const { label, problem } of results) {
     if (problem === null) {
       process.stdout.write(`ok    ${label}\n`)
     } else {
@@ -318,15 +387,11 @@ if (isMain(import.meta.url)) {
       ? `\npreflight passed for ${version}; safe to run \`pnpm release:publish\`\n`
       : `\n${failures} check(s) failed; fix them before publishing\n`,
   )
-  if (failures > 0) process.exitCode = 1
+  process.exitCode = preflightExitCode(results)
 }
 
 export { CHECKS }
 
-// Re-exported, not reimplemented: the classifier moved to `scripts/lib/registry.mjs`
-// so the preflight and the publish script cannot disagree about what a failed
-// lookup meant. This alias keeps the preflight's own suite pointed at the same
-// function it has always tested, so that suite stays a live check on the shared
-// implementation rather than being quietly retargeted.
-export { classifyViewFailure } from '../lib/registry.mjs'
-
+// Re-exported for the preflight's own suite, which still pins the classifier it
+// shares with the publisher; the production check reads three states directly.
+export { classifyViewFailure, UNVERIFIED_EXIT } from '../lib/registry.mjs'

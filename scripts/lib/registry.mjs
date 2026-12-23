@@ -19,6 +19,16 @@
  */
 
 /**
+ * The exit status for "the registry could not be read, so nothing was done".
+ *
+ * Distinct from 1, which is an ordinary failure an operator retries: this one
+ * means the state of the release is *unknown*, and the safe action is to look at
+ * the registry by hand rather than to re-run. A script, a CI wrapper or a shell
+ * `set -e` handler can tell the two apart and refuse to retry the second.
+ */
+export const UNVERIFIED_EXIT = 3
+
+/**
  * What one failed `npm view` means.
  *
  * Only "the registry answered that this version is absent" is a green light. `npm
