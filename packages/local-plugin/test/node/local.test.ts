@@ -135,6 +135,24 @@ describe('config', () => {
     assert.equal(resolveConfig({ remoteDshVersion: ' 0.3.0-rc.1 ' }).remoteDshVersion, '0.3.0-rc.1')
   })
 
+  it('ships a bundle patch whose keys are all live schema keys', async () => {
+    // The bundle patch is what a stock install actually loads. A dead key in it
+    // is silently accepted by the non-strict loader schema and silently dropped
+    // by resolveConfig, so only reading the file can catch the contradiction.
+    const { Config } = await import('../../src/config.ts')
+    const text = await readFile(resolve(import.meta.dirname, '..', '..', 'cordis.patch.yml'), 'utf8')
+    const schemaKeys = new Set(Object.keys((Config as unknown as { dict?: Record<string, unknown> }).dict ?? Config(undefined as never) as object))
+    // Read the config block under the `dsh-waypoint` row only: the file also has
+    // comments and top-level plugin metadata.
+    const block = text.slice(text.indexOf('config:'))
+    const keys = [...block.matchAll(/^ {8}([a-zA-Z][a-zA-Z0-9_]*):/gmu)].map(match => match[1]!)
+    assert.ok(keys.length >= 15, `the bundle patch should list the live config keys, parsed: ${keys.join(', ')}`)
+    assert.equal(keys.includes('provisionRetryLimit'), false, 'a dead key that outlived its setting must not come back')
+    for (const key of keys) {
+      assert.ok(schemaKeys.has(key), `cordis.patch.yml sets ${key}, which resolveConfig's schema no longer accepts`)
+    }
+  })
+
   it('leaves the remote global prefix to npm unless one is configured', () => {
     assert.equal(resolveConfig({}).remoteGlobalPrefix, '')
     assert.equal(resolveConfig({ remoteGlobalPrefix: ' /opt/npm ' }).remoteGlobalPrefix, '/opt/npm')
