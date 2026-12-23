@@ -34,12 +34,15 @@ import type { RemoteFeedbackCategory } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRoutingPort } from '../mirror/contracts.ts'
 import type { ForwardOutcome } from '../mirror/types.ts'
+import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
 import { remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
   checkPatchContract,
   checkReplacementShape,
   checkStockShape,
+  DESKTOP_FILE_SIGNATURES,
+  REQUIRED_DESKTOP_FILE_METHODS,
   SESSION_CONTROLLER_FORK_SIGNATURES,
   SESSION_CONTROLLER_MODEL_SIGNATURES,
   APPROVAL_POLICY_SIGNATURES,
@@ -63,7 +66,6 @@ import {
   JOB_CONTROLLER_SIGNATURES,
   MESSAGE_FEEDBACK_SIGNATURES,
   PERMISSION_PRESET_SIGNATURES,
-  SESSION_CONTROLLER_PATH_SIGNATURES,
   SESSION_FEEDBACK_SIGNATURES,
   SUBAGENT_SIGNATURES,
   TOOL_RESULT_SIGNATURES,
@@ -1131,32 +1133,54 @@ export function installMirroredPermissionPreset(
 }
 
 /**
- * Refuse this machine's file manager for a path that belongs to a host.
+ * Refuse this machine's desktop for a path that belongs to a host.
  *
- * `openWorkspacePath` verifies the path through this Host's filesystem and then
- * hands it to the native opener. A remote path either fails that check (a
- * `gateway/bad-request` naming a file this machine does not have) or, worse,
- * happens to exist here and opens a different machine's file under the same
- * spelling. A refusal that names the host is the only honest answer.
+ * The pinned DSH exposes the native open / reveal / file-association actions on the
+ * host-level `desktopFiles` service (`dsh-api-workspace-files`, mounted beside
+ * `workspaceFiles`). `open` verifies the path through this Host's filesystem and
+ * hands it to the native opener; `applications` asks the native desktop which
+ * programs can open it. Neither action is addressed to a Session: the caller may
+ * hand us a remote absolute path, a path below one of this side's empty mirror
+ * anchors, or a genuinely local path. A path owned by a mirror either fails the
+ * Host's verification (`gateway/bad-request` naming a file this machine does not
+ * have) or, worse, happens to exist here and opens a different machine's file
+ * under the same spelling. A refusal that names the host is the only honest answer,
+ * and `applications` answers with that same refusal rather than an empty list —
+ * "no associated programs" would explain the wrong thing.
  *
- * @param ctx - host context owning the session controller.
+ * Ownership is decided by the same `mirror/path-owner.ts` rules every other
+ * adapter uses. This is a path-addressed, host-level boundary adapter, so it is
+ * not part of `MIRRORED_NAMESPACE_POLICY`'s Agent/Session table.
+ *
+ * @param ctx - host context owning the desktop-files service.
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
 export function installMirroredPathOpening(ctx: Context, mirrors: PathAttributionPort): () => void {
-  const controller = ctx.get('sessionController') as unknown as SessionControllerPathLike | undefined
-  if (controller === undefined) return () => {}
-  const replacements: Record<string, unknown> = {}
-  const pathShape = checkStockShape(controller as unknown as object, SESSION_CONTROLLER_PATH_SIGNATURES)
+  const service = ctx.get('desktopFiles') as unknown as DesktopFilesLike | undefined
+  if (service === undefined) return () => {}
+  const report = checkPatchContract(service as unknown as object, REQUIRED_DESKTOP_FILE_METHODS)
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: mirrored desktop path-opening refusal is inactive (%s); a mirrored path may be opened on this machine',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const pathShape = checkStockShape(service as unknown as object, DESKTOP_FILE_SIGNATURES)
   if (pathShape.length > 0) {
     ctx.logger.warn(
-      'dsh-waypoint: native path-opening refusal is inactive (the optional path methods changed shape: %s)',
+      'dsh-waypoint: mirrored desktop path-opening refusal is inactive (the desktopFiles methods changed shape: %s)',
       pathShape.map(item => item.method).join(', '),
     )
+    return () => {}
   }
-  if (!pathShape.some(item => item.method === 'openWorkspacePath') && typeof controller.openWorkspacePath === 'function') {
-    const original = controller.openWorkspacePath.bind(controller)
-    replacements.openWorkspacePath = async (request: { readonly path: string }, signal: AbortSignal) => {
+  // Read the stock implementations without binding them: Gateway invokes the
+  // replacement on a per-call receiver, and a bound copy would drop it.
+  const originalOpen = service.open
+  const originalApplications = service.applications
+  return replaceMethods(service as unknown as object, {
+    open: async function (this: unknown, request: { readonly path: string }, signal: AbortSignal) {
       const owner = pathOwnerOf(mirrors, request.path)
       if (owner !== undefined) {
         throw remoteRefusal(
@@ -1164,21 +1188,19 @@ export function installMirroredPathOpening(ctx: Context, mirrors: PathAttributio
           `"${request.path}" lives on ${owner}; open it there`,
         )
       }
-      return await original(request, signal)
-    }
-  }
-  if (!pathShape.some(item => item.method === 'workspacePathApplications') && typeof controller.workspacePathApplications === 'function') {
-    const original = controller.workspacePathApplications.bind(controller)
-    replacements.workspacePathApplications = async (request: { readonly path: string }, signal: AbortSignal) => {
-      if (pathOwnerOf(mirrors, request.path) !== undefined) {
-        // No applications to offer: every one of them would run on the wrong desk.
-        return []
+      return await Reflect.apply(originalOpen, this, [request, signal])
+    },
+    applications: async function (this: unknown, request: { readonly path: string }, signal: AbortSignal) {
+      const owner = pathOwnerOf(mirrors, request.path)
+      if (owner !== undefined) {
+        throw remoteRefusal(
+          'gateway/bad-request',
+          `"${request.path}" lives on ${owner}; open it there`,
+        )
       }
-      return await original(request, signal)
-    }
-  }
-  if (Object.keys(replacements).length === 0) return () => {}
-  return replaceMethods(controller as unknown as object, replacements)
+      return await Reflect.apply(originalApplications, this, [request, signal])
+    },
+  })
 }
 
 /**
@@ -1248,10 +1270,10 @@ interface SessionSelectModelLike {
   readonly reasoningEffort?: string
 }
 
-/** The session-controller slice that hands a path to the native opener. */
-interface SessionControllerPathLike {
-  openWorkspacePath?(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
-  workspacePathApplications?(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
+/** The host-level desktop-files slice that opens paths on this machine. */
+interface DesktopFilesLike {
+  open(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
+  applications(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
 }
 
 /** One refusal in the shape the Host Gateway recognizes as a Remote error. */
@@ -1277,11 +1299,16 @@ function remoteRefusal(code: string, message: string): Error {
  *   undefined when the path belongs to this machine.
  */
 function pathOwnerOf(mirrors: PathAttributionPort, path: string): string | undefined {
+  // A local anchor (or a path below it) is this machine's spelling of a remote
+  // workspace: `remoteFileContext` resolves it to the owning host.
   const workspace = mirrors.remoteFileContext(path)
   if (workspace !== undefined) return workspace.hostId
-  if (!mirrors.ownsMirroredRemotePath(path)) return undefined
-  const claimants = mirrors.remotePathClaimants(path)
-  return claimants.length === 1 ? (claimants[0] ?? 'a mirrored host') : 'a mirrored host'
+  // Across hosts a remote absolute path can only be attributed by claims or by
+  // provenance (no Session is in hand here): the shared rules in path-owner.ts.
+  const outcome = attributeRemotePath(path, mirroredPathWorld(mirrors), { order: ['claims', 'provenance'] })
+  if (outcome.kind === 'owned') return outcome.workspace.hostId
+  if (outcome.kind === 'tie') return 'a mirrored host'
+  return mirrors.ownsMirroredRemotePath(path) ? 'a mirrored host' : undefined
 }
 
 /**

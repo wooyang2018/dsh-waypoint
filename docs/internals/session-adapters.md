@@ -477,11 +477,13 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 一次本地作答会拿这边重放的提问副本来校验它的批次、然后把回复 steer 进门面——而那次回复对传输层来说就是一条普通文本提示。于是宿主机把作答 JSON 当成一条**用户消息**收到，而它自己的提问仍然开着，同时调用者被告知成功了。唯一被宿主机采信的信道是转发那个提问的桥（`hosts.answerQuestion` 打到宿主的 `/questions/answer`）。这个形状值得记住：**一条走错通道的写，成功的是它的形状而不是它的意图**，而调用者只看得到形状。
 
-### 缺口六：原生文件管理器家族对一个宿主路径被拒绝
+### 缺口六：原生桌面打开与关联应用查询对镜像路径被拒绝
 
-`openWorkspacePath` 不能用**这台** Host 的文件系统校验一条远端路径，再把远端路径交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts`）。
+`desktopFiles.open` 不能用**这台** Host 的文件系统校验一条镜像路径，再把它交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。`desktopFiles.applications` 同样：给它一个本机没有的路径，或者恰巧同名的本机文件，只能得到错误的关联列表。两个方法都答同一个点名宿主机的 `RemoteError`（`gateway/bad-request`，形如 `"<path>" lives on <host>; open it there`），并且原生的 `openPath`/`revealPath`/`fileApplications` **一次都不调用**；`applications` 不再以空数组作答，因为空列表会被界面读成「没有关联应用」，而不是「这个文件在另一台机器上」。
 
-**0.3.0-rc.2 上的现状**：被 pin 的 DSH 的 `sessionController` 已没有这两个方法，原生打开改由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files`），所以 `installMirroredPathOpening` 在当前构建里什么都不替换，当前构建也尚未适配 `desktopFiles`。它的旧 contract 与可选方法判定仍保留着，但对应的产品行为是一个待覆盖的入口，而不是一条已经成立的拒绝。
+**现在的实现**：`installMirroredPathOpening`（`packages/local-plugin/src/remote/namespaces.ts`）由 `index.ts` 挂在 host 级 `desktopFiles` 服务上（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`，`open(request, signal)` 与 `applications(request, signal)` 都是两参异步 Remote）。归属判定是 `mirror/path-owner.ts` 的 `attributeRemotePath` 加 `mirroredPathWorld`：镜像锚点及其下路径由 `remoteFileContext` 判给所属主机，远端绝对路径按 `['claims','provenance']` 判给声明它的主机或产出它的主机，歧义用通用措辞 `a mirrored host`——与 `fs`/`subprocess`/`workingDirectory` 同一套规则，不再单独维护一份简化版。路径仍然本机时原样透传原方法（不复制其校验或业务逻辑）。`patch-contract.ts` 的 `REQUIRED_DESKTOP_FILE_METHODS` 与 `DESKTOP_FILE_SIGNATURES` 对照 pinned `DesktopFiles.prototype` 检查，名称缺失或形状变动时打 warn 并整体跳过安装，不抛错。旧的 `sessionController.openWorkspacePath`/`workspacePathApplications` 兼容层已删除——被 pin 的 `sessionController` 根本没有这两个方法，保留它是死代码；`remote.directoryPicker`、`desktopFiles.canOpen`/`hostDesktop` 都是本机能力或本地选择，不是路径动作，不在这个适配器的范围里。
+
+它是**按路径寻址的 host 级**边界适配器，和 `workspaceFiles`、`terminal` 一样由 `index.ts` 的 `inject` 表安装，不进入 `MIRRORED_NAMESPACE_POLICY` 的 Agent/Session 计数表（`desktopFiles` 的方法不接受 Session，镜像门面也触不到它）。
 
 ### 两处不算缺口的情况
 
@@ -499,7 +501,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
-| 六 路径打开 | `mirrored-session-world.test.ts` 的四例（拒绝并点名主机、拒绝镜像锚点下的路径、本地路径照旧、远端路径不给应用） | 在被 pin 的 `sessionController` 路径方法上，宿主路径被拒且**不**交给本机打开器；`workspacePathApplications` 答空。0.3 已把入口移到 `desktopFiles`，插件尚未适配，见上面的现状说明 | **未覆盖且当前构建上不成立**：没有场景点它 |
+| 六 路径打开与关联应用 | `mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件；`patch-contract-shape.test.ts` 的 `matches the pinned desktop-files service the path refusal patches`；`patch-contract-coverage.test.ts` 的 `desktopFiles (open, applications)` | 在 `desktopFiles.open`/`applications` 上，宿主路径与镜像锚点下路径被拒并点名主机、**不**调用原生打开/关联实现，本地路径与本地应用的透传不变，形状变化时整体不安装，卸载后恢复原方法 | **适配器层已证明；真实界面触发另计**：原生菜单/按钮点击与「本机没有窗口/应用被拉起」仍属人工验收步骤（[open-items.md](../contributing/open-items.md#人工验收需要一个人不写进代码)），金测试需要真桌面 |
 
 变异实验的做法与结论，四条值得记：
 

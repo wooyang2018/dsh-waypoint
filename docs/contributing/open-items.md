@@ -82,9 +82,9 @@
 
 **用户看到的行为**：对一个**远端**路径用「在文件管理器中显示 / 用默认应用打开」，本机**不打开任何东西**，而是看到一句点名宿主机的话（`"<path>" lives on <host>; open it there` 之类的形状）。
 
-**为什么自动化不了**：适配层那一半已经钉住了——`mirrored-session-world.test.ts` 的四例断言宿主路径被拒、镜像锚点下的路径被拒、本地路径照旧、远端路径不给应用。缺的是**入口那一步**：这个动作的触发器在 DSH 客户端里，而 `ui` verb 只认识它自己那套 role/selector；也没有一个可观测的产物能证明「本机的某个应用被要求打开了一个文件」——那正是点转发链接那条已经付过代价的形状。
+**为什么自动化不了**：适配器层已经钉住了——`mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件断言 `desktopFiles.open` 与 `desktopFiles.applications` 对宿主路径拒并点名主机、镜像锚点及其下路径同样被拒、本地路径与本地应用透传照旧、歧义主机不猜测、形状变化时不安装、卸载后恢复原方法；`patch-contract-shape.test.ts` 对真实 `DesktopFiles.prototype` 核对签名表。缺的是**入口那一步**：这个动作的触发器在 DSH 客户端里，而 `ui` verb 只认识它自己那套 role/selector；也没有一个可观测的产物能证明「本机的某个应用没有/有被要求打开一个文件」——那正是点转发链接那条已经付过代价的形状。
 
-**这个判断在 DSH 0.3.0-rc.2 上要改读**：被 pin 的 release 的 `sessionController` 已经没有 `openWorkspacePath` / `workspacePathApplications`，路径打开改由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files`）。本插件的 `installMirroredPathOpening` 只替换上面那两个可选方法，所以在这个 release 上是空操作，也没有适配 `desktopFiles`。所以在当前构建里这条不是「缺人点一下」，而是一个尚未覆盖的产品入口：需要对 `desktopFiles` 适配（或明确决定不覆盖），再谈它的场景。
+**现状（pinned 0.3.0-rc.4）**：路径打开由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`）。本插件的 `installMirroredPathOpening` 现在替换的是这两个方法（`index.ts` 的 `inject` 表按服务名 `desktopFiles` 安装），因此这条在实现层已经成立、不再是一个空操作入口；剩下的只是下面的真桌面人工步骤。适配器把 `applications` 对这些路径也做成同一份点名主机的拒绝，而不是 `[]`——空列表会被界面读成「没有关联应用」而非「文件在另一台机器上」。
 
 试过并失败的路径：
 

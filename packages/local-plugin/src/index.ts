@@ -305,7 +305,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     // its own methods, and `replaceMethods` restores exactly what it took, so two
     // adapters on one service never clobber each other.
     ['sessionController', installMirroredModelSelection, 'model forwarding'],
-    ['sessionController', installMirroredPathOpening, 'native path-opening refusal'],
+    // Native open / reveal / file-association actions are on the host-level
+    // `desktopFiles` service (mounted by `dsh-api-workspace-files`), not the
+    // Session controller. A path owned by a mirror is refused there; local paths
+    // pass straight to the stock opener.
+    ['desktopFiles', installMirroredPathOpening, 'native path-opening refusal'],
     // `approval` is the name `dsh-user-approval` registers the capability under —
     // the package name and the service name differ, and a wrong guess is silent.
     ['approval', installMirroredApprovalPolicy, 'approval forwarding'],

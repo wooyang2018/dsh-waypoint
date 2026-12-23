@@ -218,19 +218,22 @@ export const USER_QUESTIONS_SIGNATURES: Readonly<Record<string, StockMethodSigna
   answer: { arity: 3, returnsPromise: false },
 }
 
-/** The `sessionController` methods the path-opening refusal replaces, when present. */
-export const OPTIONAL_SESSION_CONTROLLER_PATH_METHODS = ['openWorkspacePath', 'workspacePathApplications'] as const
+/** The host-level `desktopFiles` methods the mirrored path-opening refusal replaces. */
+export const REQUIRED_DESKTOP_FILE_METHODS = ['open', 'applications'] as const
 
 /**
- * Stock shapes for the optional path-opening methods when a deployment mounts them.
+ * Stock shapes of `DesktopFiles.open` and `DesktopFiles.applications` in the pinned release.
  *
- * The pinned release exposes neither; when an older or experimental composition
- * does, both are async two-argument Remotes. A method that exists with another
- * shape is refused rather than patched on an unverified call contract.
+ * Both are two-argument async Remotes declared by `@deepseek-ai/dsh-api-workspace-files`:
+ * `open(request, signal)` verifies the path through the Host filesystem and hands it to
+ * the native opener; `applications(request, signal)` answers the file's associations.
+ * The pinned `sessionController` no longer carries the old `openWorkspacePath` pair, so
+ * there is nothing to keep compatible with it — a Host whose desktop surface differs in
+ * name or shape gets the warning and stays unpatched instead of a half-installed adapter.
  */
-export const SESSION_CONTROLLER_PATH_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
-  openWorkspacePath: { arity: 2, returnsPromise: true },
-  workspacePathApplications: { arity: 2, returnsPromise: true },
+export const DESKTOP_FILE_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  open: { arity: 2, returnsPromise: true },
+  applications: { arity: 2, returnsPromise: true },
 }
 
 /** The `sandboxPolicy` method the path-attribution registry observes. */

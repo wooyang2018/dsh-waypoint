@@ -61,6 +61,14 @@ function fakeMirrors(options: { readonly mirror?: boolean; readonly draft?: bool
     remotePathClaimants(path: string) {
       return path.startsWith('/srv/') ? ['host-1'] : []
     },
+    remoteContextForRemotePath(path: string, hostId: string) {
+      return hostId === 'host-1' && path.startsWith('/srv/')
+        ? { hostId: 'host-1', remoteRoot: '/srv/project', anchor: ANCHOR }
+        : undefined
+    },
+    mintedContextForPath() {
+      return undefined
+    },
   }
   return mirrors
 }
@@ -83,8 +91,8 @@ function install(services: Record<string, unknown>, installer: (ctx: any, mirror
  * with a different arity would leave the adapter uninstalled and every case here
  * asserting against the fake instead of against the forwarder.
  *
- * The other two stay `async` because nothing shape-checks them — the path-opening
- * adapter is name-checked only.
+ * The desktop opener lives on its own service (`desktopFiles`), with the same
+ * two-argument async shape as the pinned `DesktopFiles` class.
  */
 function fakeController() {
   const calls: string[] = []
@@ -94,11 +102,23 @@ function fakeController() {
       calls.push(`select:${request.sessionId}`)
       return { accepted: true }
     },
-    async openWorkspacePath(request: { path: string }, _signal?: AbortSignal) {
-      calls.push(`open:${request.path}`)
+  }
+}
+
+/**
+ * The host-level desktop-files surface as the native opener exposes it: both
+ * methods are two-argument async Remotes, and each records that the stock
+ * implementation actually ran.
+ */
+function fakeDesktopFiles() {
+  const calls: string[] = []
+  return {
+    calls,
+    async open(request: { readonly path: string; readonly action?: 'reveal'; readonly application?: string }, _signal?: AbortSignal) {
+      calls.push(`open:${request.action ?? 'default'}:${request.application ?? ''}:${request.path}`)
       return { opened: true }
     },
-    async workspacePathApplications(request: { path: string }, _signal?: AbortSignal) {
+    async applications(request: { readonly path: string }, _signal?: AbortSignal) {
       calls.push(`applications:${request.path}`)
       return [{ name: 'Editor' }]
     },
@@ -154,13 +174,32 @@ describe('approval policy on a mirrored Session', () => {
   })
 })
 
-describe('opening a path from a mirrored Session', () => {
-  it('refuses a path that belongs to a host, naming it', async () => {
-    const controller = fakeController()
+describe('opening a path through the host desktop-files service', () => {
+  it('refuses to open a path owned by a mirrored host, naming it, and runs no stock opener', async () => {
+    const desktop = fakeDesktopFiles()
     const mirrors = fakeMirrors()
-    install({ sessionController: controller }, installMirroredPathOpening, mirrors)
+    install({ desktopFiles: desktop }, installMirroredPathOpening, mirrors)
     await assert.rejects(
-      controller.openWorkspacePath({ path: REMOTE_PATH }),
+      desktop.open({ path: REMOTE_PATH, action: 'reveal' }, new AbortController().signal),
+      (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal((error as { isDSHRemoteError?: unknown }).isDSHRemoteError, true)
+        assert.equal((error as { code?: unknown }).code, 'gateway/bad-request')
+        assert.match(error.message, /lives on host-1/u)
+        return true
+      },
+    )
+    assert.deepEqual(desktop.calls, [], 'neither the native opener nor the filesystem verification ran')
+  })
+
+  it('refuses an application query for a mirrored host path with the same named refusal', async () => {
+    // An empty list would read as "this file has no associated applications"; the
+    // honest answer is that the file is not on this machine at all.
+    const desktop = fakeDesktopFiles()
+    const mirrors = fakeMirrors()
+    install({ desktopFiles: desktop }, installMirroredPathOpening, mirrors)
+    await assert.rejects(
+      desktop.applications({ path: REMOTE_PATH }, new AbortController().signal),
       (error: unknown) => {
         assert.ok(error instanceof Error)
         assert.equal((error as { isDSHRemoteError?: unknown }).isDSHRemoteError, true)
@@ -168,30 +207,77 @@ describe('opening a path from a mirrored Session', () => {
         return true
       },
     )
-    assert.deepEqual(controller.calls, [], 'this desktop opened nothing')
+    assert.deepEqual(desktop.calls, [], 'no native association query ran')
   })
 
-  it('refuses a path below a mirrored anchor', async () => {
-    const controller = fakeController()
+  it('refuses the mirror anchor itself and paths below it', async () => {
+    const desktop = fakeDesktopFiles()
     const mirrors = fakeMirrors()
-    install({ sessionController: controller }, installMirroredPathOpening, mirrors)
-    await assert.rejects(controller.openWorkspacePath({ path: `${ANCHOR}\\src` }), /lives on host-1/u)
+    install({ desktopFiles: desktop }, installMirroredPathOpening, mirrors)
+    await assert.rejects(desktop.open({ path: ANCHOR }, new AbortController().signal), /lives on host-1/u)
+    await assert.rejects(desktop.open({ path: `${ANCHOR}\\src` }, new AbortController().signal), /lives on host-1/u)
+    await assert.rejects(desktop.applications({ path: `${ANCHOR}/src/file.ts` }, new AbortController().signal), /lives on host-1/u)
+    assert.deepEqual(desktop.calls, [])
   })
 
-  it('serves a genuinely local path through the stock opener', async () => {
-    const controller = fakeController()
+  it('serves genuinely local open and application queries through the stock methods unchanged', async () => {
+    const desktop = fakeDesktopFiles()
     const mirrors = fakeMirrors()
-    install({ sessionController: controller }, installMirroredPathOpening, mirrors)
-    await controller.openWorkspacePath({ path: 'C:\\work\\project\\file.ts' })
-    assert.deepEqual(controller.calls, ['open:C:\\work\\project\\file.ts'])
+    install({ desktopFiles: desktop }, installMirroredPathOpening, mirrors)
+    const signal = new AbortController().signal
+    assert.deepEqual(await desktop.open({ path: 'C:\\work\\project\\file.ts' }, signal), { opened: true })
+    assert.deepEqual(await desktop.open({ path: '/home/me/report.pdf', application: 'org.gnome.Evince' }, signal), { opened: true })
+    assert.deepEqual(await desktop.applications({ path: 'C:\\work\\project\\file.ts' }, signal), [{ name: 'Editor' }])
+    assert.deepEqual(desktop.calls, [
+      'open:default::C:\\work\\project\\file.ts',
+      'open:default:org.gnome.Evince:/home/me/report.pdf',
+      'applications:C:\\work\\project\\file.ts',
+    ])
   })
 
-  it('offers no applications for a remote path', async () => {
-    const controller = fakeController()
+  it('refuses a remote path claimed by two hosts rather than guessing one', async () => {
+    const desktop = fakeDesktopFiles()
     const mirrors = fakeMirrors()
-    install({ sessionController: controller }, installMirroredPathOpening, mirrors)
-    assert.deepEqual(await controller.workspacePathApplications({ path: REMOTE_PATH }), [])
-    assert.deepEqual(controller.calls, [], 'no desktop query ran')
+    mirrors.remotePathClaimants = () => ['host-1', 'host-2']
+    install({ desktopFiles: desktop }, installMirroredPathOpening, mirrors)
+    await assert.rejects(
+      desktop.open({ path: REMOTE_PATH }, new AbortController().signal),
+      /lives on a mirrored host; open it there/u,
+    )
+    assert.deepEqual(desktop.calls, [])
+  })
+
+  it('leaves the service unpatched and warns when its methods no longer have the stock shape', async () => {
+    const desktop = fakeDesktopFiles()
+    const flat = { ...desktop, open: async (_path: string) => ({ opened: true }) }
+    const stockOpen = flat.open
+    const stockApplications = flat.applications
+    const warnings: string[] = []
+    const ctx = { get: (name: string) => (name === 'desktopFiles' ? flat : undefined), logger: { warn: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) } } }
+    installMirroredPathOpening(ctx as never, fakeMirrors() as never)
+    assert.ok(warnings.some(line => /changed shape/u.test(line)), `expected a shape warning, got ${warnings.join(' | ')}`)
+    assert.equal(flat.open, stockOpen, 'the wrongly shaped service is not replaced')
+    assert.equal(flat.applications, stockApplications, 'no partial install of the other method')
+    // The untouched stock method still answers for a remote path: the refusal is
+    // inactive and the warning above is the only signal.
+    await flat.applications({ path: REMOTE_PATH }, new AbortController().signal)
+    assert.ok(desktop.calls.some(line => line.startsWith('applications:')), 'the stock implementation ran')
+  })
+
+  it('restores both stock methods when the adapter is disposed', async () => {
+    const desktop = fakeDesktopFiles()
+    const before = { open: desktop.open, applications: desktop.applications }
+    const restore = install({ desktopFiles: desktop }, installMirroredPathOpening, fakeMirrors())
+    assert.notEqual(desktop.open, before.open)
+    assert.notEqual(desktop.applications, before.applications)
+    restore()
+    assert.equal(desktop.open, before.open)
+    assert.equal(desktop.applications, before.applications)
+  })
+
+  it('does nothing when the Host mounts no desktop-files service', () => {
+    const mirrors = fakeMirrors()
+    assert.doesNotThrow(() => install({}, installMirroredPathOpening, mirrors))
   })
 })
 

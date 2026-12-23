@@ -125,6 +125,26 @@ describe('checkStockShape', () => {
       'update WORKSPACE_FILE_METHOD_SIGNATURES for the new DSH release',
     )
   })
+
+  it('matches the pinned desktop-files service the path refusal patches', async () => {
+    // `installMirroredPathOpening` replaces `desktopFiles.open` and `.applications`
+    // on the host-mounted `DesktopFiles` instance. The pinned class is exported from
+    // the workspace-files package; a release that renames or reshapes either method
+    // must make this fail rather than leave the refusal silently inactive.
+    const { DesktopFiles } = await import('@deepseek-ai/dsh-api-workspace-files')
+    const { DESKTOP_FILE_SIGNATURES, REQUIRED_DESKTOP_FILE_METHODS } = await import('../../src/remote/patch-contract.ts')
+    assert.deepEqual(
+      Object.keys(DESKTOP_FILE_SIGNATURES).sort(),
+      [...REQUIRED_DESKTOP_FILE_METHODS].sort(),
+    )
+    assert.deepEqual(
+      checkStockShape(DesktopFiles.prototype, DESKTOP_FILE_SIGNATURES),
+      [],
+      'update DESKTOP_FILE_SIGNATURES for the new DSH release',
+    )
+    assert.equal(typeof DesktopFiles.prototype.open, 'function')
+    assert.equal(typeof DesktopFiles.prototype.applications, 'function')
+  })
 })
 
 /**

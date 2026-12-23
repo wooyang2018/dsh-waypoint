@@ -98,7 +98,8 @@ import {
   UNMEASURABLE_STOCK_SHAPES,
   WORKSPACE_FILE_METHOD_SIGNATURES,
   WORKSPACE_REGISTRY_METHOD_SIGNATURES,
-  OPTIONAL_SESSION_CONTROLLER_PATH_METHODS,
+  REQUIRED_DESKTOP_FILE_METHODS,
+  DESKTOP_FILE_SIGNATURES,
 } from '../../src/remote/patch-contract.ts'
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
 import { installRemoteConfine } from '../../src/remote/sandbox.ts'
@@ -119,8 +120,8 @@ const SIGNATURE_TABLES_BY_SERVICE_MAP: Readonly<Record<string, Readonly<Record<s
     ...CONTRACT.SESSION_CONTROLLER_RENAME_SIGNATURES,
     ...CONTRACT.SESSION_CONTROLLER_FORK_SIGNATURES,
     ...CONTRACT.SESSION_CONTROLLER_MODEL_SIGNATURES,
-    ...CONTRACT.SESSION_CONTROLLER_PATH_SIGNATURES,
   },
+  desktopFiles: CONTRACT.DESKTOP_FILE_SIGNATURES,
   sessionSkillCatalog: CONTRACT.SKILL_CATALOG_METHOD_SIGNATURES,
   workspaceRegistry: CONTRACT.WORKSPACE_REGISTRY_METHOD_SIGNATURES,
   workspaceController: CONTRACT.WORKSPACE_CONTROLLER_RENAME_SIGNATURES,
@@ -234,6 +235,10 @@ const STOCK_SHAPES_UNDER_TEST: Readonly<Record<string, Readonly<Record<string, {
     selectModel: { arity: 1, returnsPromise: false },
     fork: { arity: 1, returnsPromise: true },
   },
+  desktopFiles: {
+    open: { arity: 2, returnsPromise: true },
+    applications: { arity: 2, returnsPromise: true },
+  },
   workspaceRegistry: {
     archiveSession: { arity: 1, returnsPromise: false },
     unarchiveSession: { arity: 1, returnsPromise: false },
@@ -274,6 +279,9 @@ function contextFor(service: string, value: unknown): never {
 const MIRRORS = {
   remoteFileContext: () => undefined,
   ownsMirroredRemotePath: () => false,
+  remotePathClaimants: () => [],
+  remoteContextForRemotePath: () => undefined,
+  mintedContextForPath: () => undefined,
   changesEvent: () => undefined,
   mirrorFor: () => undefined,
   archiveSupport: () => 'unsupported',
@@ -442,10 +450,10 @@ const CASES: readonly Case[] = [
     install: service => installMirroredModelSelection(contextFor('sessionController', service), MIRRORS),
   },
   {
-    service: 'sessionController',
-    methods: OPTIONAL_SESSION_CONTROLLER_PATH_METHODS,
-    policy: 'per-optional',
-    install: service => installMirroredPathOpening(contextFor('sessionController', service), MIRRORS),
+    service: 'desktopFiles',
+    methods: REQUIRED_DESKTOP_FILE_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredPathOpening(contextFor('desktopFiles', service), MIRRORS),
   },
   {
     service: 'approval',
@@ -711,6 +719,7 @@ describe('the terminal face is covered by its own list, not by a REQUIRED_* one'
 describe('stock shape declarations cover their own required lists', () => {
   const MEASURED = [
     { service: 'workspaceFiles', required: REQUIRED_WORKSPACE_FILE_METHODS, table: WORKSPACE_FILE_METHOD_SIGNATURES },
+    { service: 'desktopFiles', required: REQUIRED_DESKTOP_FILE_METHODS, table: DESKTOP_FILE_SIGNATURES },
     { service: 'terminalController', required: PATCHED_TERMINAL_METHODS, table: TERMINAL_CONTROLLER_METHOD_SIGNATURES },
     { service: 'sessionController (queue)', required: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, table: SESSION_CONTROLLER_QUEUE_SIGNATURES },
     { service: 'fileReferences', required: REQUIRED_FILE_REFERENCE_METHODS, table: FILE_REFERENCE_METHOD_SIGNATURES },
