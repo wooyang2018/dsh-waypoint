@@ -86,3 +86,31 @@ test('a scenario can ask for a younger lock, so the "leave it alone" side is tes
   assert.match(old, /-30 minutes/u)
   assert.match(fresh, /-1 minutes/u)
 })
+
+test('the restart script reads the environment through /proc on Linux and ps eww on Darwin', () => {
+  // macOS has no /proc: the old unconditional `/proc/$pid/environ` reads both
+  // produced an empty environment for the replacement and made the duplicate scan
+  // compare an empty DSH_HOME against every candidate, so `core.exclusive` passed
+  // on macOS without ever seeing a second process. Both the replay of the dead
+  // process's environment and the duplicate scan now branch on `uname -s`.
+  const script = restartRemoteScript(undefined)
+  assert.match(script, /tr "\\0" "\\n" < "\/proc\/\$OLDPID\/environ"[^\n]*> "\$ENVF"/u, 'Linux replay still reads /proc')
+  assert.match(script, /if \[ "\$\(uname -s\)" = "Darwin" \]; then\n  ps eww -p "\$OLDPID"[^\n]*> "\$ENVF"\nfi/u,
+    'Darwin replay reads ps eww into the same ENVF file')
+  assert.match(script, /PSENV=\$\(ps eww -p "\$q" 2>\/dev\/null\)/u, 'Darwin scan asks ps eww per candidate pid')
+  assert.match(script, /printf '%s\\n' "\$PSENV" \| tr " " "\\n" \| grep "\^DSH_HOME="/u, 'the scan extracts DSH_HOME from that environment')
+  assert.match(script, /QH=\$\(tr "\\0" "\\n" < "\/proc\/\$q\/environ"[^\n]*\| grep "\^DSH_HOME="/u, 'the Linux arm keeps the /proc read')
+  // The guard that makes the scan meaningful is unchanged on both platforms.
+  assert.match(script, /\[ "\$q" = "\$NEWPID" \] && continue/u, 'the replacement itself is never counted')
+  assert.match(script, /\[ "\$QH" = "\$WP_HOME" \] && DUP=\$\(\(DUP\+1\)\)/u, 'the comparison is still against the run home')
+  assert.match(script, /pgrep -f "dsh web"/u, 'candidate discovery still uses pgrep on both platforms')
+})
+
+test('a throwaway home is carried into both the replay and the scan on either platform', () => {
+  // Static syntax check only. The Darwin arm cannot be executed on Linux/Windows;
+  // a real macOS host must be used to prove the verbs end-to-end.
+  const script = restartRemoteScript('/tmp/waypoint-macos-home')
+  assert.match(script, /WP_HOME="\/tmp\/waypoint-macos-home"/u, 'declared home survives unchanged')
+  assert.match(script, /print\('finalpid=%s'/u, 'state readback is still emitted')
+  assert.doesNotMatch(script, /\$\{[^}]*\}/u, 'no template placeholder leaks into the Darwin branch either')
+})

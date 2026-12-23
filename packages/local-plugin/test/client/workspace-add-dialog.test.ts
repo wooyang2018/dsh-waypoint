@@ -619,4 +619,70 @@ describe('choosing a local folder', () => {
       )
     } finally { handle.close() }
   })
+
+  /**
+   * Install only the third picker: no desktop bridge and no `uiWorkspace.pickDirectory`,
+   * so the dialog must fall back to `ctx.get('remote').directoryPicker.pick()`.
+   * The fake `get` returns a `remote` service with a `pick` the case scripts.
+   *
+   * @param pick - the host picker's answer or failure.
+   */
+  function remoteOnly(pick: () => Promise<unknown>) {
+    delete (globalThis as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__
+    const run = flow()
+    const ctx = run.ctx as unknown as {
+      uiWorkspace?: Record<string, unknown>
+      get?: (name: string) => unknown
+    }
+    delete ctx.uiWorkspace?.pickDirectory
+    let asked = 0
+    ctx.get = (name: string) => {
+      if (name !== 'remote') return undefined
+      asked += 1
+      return { directoryPicker: { pick } }
+    }
+    return { run, asked: () => asked }
+  }
+
+  it('uses remote.directoryPicker.pick when neither the bridge nor uiWorkspace.pickDirectory exists', async () => {
+    const picked: string[] = []
+    const { run, asked } = remoteOnly(async () => {
+      picked.push('remote')
+      return { ok: true, value: '/srv/picked' }
+    })
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      await browseLocal()
+      assert.deepEqual(picked, ['remote'], 'the third picker is asked after the first two are absent')
+      assert.equal(asked(), 1, 'only one remote lookup, not one per click')
+      assert.equal(pathField(dialog(dom)).value, '/srv/picked', 'the ok:true answer fills the field')
+    } finally { handle.close() }
+  })
+
+  it('leaves the field alone when the remote directoryPicker is cancelled', async () => {
+    const { run } = remoteOnly(async () => ({ ok: true, value: null }))
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      const field = pathField(dialog(dom))
+      type(field, '/already/typed')
+      await browseLocal()
+      assert.equal(field.value, '/already/typed', 'a cancelled remote picker keeps the typed path')
+    } finally { handle.close() }
+  })
+
+  it('shows the remote directoryPicker error message on the dialog', async () => {
+    const { run } = remoteOnly(async () => ({ ok: false, error: { message: 'the remote picker refused' } }))
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      await browseLocal()
+      const text = dialog(dom).fullText ?? ''
+      // The picker failure is explained through the dialog's localized copy, which
+      // is what a person sees; the raw remote text is not rendered in its place.
+      assert.match(text, new RegExp(zh['dialog.nativePickerFailed'].replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'),
+        `the native-picker-failed copy must reach the dialog, got: ${text.slice(0, 200)}`)
+    } finally { handle.close() }
+  })
 })

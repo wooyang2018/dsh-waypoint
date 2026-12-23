@@ -181,7 +181,7 @@ describe('what a project config actually says', () => {
  * Build one single-test library package shaped like `protocol`, with a `src/`
  * module whose ambient augmentation the test project has to see.
  *
- * @param {string} include - The test project's `include` value.
+ * @param {string[]} include - The test project's `include` value.
  * @param {string[]} [exclude] - Files the config takes back out of the program.
  * @returns {string} The fixture root.
  */

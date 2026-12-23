@@ -91,6 +91,14 @@ export function restartRemoteScript(remoteHome) {
     // scenario would fail for a reason this fault never caused, while the failure
     // looked like the fault's own.
     'tr "\\0" "\\n" < "/proc/$OLDPID/environ" 2>/dev/null | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
+    // macOS has no `/proc`, so the same environment is read from `ps eww`, whose
+    // extended-format output carries `VAR=value` words for the process. Pipe it
+    // through `tr` and take only well-formed assignments, keeping the same `$ENVF`
+    // file the replay below sources; the `tr` clause above becomes a no-op there
+    // (no `/proc/$OLDPID`), so this arm owns the file on Darwin.
+    'if [ "$(uname -s)" = "Darwin" ]; then',
+    '  ps eww -p "$OLDPID" 2>/dev/null | tr " " "\\n" | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
+    'fi',
     // SIGKILL, deliberately — but no longer to dodge a product bug. A graceful
     // stop makes the dying process rewrite `agent.json` with `port: null` on its
     // way out, and that state used to be read as "this host was never
@@ -155,9 +163,20 @@ export function restartRemoteScript(remoteHome) {
     // duplicates, and `core.exclusive` passed on every host it ever ran on.
     'sleep 3',
     'DUP=0',
+    // `pgrep -f "dsh web"` works on both Linux and macOS (BSD ps/pgrep is what
+    // ships with Darwin); only reading each candidate's `DSH_HOME` differs. Linux
+    // reads `/proc`; Darwin asks `ps eww` for the process's environment. A Linux
+    // run keeps the exact `/proc/$q/environ` read it always had; a macOS host
+    // without `/proc` used to report `duplicates=0` unconditionally because every
+    // comparison fell through the missing file.
     'for q in $(pgrep -f "dsh web"); do',
     '  [ "$q" = "$NEWPID" ] && continue',
-    '  QH=$(tr "\\0" "\\n" < "/proc/$q/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
+    '  if [ "$(uname -s)" = "Darwin" ]; then',
+    '    PSENV=$(ps eww -p "$q" 2>/dev/null)',
+    '    QH=$(printf \'%s\\n\' "$PSENV" | tr " " "\\n" | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
+    '  else',
+    '    QH=$(tr "\\0" "\\n" < "/proc/$q/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
+    '  fi',
     '  [ "$QH" = "$WP_HOME" ] && DUP=$((DUP+1))',
     'done',
     'echo "duplicates=$DUP"',
