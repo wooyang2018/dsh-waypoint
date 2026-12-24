@@ -331,9 +331,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不被 `isInjectedContext` 丢掉，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
 
-**远端调用之前什么都不写，包括校验。** 标题服务会拒绝的标题必须在进隧道之前就被拒绝，但那个服务没有"只校验"的路径——`rename` 是唯一应用其规则的入口，而它同时会追加这个插值点存在就是为了避免的那条事件。插值点直接调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle` 判空：以与上游空判定相同的、实际不设限的字节预算调用，只检查结果是否为空，规范化后的文本直接丢弃；不另抄规则，也不拿上游没有的 validate-only 入口。因此该包是 `rename.ts` 顶层的运行时值导入，也是插件的必需 peer（`packages/local-plugin/package.json`），安装该插件的 profile 必须能提供它，加载插件也会加载它自己的依赖图。**字节上限不抄**：服务是截断而不是拒绝，而且上限是插件读不到的配置，任何本地副本都会是猜的、并且会和宿主机不一致。超长标题仍原样过去，在存储处按宿主的 `maxTitleBytes` 规范化与截断；只有宿主的字节上限极端小、把本机判为有可见字符的标题截成空时，才会由宿主在远端拒绝。拒绝以 `session/title-invalid` 抛出，带一个结构性构造的 Remote 失败，于是无论拒绝来自这台机器还是宿主机，浏览器报的都是同一个码和同一句话。
-
-`packages/local-plugin/test/node/remote-rename.test.ts` 以明确的输入类别钉住两条边界：空白、控制字符、OSC/CSI/ESC、方向和零宽字符归一化为空的标题在本机被拒绝且不触达隧道；含可见字符的标题（包括带首尾空白、转义序列、多字节字符和超出常规字节上限的长标题）逐字符原样转发，规范化与截断留给宿主。
+**远端调用之前什么都不写，包括校验。** 标题服务会拒绝的标题必须在进隧道之前就被拒绝，但那个服务没有"只校验"的路径——`rename` 是唯一应用其规则的入口，而它同时会追加这个插值点存在就是为了避免的那条事件。插值点直接调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle`，以一个实际不设限的字节预算只判断是否为空，空则在本机抛出 `session/title-invalid`。接受的标题原样转发，规范化与按宿主 `maxTitleBytes` 截断都留给宿主；这个包因此是 `rename.ts` 的运行时必需 peer（`packages/local-plugin/package.json`）。
 
 **草稿是例外，而且故意留在本地。** 空白镜像在第一次提示之前没有远端会话，那里没有东西可重命名，本地写入就是对的。`#materializeBlankOnce` 在会话存在之后、第一条提示转发之前把标题交出去一次，用户打的字因此活进对话里。这次交接是尽力而为：一个被拒的标题不该让用户失去那条创建了会话的消息。它也不是静默的——失败会排一条 `mirrorRenameFailed` 通知，因为被拒的重命名丢掉的是**置顶**，而远端自动起标题之后侧栏名字会漂回去。
 
@@ -374,7 +372,7 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 | 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 / 取消归档 | `test/node/session-archive.test.ts`（15 条：两个方向的顺序、能力门、失败通知、重启后不重建） | — | `session-archive`（按 `Ctrl+Alt+A` 后问**远端**列表）、`session-unarchive` |
-| 重命名 | `test/node/remote-rename.test.ts`（12 条：转发、收敛、被拒时不动本地、草稿标题与交接、空标题拒绝与可见标题原样转发、缺少能力时拒绝、断连拒绝、已命名草稿在缺少能力时不物化、重建后种子标题、不记空洞） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
+| 重命名 | `test/node/remote-rename.test.ts`（转发、原样转发、收敛、空标题拒绝、被拒时不动本地、草稿标题与交接、能力与断连拒绝等） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
 | fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
 
 fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。

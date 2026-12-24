@@ -116,19 +116,10 @@ export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & 
 /**
  * Refuse a title the remote would refuse, before the tunnel.
  *
- * The emptiness rule belongs to `@deepseek-ai/dsh-session-title`: strip escapes
- * and invisible controls, then require visible text. Calling the normalizer
- * directly with the same effectively-unbounded budget upstream uses for its
- * emptiness probe keeps that rule in one place. The normalizer is a value
- * import, so the package is a required runtime peer and loading the plugin also
- * loads that package's dependency graph.
- *
- * Only the decision comes from the windowed normalizer; the normalized text is
- * discarded. The host's service truncates to its own `maxTitleBytes` instead
- * of rejecting over-long titles, and that cap is configuration this plugin
- * cannot read. Returning the raw title keeps normalization and truncation with
- * the host. A host configured with an extremely small byte cap could still trim
- * an accepted title to empty and refuse it remotely.
+ * The upstream normalizer decides emptiness with an effectively unbounded
+ * budget, so truncation cannot decide it. The accepted title is returned
+ * unchanged: the host normalizes and truncates it; a tiny host byte cap may
+ * still reject it there.
  *
  * @param title - raw user input.
  * @param sessionId - Session being renamed, for the failure details.
