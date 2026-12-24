@@ -20,6 +20,7 @@ import {
   type MirrorReplayWindowsOptions,
 } from '../../src/mirror/replay-windows.ts'
 import { loadWindows, saveWindows, windowsFile, type StoredWindows } from '../../src/mirror/windows-store.ts'
+import type { MirrorRecord, MirrorState } from '../../src/mirror/types.ts'
 
 const dirs: string[] = []
 
@@ -33,12 +34,19 @@ async function stateDir(): Promise<string> {
   return dir
 }
 
-function snapshot(sessions: Record<string, unknown> = { a: { lastSeq: 1 } }): {
-  version: number
-  sessions: Record<string, unknown>
-  workspaces: Record<string, never>
-  testHidden: string[]
-} {
+function record(lastSeq: number): MirrorRecord {
+  return {
+    hostId: 'host-a',
+    remoteSessionId: `remote-${lastSeq}`,
+    localSessionId: `local-${lastSeq}`,
+    anchor: '/anchor',
+    lastSeq,
+    localSeqAtLastSeq: 0,
+    updatedAt: '2026-12-24T00:00:00.000Z',
+  }
+}
+
+function snapshot(sessions: Record<string, MirrorRecord> = { a: record(1) }): MirrorState {
   return { version: 2, sessions, workspaces: {}, testHidden: [] }
 }
 
@@ -159,7 +167,7 @@ describe('mirror replay-window owner', () => {
     const dir = await stateDir()
     let refs: string[] = ['a', 'b']
     const ownerInstance = owner(dir, () => refs)
-    const first = snapshot({ a: { lastSeq: 1 }, b: { lastSeq: 1 } })
+    const first = snapshot({ a: record(1), b: record(1) })
     await ownerInstance.write(first, new Map([
       ['a', mapping([[0, 10], [1, 11]])],
       ['b', mapping([[0, 20]])],
@@ -171,11 +179,11 @@ describe('mirror replay-window owner', () => {
       a: [[0, 10], [1, 11]],
       b: [[0, 20]],
     })
-    const record = JSON.parse(await readFile(ownerInstance.recordPath, 'utf8')) as Record<string, unknown>
-    assert.deepEqual(record.sessions, first.sessions)
-    assert.equal('windows' in record, false, 'the sidecar is not embedded in the record')
+    const written = JSON.parse(await readFile(ownerInstance.recordPath, 'utf8')) as Record<string, unknown>
+    assert.deepEqual(written.sessions, first.sessions)
+    assert.equal('windows' in written, false, 'the sidecar is not embedded in the record')
 
-    const second = snapshot({ a: { lastSeq: 2 }, b: { lastSeq: 1 } })
+    const second = snapshot({ a: record(2), b: record(1) })
     await ownerInstance.write(second, new Map([
       ['a', mapping([[1, 11], [2, 12]])],
     ]))
@@ -203,7 +211,7 @@ describe('mirror replay-window owner', () => {
     const dir = await stateDir()
     const refs = ['a', 'b', 'c']
     const ownerInstance = owner(dir, () => refs)
-    await ownerInstance.write(snapshot({ a: {}, b: {}, c: {} }), new Map([
+    await ownerInstance.write(snapshot({ a: record(1), b: record(1), c: record(1) }), new Map([
       ['a', mapping([[0, 10]])],
       ['b', mapping([[0, 20]])],
       ['c', mapping([[0, 30]])],
@@ -217,7 +225,7 @@ describe('mirror replay-window owner', () => {
     assert.equal(ownerInstance.windowFor('a'), undefined)
     assert.deepEqual(ownerInstance.windowFor('c'), [[0, 30]])
 
-    await ownerInstance.write(snapshot({ a: {}, c: {} }), new Map())
+    await ownerInstance.write(snapshot({ a: record(1), c: record(1) }), new Map())
     await ownerInstance.flush()
     assert.deepEqual(await loadWindows(windowsFile(dir)), { c: [[0, 30]] })
   })
@@ -225,21 +233,21 @@ describe('mirror replay-window owner', () => {
   it('moves both files into the archive and drops tables only after the move succeeds', async () => {
     const dir = await stateDir()
     const ownerInstance = owner(dir, () => ['a'])
-    const record = snapshot({ a: { lastSeq: 1 } })
-    await ownerInstance.write(record, new Map([['a', mapping([[0, 10]])]]))
+    const doc = snapshot()
+    await ownerInstance.write(doc, new Map([['a', mapping([[0, 10]])]]))
     await ownerInstance.flush()
 
     const archive = await ownerInstance.discardRecord()
     assert.ok(archive.startsWith(join(dir, 'discarded')))
     const archivedRecord = JSON.parse(await readFile(join(archive, 'mirrors.json'), 'utf8')) as Record<string, unknown>
-    assert.deepEqual(archivedRecord.sessions, record.sessions)
+    assert.deepEqual(archivedRecord.sessions, doc.sessions)
     assert.deepEqual(await loadWindows(join(archive, 'mirror-windows.json')), { a: [[0, 10]] })
     await assert.rejects(readFile(ownerInstance.recordPath))
     assert.equal(ownerInstance.windowFor('a'), undefined)
 
     const failingDir = await stateDir()
     const failing = owner(failingDir, () => ['a'])
-    await failing.write(record, new Map([['a', mapping([[0, 10]])]]))
+    await failing.write(snapshot(), new Map([['a', mapping([[0, 10]])]]))
     await failing.flush()
     await writeFile(join(failingDir, 'discarded'), 'occupied')
     await assert.rejects(failing.discardRecord())
@@ -251,9 +259,8 @@ describe('mirror replay-window owner', () => {
     const dir = await stateDir()
     await mkdir(join(dir, 'mirrors.json'))
     const failingRecord = owner(dir, () => ['a'])
-    const record = snapshot({ a: { lastSeq: 1 } })
     await assert.rejects(
-      failingRecord.write(record, new Map([['a', mapping([[0, 10]])]])),
+      failingRecord.write(snapshot(), new Map([['a', mapping([[0, 10]])]])),
       'the record destination is blocked so its write fails',
     )
     await failingRecord.flush()
@@ -268,7 +275,7 @@ describe('mirror replay-window owner', () => {
     const warnings: string[] = []
     const brokenSidecar = owner(sidecarDir, () => ['a'], warnings)
     await mkdir(windowsFile(sidecarDir))
-    await brokenSidecar.write(record, new Map([['a', mapping([[0, 10]])]]))
+    await brokenSidecar.write(snapshot(), new Map([['a', mapping([[0, 10]])]]))
     await brokenSidecar.flush()
     assert.equal(JSON.parse(await readFile(join(sidecarDir, 'mirrors.json'), 'utf8')).version, 2)
     assert.deepEqual(brokenSidecar.windowFor('a'), [[0, 10]])

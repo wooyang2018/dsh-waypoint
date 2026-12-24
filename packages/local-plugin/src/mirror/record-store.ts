@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { writeTextAtomic } from '../atomic-write.ts'
+import type { MirrorState } from './types.ts'
 
 /** Where a load ended up, so the owner can tell "first run" from "unreadable". */
 export interface MirrorRecordLoad<T> {
@@ -39,9 +40,6 @@ export interface MirrorRecordLoad<T> {
   /** The document's own `version`, when it parsed far enough to carry one. */
   readonly version: unknown
 }
-
-/** One record document, as the caller hands it over to be serialised. */
-export type MirrorRecordsSnapshot = Readonly<Record<string, unknown>>
 
 /** What the store needs from its owner, and nothing more. */
 export interface MirrorRecordStoreOptions {
@@ -153,7 +151,7 @@ export class MirrorRecordStore {
    * @returns the write's own outcome; a rejection reaches the caller while the queue
    *   keeps running for the next caller.
    */
-  async write(snapshot: MirrorRecordsSnapshot): Promise<void> {
+  async write(snapshot: MirrorState): Promise<void> {
     const text = `${JSON.stringify(snapshot, null, 2)}\n`
     const task = this.#saveQueue.then(async () => {
       await writeTextAtomic(this.recordPath, text, 0o600)

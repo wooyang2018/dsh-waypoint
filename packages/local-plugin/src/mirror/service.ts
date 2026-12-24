@@ -81,7 +81,7 @@ import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { MirrorReplayWindows } from './replay-windows.ts'
-import type { MirrorRecordsSnapshot } from './record-store.ts'
+import { restoreReplayMapping, type RestoredReplayMapping } from './replay-restore.ts'
 import { ClientClaimState } from './client-claim.ts'
 import { markPlaced, spanInsideWindow } from './event-projector.ts'
 import {
@@ -139,6 +139,7 @@ import type {
   MirrorQueueMutationValue,
   MirrorQueues,
   MirrorRecord,
+  MirrorState,
   MirrorAgent,
   MirrorRuntime,
   PendingBlankSession,
@@ -259,14 +260,6 @@ interface MirrorTarget {
   /** Workspace row a top-level mirror attaches to; a subagent child stays unattached. */
   readonly workspace?: Workspace
   readonly anchor: string
-}
-
-interface MirrorState {
-  readonly version: number
-  sessions: Record<string, MirrorRecord>
-  workspaces: Record<string, WorkspaceRecord>
-  /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
-  testHidden: string[]
 }
 
 /**
@@ -7504,7 +7497,10 @@ export class RemoteMirrorService {
    * is kept instead, and every pair is checked against the two logs before it is
    * believed: the real remote event type at that remote seq, and the real local
    * event type at the local seq it claims. One mismatch means the record
-   * describes a different log, and no table is better than a wrong one.
+   * describes a different log, and no table is better than a wrong one. The
+   * pairing decision belongs to {@link restoreReplayMapping}; this method
+   * only gathers event types from the two logs and the loaded pairs from the
+   * owner.
    *
    * @param record - the persisted mirror record.
    * @param session - its live local Session.
@@ -7515,29 +7511,14 @@ export class RemoteMirrorService {
     record: MirrorRecord,
     session: Session,
     snapshot: SessionSnapshot,
-  ): { mapping: Map<number, number>; window: { first: number; last: number } } | undefined {
+  ): RestoredReplayMapping | undefined {
     const pairs = this.#replayWindows.windowFor(key(record.hostId, record.remoteSessionId))
     if (pairs === undefined || pairs.length === 0) return undefined
-    const remoteType = new Map<number, string>()
-    for (const event of snapshot.events) remoteType.set(event.seq, event.type)
-    const localType = new Map<number, string>()
-    for (const event of session.snapshotEvents()) localType.set(event.seq, event.type)
-    const mapping = new Map<number, number>()
-    let first = Number.POSITIVE_INFINITY
-    let last = -1
-    for (const [remote, local] of pairs) {
-      const expected = remoteType.get(remote)
-      // A pair the snapshot window no longer reaches cannot be checked, so it is
-      // dropped rather than trusted: the range only ever shrinks to what both
-      // sides can still prove.
-      if (expected === undefined) continue
-      if (localType.get(local) !== expected) return undefined
-      mapping.set(remote, local)
-      first = Math.min(first, remote)
-      last = Math.max(last, remote)
-    }
-    if (mapping.size === 0) return undefined
-    return { mapping, window: { first, last } }
+    const remoteTypes = new Map<number, string>()
+    for (const event of snapshot.events) remoteTypes.set(event.seq, event.type)
+    const localTypes = new Map<number, string>()
+    for (const event of session.snapshotEvents()) localTypes.set(event.seq, event.type)
+    return restoreReplayMapping(pairs, remoteTypes, localTypes)
   }
 
   /**
@@ -9476,9 +9457,7 @@ export class RemoteMirrorService {
    */
   async #saveCritical(runtime?: MirrorRuntime): Promise<void> {
     try {
-      if (!this.#refuseRebuild) {
-        await this.#replayWindows.write(this.#document as unknown as MirrorRecordsSnapshot, this.#mountedReplayMappings())
-      }
+      await this.#persistRecordFile()
     } catch (error) {
       if (runtime !== undefined) this.#notePersistenceFailure(runtime, error)
       throw error
@@ -9506,13 +9485,25 @@ export class RemoteMirrorService {
    */
   async #saveAdvisory(runtime: MirrorRuntime): Promise<void> {
     try {
-      if (!this.#refuseRebuild) {
-        await this.#replayWindows.write(this.#document as unknown as MirrorRecordsSnapshot, this.#mountedReplayMappings())
-      }
+      await this.#persistRecordFile()
       runtime.persistDegraded = false
     } catch (error) {
       this.#notePersistenceFailure(runtime, error)
     }
+  }
+
+  /**
+   * Write the current record document through its owner, unless this service
+   * refused to rebuild over an unusable record.
+   *
+   * Both save paths share this write, while they keep their own failure policy:
+   * critical callers need the outcome, the stream treats it as advisory. When a
+   * rebuild is refused the owner is not called at all; the write is a no-op so
+   * callers keep their normal success bookkeeping.
+   */
+  async #persistRecordFile(): Promise<void> {
+    if (this.#refuseRebuild) return
+    await this.#replayWindows.write(this.#document, this.#mountedReplayMappings())
   }
 
   /**

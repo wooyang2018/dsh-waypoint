@@ -122,6 +122,15 @@ export interface MirrorRecord {
   updatedAt: string
 }
 
+/** The whole `mirrors.json` document, as the service keeps it and the store writes it. */
+export interface MirrorState {
+  readonly version: number
+  sessions: Record<string, MirrorRecord>
+  workspaces: Record<string, WorkspaceRecord>
+  /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
+  testHidden: string[]
+}
+
 /** The two queues of one Session's pending input. */
 export interface MirrorQueues {
   readonly 'next-turn': readonly unknown[]

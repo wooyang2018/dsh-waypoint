@@ -113,7 +113,7 @@
 | 文件 | 内容 | 谁读它 | 冲突面 |
 |---|---|---|---|
 | `mirrors.json` | `MirrorState`：`version`、`sessions`（`MirrorRecord`）、`workspaces`（`WorkspaceRecord`）、`testHidden` | 挂载、同步 pass、路径归属 | `lastSeq` 是重放地板；`remoteArchived` 是远端归档集合的缓存 |
-| `mirror-windows.json` | 远端→本地序号表的边车（最多 `MIRROR_REPLAY_WINDOW` 对），由 `MirrorReplayWindows` 经 `WindowsStore` 写入 | `#restoredMapping` 经所有者读取 | 只影响 fork 边界与压缩区间；逐对校验，落后只缩小范围 |
+| `mirror-windows.json` | 远端→本地序号表的边车（最多 `MIRROR_REPLAY_WINDOW` 对），由 `MirrorReplayWindows` 经 `WindowsStore` 写入 | `#restoredMapping` 经所有者读取 | 只影响 fork 边界与压缩区间；逐对校验由 `restoreReplayMapping` 完成，落后只缩小范围 |
 | `hosts.json` | 主机登记与凭据 | 连接层 | 纯本地 |
 | `preferences.json` | Agent 工具开关 | 每个模型步 | 纯本地 |
 | `test-visibility.json` | 测试可见性 | 同步 pass | 纯本地，但会让镜像消失 |

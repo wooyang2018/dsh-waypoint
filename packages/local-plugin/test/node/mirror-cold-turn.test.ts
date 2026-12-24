@@ -8,7 +8,7 @@
  *
  * - irreversible, because the local log is append-only;
  * - indistinguishable from a real one, because it carries the same event type, so
- *   `#restoredMapping`'s pairwise check accepts it and no consistency pass can find
+ *   `restoreReplayMapping`'s pairwise check accepts it and no consistency pass can find
  *   it later;
  * - user-visible as a finished turn: the stop button disappears and the transcript
  *   reads as complete while the remote is still working.

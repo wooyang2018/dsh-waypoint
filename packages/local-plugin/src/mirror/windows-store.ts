@@ -9,10 +9,11 @@
  * owns the in-memory tables and supplies the snapshot callback; see
  * `mirror/replay-windows.ts`.
  *
- * Staleness is safe by construction. `#restoredMapping` never trusts the table:
- * it verifies every pair against both logs — the remote event type at that
- * remote seq, and the local event type at the local seq it claims — and drops
- * the pairs it cannot check. A file that lags therefore only shrinks the range a
+ * Staleness is safe by construction. `#restoredMapping` and the pure
+ * `restoreReplayMapping` that verifies its pairs never trust the table: every
+ * pair is checked against both logs — the remote event type at that remote seq,
+ * and the local event type at the local seq it claims — and pairs it cannot
+ * check are dropped. A file that lags therefore only shrinks the range a
  * fork boundary or a compaction span can be proved against, and that refusal
  * path already exists ("open the Session and try again"). `lastSeq` stays in
  * `mirrors.json`, written per event, so where the mirror has got to is exactly

@@ -205,7 +205,7 @@ runtime.record.lastSeq = event.seq + 1
 
 为什么是 512 而不是更多：表只服务两个决策问题（fork 边界、压缩区间），而它们命名的都是用户正在看的事件，实践上远在最后几百条之内。512 覆盖这些还有富余，同时把表保持在每会话几 KB 而不是几十 KB。它**不是**正确性边界：表够不到的范围由既有的"打开会话再试一次"路径拒绝（`#restoredMapping`、`forwardFork`），绝不猜，所以更小的窗口只换来更短的可证明区间，别的什么也不变。
 
-`#restoredMapping`（`packages/local-plugin/src/mirror/service.ts`）只在把每一对都与**两份**日志核对之后才接受它——那个远端 seq 上的远端事件类型、以及它声称的本地 seq 上的本地事件类型——并把它缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表。整张丢而不是丢那一对，是因为一处错误意味着序列假设本身错了，而不是某一行脏了；留一张部分可信的表，等于把"猜测"包装成"证据"。
+逐对校验由纯函数 `restoreReplayMapping`（`packages/local-plugin/src/mirror/replay-restore.ts`）完成：它只在把每一对都与**两份**日志核对之后才接受它——那个远端 seq 上的远端事件类型、以及它声称的本地 seq 上的本地事件类型——并把它缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表。整张丢而不是丢那一对，是因为一处错误意味着序列假设本身错了，而不是某一行脏了；留一张部分可信的表，等于把"猜测"包装成"证据"。服务的 `#restoredMapping`（`packages/local-plugin/src/mirror/service.ts`）只从快照和本地 Session 收集两份事件类型、向重放表所有者取已装载的 pairs，再转调这个纯函数。
 
 一张恢复出来的表覆盖一段区间，而不是整份日志，每个消费方都尊重这一点：`runtime.replayWindow` 让 `#spanInsideWindow`（`packages/local-plugin/src/mirror/service.ts`）丢掉替换区间伸到窗口之外的替换（否则交集规则只会替换一段压缩区间的一部分，把消息留在它的摘要旁边），而 `#remoteBoundaryFor` 拒绝在窗口之下切一刀而不是近似一个。丢掉一个检查点与拒绝一次 fork 都比工作更差，而两者都远好于静默改写错误的消息。
 

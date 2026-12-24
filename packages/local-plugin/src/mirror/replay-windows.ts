@@ -10,7 +10,8 @@
  * @module dsh-waypoint/mirror/replay-windows
  */
 
-import { MirrorRecordStore, type MirrorRecordLoad, type MirrorRecordsSnapshot } from './record-store.ts'
+import { MirrorRecordStore, type MirrorRecordLoad } from './record-store.ts'
+import type { MirrorState } from './types.ts'
 import {
   WindowsStore,
   loadWindows,
@@ -29,8 +30,9 @@ import {
  * 512 covers that with room to spare while keeping the table a few kilobytes
  * per Session rather than tens. It is not a correctness bound: a range the table
  * cannot reach is refused by the existing "open the Session and try again" path
- * (`#restoredMapping`, `forwardFork`), never guessed, so a smaller window costs
- * a longer provable span and nothing else.
+ * (`#restoredMapping`, which delegates to `restoreReplayMapping`, and
+ * `forwardFork`), never guessed, so a smaller window costs a longer provable
+ * span and nothing else.
  */
 export const MIRROR_REPLAY_WINDOW = 512
 
@@ -197,7 +199,7 @@ export class MirrorReplayWindows {
    * @returns the record write's outcome.
    */
   async write(
-    snapshot: MirrorRecordsSnapshot,
+    snapshot: MirrorState,
     liveMappings: ReadonlyMap<string, ReadonlyMap<number, number>>,
   ): Promise<void> {
     for (const [ref, mapping] of liveMappings) {
