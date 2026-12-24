@@ -1,11 +1,13 @@
 /**
  * The replay-window sidecar and its write queue.
  *
- * `mirrors.json` is rewritten once per remote event: `RemoteMirrorService#saveCritical()` runs inside
- * `#followStream`, and `lastSeq` has to reach disk with the event that advanced
- * it. The replay table — up to `MIRROR_REPLAY_WINDOW` pairs per Session — is the
- * only unbounded part of mirror state, so it lives here instead, where a
- * whole-file write is merged and throttled by `WindowsStore.request()`.
+ * `mirrors.json` is rewritten once per remote event: the record is written on
+ * every stream event, and `lastSeq` has to reach disk with the event that
+ * advanced it. The replay table — up to 512 pairs per Session — is the only
+ * unbounded part of mirror state, so it lives here instead, where a whole-file
+ * write is merged and throttled by `WindowsStore.request()`. `MirrorReplayWindows`
+ * owns the in-memory tables and supplies the snapshot callback; see
+ * `mirror/replay-windows.ts`.
  *
  * Staleness is safe by construction. `#restoredMapping` never trusts the table:
  * it verifies every pair against both logs — the remote event type at that
@@ -16,7 +18,8 @@
  * `mirrors.json`, written per event, so where the mirror has got to is exactly
  * as durable as it was.
  *
- * The tables live on the mounted runtimes and are snapshotted into this class;
+ * The tables for mounted runtimes are refreshed from their replay mappings by
+ * `MirrorReplayWindows`, which snapshots them to this class on request;
  * `mirrors.json` carries no table and is never read for one. The keys are
  * `key(hostId, remoteSessionId)` from `util.ts` — the same key
  * `MirrorState.sessions` uses.

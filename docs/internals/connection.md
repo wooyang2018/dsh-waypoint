@@ -187,7 +187,7 @@ return [
 | 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（`PollGatePool` 的进程级车道） | 代码 |
 | 每主机 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `mirror/poll-gate.ts`，`mirror/service.ts` 的 `#polls` 用一个 `PollGatePool` 同时施加两个界 | 代码 |
 | 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts`（两处强制），`service.ts` 的 `publishPort` | 代码 |
-| 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/service.ts` | 代码 |
+| 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/replay-windows.ts` | 代码 |
 | 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
 | 每客户端（宿主侧表） | `VISIBLE_SESSION_TTL_MS` / `NOTICE_TTL_MS` / `MAX_PENDING_NOTICES` | 5 000 / 60 000 ms / 5 | `mirror/client-claim.ts` | 代码 |
 | 每远端进程 | `MAX_LISTED_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `MAX_LISTED_ENTRIES` 在 `protocol/src/files.ts` 定义、由两端的列表路由共享；其余在 `remote-agent/src/files.ts` | 代码 |

@@ -46,7 +46,7 @@ async function mirror() {
  * Wait until the sidecar holds a table for `ref`.
  *
  * Waiting for the *file* is not enough, and that is what made this case fail on
- * macOS while passing everywhere else. `#writeRecords` awaits the `mirrors.json`
+ * macOS while passing everywhere else. The record write awaits the `mirrors.json`
  * write but only *requests* the sidecar write (`#requestWindowsSave` kicks off a
  * merged, throttled queue), so by the time `poll()` resolves the file may be
  * absent — or present from an earlier request that snapshotted no table yet, and

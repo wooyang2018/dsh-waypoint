@@ -188,14 +188,14 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 |---|---|
 | `#ctx` | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
 | `#hosts` | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法——这类没有本地答案 |
-| `#state` | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）；文件格式本身在 `mirror/record-store.ts` |
+| `#state` | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）；文件格式本身在 `mirror/record-store.ts`，两文件与重放表归 `mirror/replay-windows.ts` 的 `MirrorReplayWindows` |
 | `#runtimes` | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
 **为什么这些访问器不算耦合。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。若把两者算成一样，任何缩小耦合的改动都会被指标判为无效——这正是那个预算最终被删掉的原因之一。
 
 **为什么 `#hosts` 降不下去。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
 
-**这个类的形状现在由什么约束。** 不靠度量，靠三样东西：文件里的七段分节横幅（见下）、`mirror/` 下各模块的职责说明，以及**判断一次拆分是否值得看「搬走的东西有没有自己的状态机和测试」**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，按名字拆的那七次里成功的就是它们。
+**这个类的形状现在由什么约束。** 不靠度量，靠三样东西：文件里的七段分节横幅（见下）、`mirror/` 下各模块的职责说明，以及**判断一次拆分是否值得看「搬走的东西有没有自己的状态机和测试」**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，按名字拆的那七次里成功的就是它们；`mirror/replay-windows.ts` 的 `MirrorReplayWindows` 同理，拥有两个持久化 store、内存重放表和装载/剪枝/写入顺序，`service.ts` 仍决定记录内容、损坏时拒绝和丢弃后的投影回收。
 
 注释里引用的成员必须真实存在，这件事仍有机器看守：`` `#member` `` 形式的引用由 `scripts/check/check-doc-symbols.mjs` 校验，与 `docs/` 里的引用共用同一份成员集合。
 
@@ -219,7 +219,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 4. **Prompts, questions and approvals** —— `#sendPrompt`、`prompt`、`cancel`
 5. **Mounting and reconciliation** —— `#ensureWorkspace`、`#ensureMirrorOnce`
 6. **Event replay and streaming** —— `#poll`、`#followStream`、`#appendEvent`
-7. **Durable record** —— `#load`、`#writeRecords`
+7. **Durable record** —— `#load`、`#saveCritical`、`#saveAdvisory`
 
 模块注释指向横幅而不是重复那份清单，所以两者不会漂移。这在代码上是纯加法：没有成员移动、没有行为改变、没有引入新抽象。
 

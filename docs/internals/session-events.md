@@ -199,7 +199,7 @@ runtime.record.lastSeq = event.seq + 1
 
 有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。一次重新挂载没有运行时，所以这张表不能按位置重建——`local[i] ↔ remote[i]` 只有在两份日志长度与顺序都相同时才对，而镜像故意丢事件、故意注入事件，因此它们从不相同。
 
-所以内存里保留它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项），并在每次保存时由 `#rememberReplayWindows` 刷新到 `#replayWindows`。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。
+所以内存里保留它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项），每次保存由 `MirrorReplayWindows.write` 从已挂载运行时刷新其内存表（`packages/local-plugin/src/mirror/replay-windows.ts`）。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。未挂载记录保留装载时的表，剪枝与丢弃由同一所有者处理；`#load` 与 `#saveCritical`/`#saveAdvisory` 仍由服务决定接受、拒绝与持久化失败的策略。
 
 它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `WindowsStore.request()` 写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
 
@@ -229,7 +229,7 @@ runtime.record.lastSeq = event.seq + 1
 | `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `packages/local-plugin/src/mirror/poll-gate.ts` | `PollGatePool` 的每主机车道；防止一台慢主机上的几十个镜像占满进程级 4 道、饿死别的主机 |
-| `MIRROR_REPLAY_WINDOW` | 512 | `packages/local-plugin/src/mirror/service.ts` | 只影响"可证明的区间长度"，不影响正确性——够不到的范围被拒绝而不是近似 |
+| `MIRROR_REPLAY_WINDOW` | 512 | `packages/local-plugin/src/mirror/replay-windows.ts` | 只影响"可证明的区间长度"，不影响正确性——够不到的范围被拒绝而不是近似 |
 | `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定一次快照与一次 seed 的窗口；调大换更长历史，代价是每次轮询的载荷与内存 |
 
 注意 `MAX_CONCURRENT_POLLS` 是 `PollGatePool` 的**每进程**上限（4），而先于它的 `MAX_CONCURRENT_POLLS_PER_HOST`（2）是**每主机**车道：一台主机再多会话也只占两条，其余车道留给别的主机，总同时读仍不超过四条。
