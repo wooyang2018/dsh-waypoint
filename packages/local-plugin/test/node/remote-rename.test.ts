@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
-import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import {
   DEFAULT_CAPABILITIES,
   harness,
@@ -185,16 +183,28 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('refuses a blank title before any remote call', async () => {
+  it('refuses a blank title with the stock failure before any remote call', async () => {
     const f = await mounted()
     try {
-      await assert.rejects(f.controller.rename({ sessionId: f.localId, title: '  \n\t ' }), (error: unknown) => {
-        // DSH's own rename raises `session/title-invalid` for this input, and the
-        // browser shows the same message whether the refusal came from here or
-        // from the host.
-        assert.equal((error as { code?: unknown }).code, 'session/title-invalid')
-        return true
-      })
+      await assert.rejects(
+        f.controller.rename({ sessionId: f.localId, title: '  \n\t ' }),
+        (error: unknown) => {
+          // DSH's own rename raises `session/title-invalid` for this input, and the
+          // browser shows the same message whether the refusal came from here or
+          // from the host.
+          const failure = error as {
+            code?: unknown
+            details?: unknown
+            isDSHRemoteError?: unknown
+            message?: unknown
+          }
+          assert.equal(failure.code, 'session/title-invalid')
+          assert.equal(failure.isDSHRemoteError, true)
+          assert.equal(failure.message, 'session title must contain visible characters')
+          assert.deepEqual(failure.details, { sessionId: f.localId })
+          return true
+        },
+      )
       // R7: the unusable title never entered the tunnel, and it did not become a
       // local write either — that would be the very bug being fixed.
       assert.deepEqual(f.renames, [])
@@ -207,14 +217,17 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('matches the pinned DSH title normalizer on every empty-title class', async () => {
-    // The local emptiness check copies DSH's cleaning rules because the title
-    // service has no validate-only entry point. Use that service's own exported
-    // normalizer as the oracle: a title is accepted here exactly when DSH's
-    // normalization leaves visible text. The large byte budget only avoids
-    // truncation deciding emptiness for these probe strings.
-    const TITLE_BUDGET = 1_000_000
-    const inputs: readonly string[] = [
+  it('refuses titles that normalize to empty and forwards raw visible titles unchanged', async () => {
+    const accepted: readonly string[] = [
+      'Quarterly plan',
+      '  Quarterly\tplan  ',
+      '  \u001B[31mQuarterly\u001B[0m  ',
+      'A\u200B\u0000\u009B',
+      '\u001B(B',
+      '😀',
+      ' 长'.repeat(40_000) + '\u001B[0m  ',
+    ]
+    const refused: readonly string[] = [
       '',
       '   ',
       '\n\t\r',
@@ -225,43 +238,30 @@ describe('mirrored Session rename', () => {
       '\u001B]0;title\u0007',
       '\u001B]0;unterminated',
       '\u009D0;title\u0007',
-      '\u001B(B',
       '\u200B\u200E\u200F\u202A\u202E\u2060\u2066\u2069\uFEFF',
       '  \u001B[38;5;1m\u202E\u200B\u0001  ',
-      'Quarterly plan',
-      '  Quarterly\tplan  ',
-      '  \u001B[31mQuarterly\u001B[0m  ',
-      'A\u200B\u0000\u009B',
-      '😀',
     ]
-    for (const input of inputs) {
+    for (const input of [...refused, ...accepted]) {
       const f = await mounted()
       try {
-        const oracleAccepts = normalizeSessionTitle(input, TITLE_BUDGET) !== ''
         const result = await f.controller.rename({ sessionId: f.localId, title: input }).then(
           accepted => ({ ok: true as const, accepted }),
           (error: unknown) => ({ ok: false as const, error }),
         )
-        if (!result.ok) {
-          assert.equal(
-            oracleAccepts,
-            false,
-            `the interposer rejected ${JSON.stringify(input)}, but DSH's normalizer accepts it`,
-          )
+        if (refused.includes(input)) {
+          assert.equal(result.ok, false, `the interposer accepted empty-normalizing input ${JSON.stringify(input)}`)
+          if (result.ok) continue
           assert.equal((result.error as { code?: unknown }).code, 'session/title-invalid')
           assert.deepEqual(f.renames, [], 'a title DSH rejects must not reach the tunnel')
           assert.equal(f.calls.length, 0)
         } else {
-          assert.equal(
-            oracleAccepts,
-            true,
-            `the interposer forwarded ${JSON.stringify(input)}, but DSH's normalizer rejects it`,
-          )
+          assert.equal(result.ok, true, `the interposer rejected visible input ${JSON.stringify(input.slice(0, 80))}`)
+          if (!result.ok) continue
           assert.deepEqual(f.renames, [{
             hostId: 'host-test',
             sessionId: parent.sessionId,
             title: input,
-          }], 'an accepted title travels unchanged; normalization belongs to the host')
+          }], 'an accepted title travels byte-for-byte; normalization belongs to the host')
         }
       } finally {
         f.restore()
@@ -269,18 +269,6 @@ describe('mirrored Session rename', () => {
         await f.ctx.fiber.dispose()
       }
     }
-  })
-
-  it('uses the same pinned DSH release as the title normalizer oracle', () => {
-    const readVersion = (relative: string): string => {
-      const text = readFileSync(new URL(relative, import.meta.url), 'utf8')
-      return (JSON.parse(text) as { version: string }).version
-    }
-    assert.equal(
-      readVersion('../../node_modules/@deepseek-ai/dsh-session-title/package.json'),
-      readVersion('../../node_modules/@deepseek-ai/dsh-session/package.json'),
-      'the normalizer oracle must come from the same DSH build as the session runtime',
-    )
   })
 
   it('renames an ordinary local Session through the original method', async () => {

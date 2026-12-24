@@ -81,6 +81,11 @@ const REQUIRED_PEERS: readonly string[] = [
    * must fail at load rather than degrade.
    */
   '@deepseek-ai/dsh-session-data',
+  /**
+   * `remote/rename.ts` imports `normalizeSessionTitle` at module load, so a
+   * profile without the title package cannot even load the plugin.
+   */
+  '@deepseek-ai/dsh-session-title',
   '@deepseek-ai/dsh-user-questions',
 ]
 

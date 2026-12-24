@@ -25,6 +25,7 @@
  * @module dsh-waypoint/remote/rename
  */
 
+import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
@@ -112,39 +113,22 @@ export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & 
   })
 }
 
-/** Operating-system-command escape sequences, including unterminated tails. */
-const OSC_SEQUENCE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)/gu
-/** Control-sequence-introducer escapes such as SGR color codes. */
-const CSI_SEQUENCE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu
-/** Remaining two-byte ESC control sequences. */
-const ESC_SEQUENCE = /\u001B[@-_]/gu
-/** Non-whitespace C0/C1 control characters. */
-const CONTROL_CHARACTER = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu
-/** Directional and invisible controls that can make a displayed title deceptive. */
-const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu
-
 /**
  * Refuse a title the remote would refuse, before the tunnel.
  *
- * This duplicates why `@deepseek-ai/dsh-session-title` reaches this decision
- * rather than calling it, and the duplication is a known cost: the title service
- * exposes no validate-only path — `rename` is the only entry that applies its
- * rules, and it also appends the event this interposer exists to avoid writing
- * locally. The rules are therefore copied, and they are only the *emptiness*
- * rule: strip escape sequences and controls, then require something visible.
+ * The emptiness rule belongs to `@deepseek-ai/dsh-session-title`: strip escapes
+ * and invisible controls, then require visible text. Calling the normalizer
+ * directly with the same effectively-unbounded budget upstream uses for its
+ * emptiness probe keeps that rule in one place. The normalizer is a value
+ * import, so the package is a required runtime peer and loading the plugin also
+ * loads that package's dependency graph.
  *
- * The byte cap is deliberately not copied. It is not a rejection — the service
- * truncates to it — and the cap is configuration the plugin cannot read off the
- * service, so any local copy would be a guess that silently disagreed with the
- * host. Over-long titles travel unchanged and are truncated where they are
- * stored, which is also where the accepted text is decided.
- *
- * TODO: replace this with the title service's own validate-only entry point once
- * one exists, so the two cannot drift.
- * The oracle contract test in `test/node/remote-rename.test.ts` checks this
- * emptiness rule against the pinned title service on every control-character
- * class, so a release that changes the upstream rule fails there until both
- * copies move together.
+ * Only the decision comes from the windowed normalizer; the normalized text is
+ * discarded. The host's service truncates to its own `maxTitleBytes` instead
+ * of rejecting over-long titles, and that cap is configuration this plugin
+ * cannot read. Returning the raw title keeps normalization and truncation with
+ * the host. A host configured with an extremely small byte cap could still trim
+ * an accepted title to empty and refuse it remotely.
  *
  * @param title - raw user input.
  * @param sessionId - Session being renamed, for the failure details.
@@ -152,13 +136,7 @@ const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066
  * @throws the failure DSH's own rename raises for an unusable title.
  */
 function assertForwardableTitle(title: string, sessionId: string): string {
-  const visible = title
-    .replace(OSC_SEQUENCE, '')
-    .replace(CSI_SEQUENCE, '')
-    .replace(ESC_SEQUENCE, '')
-    .replace(CONTROL_CHARACTER, '')
-    .replace(DIRECTIONAL_CONTROL, '')
-  if (visible.trim() !== '') return title
+  if (normalizeSessionTitle(title, Number.MAX_SAFE_INTEGER) !== '') return title
   throw titleInvalidError('session title must contain visible characters', sessionId)
 }
 
