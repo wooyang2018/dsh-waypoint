@@ -218,6 +218,22 @@ export const USER_QUESTIONS_SIGNATURES: Readonly<Record<string, StockMethodSigna
   answer: { arity: 3, returnsPromise: false },
 }
 
+/**
+ * The `typertGateway` probe both card bridges ask before claiming a forwarded
+ * waterfall.
+ *
+ * Unlike the services around it this one is not replaced: the gateway is only
+ * asked whether an owner Client is attached. A Host without the probe cannot
+ * answer that question, so a missing or moved method is a startup failure rather
+ * than a surface that can safely stay unpatched.
+ */
+export const REQUIRED_TYPERT_GATEWAY_METHODS = ['hasLiveClient'] as const
+
+/** Stock shape of `TypertGatewayService.hasLiveClient` in the pinned DSH release. */
+export const TYPERT_GATEWAY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  hasLiveClient: { arity: 0, returnsPromise: false },
+}
+
 /** The host-level `desktopFiles` methods the mirrored path-opening refusal replaces. */
 export const REQUIRED_DESKTOP_FILE_METHODS = ['open', 'applications'] as const
 

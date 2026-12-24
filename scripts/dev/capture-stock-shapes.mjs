@@ -49,6 +49,7 @@ export const SERVICES = [
   { service: 'workspaceController', module: '@deepseek-ai/dsh-api-workspace-controller', exported: 'WorkspaceController', table: 'WORKSPACE_CONTROLLER_RENAME_SIGNATURES' },
   { service: 'approval', module: '@deepseek-ai/dsh-user-approval', exported: 'ApprovalService', table: 'APPROVAL_POLICY_SIGNATURES' },
   { service: 'userQuestions', module: '@deepseek-ai/dsh-user-questions', exported: 'UserQuestionService', table: 'USER_QUESTIONS_SIGNATURES' },
+  { service: 'typertGateway', module: '@deepseek-ai/dsh-api-gateway', exported: 'default', table: 'TYPERT_GATEWAY_SIGNATURES' },
   { service: 'commands', module: '@deepseek-ai/dsh-commands', exported: 'CommandRuntime', table: 'COMMAND_SIGNATURES' },
   { service: 'fileReferences', module: '@deepseek-ai/dsh-file-reference-local', exported: 'LocalFileReferenceService', table: 'FILE_REFERENCE_METHOD_SIGNATURES' },
   { service: 'goals', module: '@deepseek-ai/dsh-goal', exported: 'GoalService', table: 'GOAL_SIGNATURES' },

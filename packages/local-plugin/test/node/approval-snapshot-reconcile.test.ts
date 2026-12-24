@@ -61,6 +61,7 @@ interface Card {
  */
 function fixture(frames: Readonly<Record<string, readonly RemoteApprovalFrame[]>>) {
   const ctx = new Context()
+  ctx.provide('typertGateway', { hasLiveClient: () => true })
   const debug: string[] = []
   ctx.logger.warn = (...args: unknown[]) => { debug.push(args.map(String).join(' ')) }
   ctx.logger.debug = (...args: unknown[]) => { debug.push(args.map(String).join(' ')) }

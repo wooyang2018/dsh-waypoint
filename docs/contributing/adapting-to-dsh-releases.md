@@ -60,9 +60,12 @@ node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 |---|---|
 | 文件、终端、运行时 | `PATCHED_TERMINAL_METHODS`、`REQUIRED_WORKSPACE_FILE_METHODS`、`REQUIRED_SUBPROCESS_METHODS`、`REQUIRED_SANDBOX_METHODS`、`REQUIRED_FS_METHODS`、`REQUIRED_WORKSPACE_CHANGES_METHODS`、`REQUIRED_WORKING_DIRECTORY_METHODS`、`REQUIRED_FILE_REFERENCE_METHODS` |
 | 会话拥有的状态 | `REQUIRED_WORKSPACE_REGISTRY_METHODS`、`REQUIRED_COMMAND_METHODS`、`REQUIRED_SKILL_CATALOG_METHODS`、`REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`、`REQUIRED_SESSION_CONTROLLER_RENAME_METHODS`、`REQUIRED_SESSION_CONTROLLER_MODEL_METHODS`、`REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS`、`REQUIRED_SESSION_FORK_METHODS` |
+| 卡片桥依赖的探针 | `REQUIRED_TYPERT_GATEWAY_METHODS` |
 | 镜像命名空间策略 | `REQUIRED_GOAL_METHODS`、`REQUIRED_AGENT_TEAM_METHODS`、`REQUIRED_JOB_CONTROLLER_METHODS`、`REQUIRED_SUBAGENT_METHODS`、`REQUIRED_MESSAGE_FEEDBACK_METHODS`、`REQUIRED_SESSION_FEEDBACK_METHODS`、`REQUIRED_TOOL_RESULT_METHODS`、`REQUIRED_AGENT_PRESET_METHODS`、`REQUIRED_APPROVAL_POLICY_METHODS`、`REQUIRED_PERMISSION_PRESET_METHODS`、`REQUIRED_USER_QUESTIONS_METHODS` |
 
 **它们全都在运行时被强制**，经 `checkPatchContract()`，各自由 `apply()` 里自己的 adapter 调用。少一个方法不会让 Host 崩：adapter 把 `bypassed (<method>: absent)` 报进设置页读的那个状态，或报出一条 `dsh-waypoint: … is bypassed (…)` 的启动警告，那个面继续本地作答——一个说不清的空文件树就变成一个有名有姓的路由问题。`workspaceFiles` 与 `workingDirectory` 驱动 `fileRouting` / `workingDirectoryRouting`；其它每一份清单只记录而不抛，因为那些 adapter 都会降级成「原生方法作答」，日志行是那里唯一的症状。
+
+`typertGateway.hasLiveClient` 不同：`apply()` 调用 `assertAnsweringClientContract`，缺失或形状变了直接报错而不是告警，因为这个探针没有可降级的原生实现。升级 DSH 时要同时核对 `TYPERT_GATEWAY_SIGNATURES` 与 `scripts/lib/dsh-release.mjs` 的 `SIGNATURE_TABLES_BY_SERVICE`，以及 `scripts/dev/capture-stock-shapes.mjs` 的 `SERVICES` 捕获入口。
 
 **`PATCHED_TERMINAL_METHODS` 被检查两次。** `remote-terminal-controller.test.ts` 把这份清单与 Host 生成的 typert 面对比，于是新增的一个终端方法在那里失败，而不是静默跑在本地 PTY 上；它的 `ctx.inject` 还把同一份清单过一遍 `checkPatchContract()`，所以被改名的方法同样会被记录。测试失败时，把方法加进去并决定它能不能远端作答；永远不要把它从对比里删掉。
 

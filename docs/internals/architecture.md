@@ -77,6 +77,8 @@
 
 每个适配器是否还按 `signatures` 校验形状见 `UNMEASURABLE_STOCK_SHAPES`。所有有明确实现的方法（包括系统服务从具体 provider 沿原型链捕获、`workspaceChanges` 从 `apply(ctx)` 提供的对象捕获）都有签名表；`installReplacements` 和 `checkReplacementSurface` 在替换前同时核对方法名、stock 形状与替换函数的 async 形状，形状不符时记录 bypassed 并继续保留本地实现。只有 `fs`、`subprocess`、`sandbox` 因 profile 可换 provider、无法保证所有实现同形，仍在 `UNMEASURABLE_STOCK_SHAPES` 写明原因并保留名字检查，不把名字检查冒充形状检查。
 
+`typertGateway.hasLiveClient` 是名单里的例外：它不是替换，而是两个卡片桥判断有没有可作答 Client 的探针。`REQUIRED_TYPERT_GATEWAY_METHODS` / `TYPERT_GATEWAY_SIGNATURES` 仍由 `checkPatchContract`、`checkStockShape` 检查，但 `packages/local-plugin/src/index.ts` 的 `apply()` 在创建镜像前先调用 `assertAnsweringClientContract`；缺失或形状不符直接启动失败，因为这里没有可安全保留的原生实现（见 [session-adapters.md](session-adapters.md)）。
+
 **谁真正调用了 `checkPatchContract`，和名单本身一样重要**：**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
 
 | 文件 | 文件内调用 `checkPatchContract` 的次数 |

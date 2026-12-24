@@ -430,6 +430,9 @@ export function harness(
   const dshHome = join(stateDir, 'dsh-home')
 
   const ctx = new Context()
+  // The plugin requires the gateway's live-client probe at startup; mirror
+  // fixtures represent a fully composed Host with an attached owner Client.
+  ctx.provide('typertGateway' as never, { hasLiveClient: () => true } as never)
   const sessions = new Map<string, FakeSession>()
   const liveAgents = new Map<string, FixtureAgent>()
   /**

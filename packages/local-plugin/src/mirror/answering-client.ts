@@ -19,20 +19,71 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  checkPatchContract,
+  checkStockShape,
+  REQUIRED_TYPERT_GATEWAY_METHODS,
+  TYPERT_GATEWAY_SIGNATURES,
+  type PatchContractReport,
+} from '../remote/patch-contract.ts'
 
 /** The slice of the Typert gateway this probe reads. */
 interface LiveClientProbe {
-  hasLiveClient?: () => boolean
+  hasLiveClient(): boolean
+}
+
+/**
+ * Check the gateway surface the card bridges depend on.
+ *
+ * The gateway is provided by DSH, and both bridges ask it before opening a card.
+ * A missing service, a missing method or a changed callable shape therefore
+ * cannot fall back to any useful default: guessing "a Client is attached" hides
+ * a Host incompatibility until the forwarded waterfall hangs.
+ *
+ * @param ctx - the Host context that owns the gateway.
+ * @returns whether the probe is present with its expected synchronous shape.
+ */
+export function checkAnsweringClientContract(ctx: Context): PatchContractReport {
+  const gateway = ctx.get('typertGateway') as unknown as object | undefined
+  if (gateway === undefined) {
+    return { active: false, missing: [{ method: 'typertGateway', reason: 'absent' }] }
+  }
+  const report = checkPatchContract(gateway, REQUIRED_TYPERT_GATEWAY_METHODS)
+  if (!report.active) return report
+  const moved = checkStockShape(gateway, TYPERT_GATEWAY_SIGNATURES)
+  if (moved.length === 0) return report
+  return {
+    active: false,
+    missing: moved.map(item => ({ method: item.method, reason: 'shape' as const })),
+  }
+}
+
+/**
+ * Refuse to install the mirror when the gateway cannot answer the probe.
+ *
+ * This runs before the mirror or the host service is constructed, so an
+ * incompatible Host fails at startup instead of leaving bridge streams or
+ * mirror state behind.
+ *
+ * @param ctx - the Host context installing this plugin.
+ * @throws when the gateway service or its live-client probe is missing or moved.
+ */
+export function assertAnsweringClientContract(ctx: Context): void {
+  const report = checkAnsweringClientContract(ctx)
+  if (report.active) return
+  const problem = report.missing.map(item => `${item.method}: ${item.reason}`).join(', ')
+  throw new Error(
+    'dsh-waypoint: the Typert gateway live-client probe is unavailable '
+      + `(${problem}); mirrored approvals and questions require typertGateway.hasLiveClient`,
+  )
 }
 
 /**
  * Whether a Client that can answer a forwarded waterfall is attached.
  *
- * A Host that does not offer the probe — an older release, or a test double that
- * provides only the seams the mirror patches — answers `undefined`, and the caller
- * keeps the behaviour it had before this check existed. That default is
- * deliberate: a probe that is *absent* must not read as "nobody is there", or
- * every mirrored card would be handed back to the remote UI on such a Host.
+ * The probe contract is checked at plugin installation, and every call repeats
+ * the check: a Host without the gateway or a moved method fails with a named
+ * error rather than being read as "a Client is attached".
  *
  * A probe that *throws* is also treated as "there": turning a question or an
  * approval into a refusal because the gateway hiccuped is worse than the ordinary
@@ -42,8 +93,8 @@ interface LiveClientProbe {
  * @returns whether a Client that can answer a forwarded waterfall is attached.
  */
 export function answeringClientAttached(ctx: Context): boolean {
-  const gateway = ctx.get('typertGateway') as LiveClientProbe | undefined
-  if (gateway === undefined || typeof gateway.hasLiveClient !== 'function') return true
+  assertAnsweringClientContract(ctx)
+  const gateway = ctx.get('typertGateway') as unknown as LiveClientProbe
   try {
     return gateway.hasLiveClient()
   } catch (error) {

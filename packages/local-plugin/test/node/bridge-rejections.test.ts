@@ -58,6 +58,7 @@ function format(args: readonly unknown[]): string {
 /** Every warning this fixture logged, formatted into one line each. */
 function loggingContext(): { readonly ctx: Context; readonly warnings: string[] } {
   const ctx = new Context()
+  ctx.provide('typertGateway', { hasLiveClient: () => true })
   const warnings: string[] = []
   ctx.logger.warn = (...args: unknown[]) => { warnings.push(format(args)) }
   return { ctx, warnings }

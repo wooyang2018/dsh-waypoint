@@ -286,7 +286,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 反方向——浏览器先答——不需要新增协议帧：DSH 自己把决定写进远端会话日志（审批是 `approval/asked` + `approval/decided` 这对审计事件，提问是关掉那次调用的 `tool/result`），而镜像本来就在重放这两类。`#noteRemoteAnswer`（`packages/local-plugin/src/mirror/service.ts`）在重放时把 id 记进 `runtime.remoteAnswered` 并 abort 对应卡片的控制器，桥的收尾看到这个标记就**不**再向宿主机提交决定——那个决定已经存在，再发一次只会得到 `not pending`，而把 abort 报成 `cancelled` 等于告诉模型有人拒绝了一个已经有答案的问题。代价是宿主机先答时，本地卡片最多晚一个轮询周期（`mirrorPollMs`，默认 1.5s）才关闭。
 
-不再有探测与回退：`remote-agent` 侧不对 `hasLiveClient` 求值，`fanout.ts` 也没有 `remoteUiAttached`。本地插件侧 `answeringClientAttached` 仍然用于「本机有没有窗口能画出站点自己的卡片」，与远端浏览器是否开着是两回事。
+不再有探测与回退：`remote-agent` 侧不对 `hasLiveClient` 求值，`fanout.ts` 也没有 `remoteUiAttached`。本地插件侧 `answeringClientAttached` 仍然用于「本机有没有窗口能画出站点自己的卡片」，与远端浏览器是否开着是两回事。它读取的 `typertGateway.hasLiveClient` 是安装前提：`REQUIRED_TYPERT_GATEWAY_METHODS` / `TYPERT_GATEWAY_SIGNATURES` 声明在 `packages/local-plugin/src/remote/patch-contract.ts`，`apply()` 在创建镜像与主机服务之前经 `assertAnsweringClientContract` 校验，缺失或形状不符直接报错，不再当作「有客户端」放行；探针自身抛错仍按有客户端处理。
 
 **重启后的旧卡片由 `snapshot` 收尾。** 远端 agent 进程重启会清空内存里的审批与提问待决表，且不会补写 `approval/decided` 或 `tool/result`；本地卡片在屏上不能靠事件重放关闭。两条流重连时都以 `snapshot { pending }` 收尾，两个本地桥都按它核对：提问桥的 `QuestionWaits` 与审批桥的 `#openCards` 都会 abort 不在 `pending` 里的本地卡，并把 id 记进 runtime 的 `expiredQuestions`/`expiredApprovals`，使 `#dispatch` 尾部不把它报告成人拒绝了或向远端 POST 一份会被判 `not pending` 的答复；`pending` 里仍有的卡片保持原样。浏览器先如期答复的卡片仍由 `#noteRemoteAnswer` 根据 `approval/decided`/`tool/result` 关闭。
 

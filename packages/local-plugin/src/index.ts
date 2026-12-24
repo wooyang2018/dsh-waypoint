@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import { Config, resolveConfig, type Config as LocalConfig } from './config.ts'
 import { registerHostApi } from './host-api/handler.ts'
 import { RemoteMirrorService } from './mirror/service.ts'
+import { assertAnsweringClientContract } from './mirror/answering-client.ts'
 import { installRemoteSessionArchive, checkArchiveContract } from './remote/archive.ts'
 import { installRemoteSessionRename, checkRenameContract } from './remote/rename.ts'
 import { installRemoteWorkspaceRename, checkWorkspaceRenameContract } from './remote/workspace-rename.ts'
@@ -71,6 +72,9 @@ export { HOST_API_PATH } from './host-api/contract.ts'
 
 /** Mount the host registry and its extension points. */
 export async function apply(ctx: Context, config: LocalConfig = {}): Promise<void> {
+  // The card bridges cannot answer a forwarded waterfall without this probe;
+  // fail before a mirror or host service exists rather than after startup.
+  assertAnsweringClientContract(ctx)
   const resolved = resolveConfig(config)
   /**
    * The client platform every path decision is made for.

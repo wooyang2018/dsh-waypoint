@@ -528,6 +528,7 @@ export const SIGNATURE_TABLES_BY_SERVICE = {
   fileReferences: ['FILE_REFERENCE_METHOD_SIGNATURES'],
   approval: ['APPROVAL_POLICY_SIGNATURES'],
   userQuestions: ['USER_QUESTIONS_SIGNATURES'],
+  typertGateway: ['TYPERT_GATEWAY_SIGNATURES'],
   commands: ['COMMAND_SIGNATURES'],
   goals: ['GOAL_SIGNATURES'],
   agentTeams: ['AGENT_TEAM_SIGNATURES'],

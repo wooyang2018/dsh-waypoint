@@ -38,7 +38,7 @@ function bridge(): QuestionBridge {
     // mirror. A waterfall that *rejects* would instead take the wait down in the
     // dispatch's `finally`, and there would be no card left to close.
     waterfall: () => new Promise(() => {}),
-    get: () => undefined,
+    get: (name: string) => name === 'typertGateway' ? { hasLiveClient: () => true } : undefined,
   }
   return new QuestionBridge({
     ctx: ctx as never,

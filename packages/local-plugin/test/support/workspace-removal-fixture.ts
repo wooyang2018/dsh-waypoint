@@ -38,6 +38,9 @@ export async function removalFixture(
 ) {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-'))
   const ctx = new Context()
+  // Mirror fixtures stand for a Host with an owner Client attached. A case that
+  // exercises the headless path replaces `hasLiveClient` on this same object.
+  ctx.provide('typertGateway' as never, { hasLiveClient: () => true } as never)
   const warnings: unknown[] = []
   ctx.logger.warn = (...args: unknown[]) => { warnings.push(args) }
   const rows = new Map<string, ReturnType<typeof makeRow>>()

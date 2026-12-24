@@ -45,6 +45,7 @@ describe('mirror façade agent scope', () => {
     for (const name of ['connection', 'credentials', 'workspaceRegistry', 'agents', 'sessions'] as const) {
       root.provide(name, {} as never)
     }
+    root.provide('typertGateway', { hasLiveClient: () => true })
 
     const seen: { error?: string; remote?: unknown; lazy?: unknown } = {}
     const fiber = root.plugin({

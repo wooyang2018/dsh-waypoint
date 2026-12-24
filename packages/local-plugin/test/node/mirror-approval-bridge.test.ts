@@ -63,12 +63,10 @@ function format(args: readonly unknown[]): string {
 /**
  * A fixture over one `typertGateway` probe and one waterfall.
  *
- * @param liveClient - what `hasLiveClient()` answers, or `undefined` for a Host
- *   without the probe at all.
- * @param withProbe - whether the gateway exposes `hasLiveClient` at all.
+ * @param liveClient - what `hasLiveClient()` answers.
  * @returns the bridge, the observations, and a disposer.
  */
-function fixture(liveClient: boolean | undefined, withProbe = true) {
+function fixture(liveClient: boolean) {
   const ctx = new Context()
   const warnings: string[] = []
   ctx.logger.warn = (...args: unknown[]) => { warnings.push(format(args)) }
@@ -78,11 +76,7 @@ function fixture(liveClient: boolean | undefined, withProbe = true) {
     waterfalls.push(args[2])
     return 'allow'
   }) as never
-  const gateway = withProbe
-    ? { hasLiveClient: () => liveClient ?? true }
-    : {}
-  ;(ctx as unknown as { get: (name: string) => unknown }).get = (name: string) =>
-    name === 'typertGateway' ? gateway : undefined
+  ctx.provide('typertGateway', { hasLiveClient: () => liveClient })
   const answers: Array<{ id: string; outcome: unknown }> = []
   const hosts = {
     supportsAgent: () => true,
@@ -140,20 +134,6 @@ describe('approval bridge with no Client attached', () => {
     } finally { bridge.dispose() }
   })
 
-  it('does not hold an approval when the Host has no probe at all', async () => {
-    // An older Host, or a test double providing only the seams the mirror patches,
-    // has no `typertGateway`. Reading that absence as "nobody is attached" would
-    // hand every approval back on those Hosts; the caller's own default is to run
-    // the waterfall and let the ordinary path decide.
-    const { bridge, waterfalls, answers } = fixture(undefined, false)
-    try {
-      bridge.ensureStream(host)
-      await settle()
-      assert.equal(waterfalls.length, 1, 'the waterfall ran, as it did before this check existed')
-      assert.deepEqual(answers, [{ id: 'approval-1', outcome: 'allow' }])
-    } finally { bridge.dispose() }
-  })
-
   it('still runs the waterfall when a Client is attached', async () => {
     const { bridge, waterfalls, answers } = fixture(true)
     try {
@@ -174,6 +154,7 @@ describe('approval bridge with no Client attached', () => {
  */
 function streamFixture(frames: readonly RemoteApprovalFrame[]) {
   const ctx = new Context()
+  ctx.provide('typertGateway', { hasLiveClient: () => true })
   const warnings: string[] = []
   ctx.logger.warn = (...args: unknown[]) => { warnings.push(format(args)) }
   ctx.logger.debug = (...args: unknown[]) => { warnings.push(format(args)) }
@@ -182,8 +163,6 @@ function streamFixture(frames: readonly RemoteApprovalFrame[]) {
     waterfalls.push(args[2])
     return 'allow'
   }) as never
-  ;(ctx as unknown as { get: (name: string) => unknown }).get = (name: string) =>
-    name === 'typertGateway' ? {} : undefined
   const answers: Array<{ id: string; outcome: unknown }> = []
   const hosts = {
     supportsAgent: () => true,

@@ -173,7 +173,7 @@ describe('mirrored question bridge', () => {
     // The Host forwards `user-questions/request` to owner Clients only, and an
     // unanswered forward never settles: the local wait would park the remote turn
     // with no card anywhere.
-    f.ctx.provide('typertGateway', { hasLiveClient: () => false })
+    ;(f.ctx.get('typertGateway') as unknown as { hasLiveClient: () => boolean }).hasLiveClient = () => false
     let entered = 0
     const off = f.ctx.on('user-questions/request' as never, (() => {
       entered++
