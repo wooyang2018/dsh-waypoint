@@ -141,6 +141,10 @@ const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066
  *
  * TODO: replace this with the title service's own validate-only entry point once
  * one exists, so the two cannot drift.
+ * The oracle contract test in `test/node/remote-rename.test.ts` checks this
+ * emptiness rule against the pinned title service on every control-character
+ * class, so a release that changes the upstream rule fails there until both
+ * copies move together.
  *
  * @param title - raw user input.
  * @param sessionId - Session being renamed, for the failure details.
