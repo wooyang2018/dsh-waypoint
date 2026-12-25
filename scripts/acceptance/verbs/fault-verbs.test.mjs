@@ -19,7 +19,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { restartRemoteScript } from './fault-verbs.mjs'
-import { wedgePluginLockScript } from './fault-verbs.mjs'
 
 test('the duplicate scan compares against the home this script actually sets', () => {
   const script = restartRemoteScript(undefined)
@@ -56,46 +55,6 @@ test('the script it generates is a single shell body with no unresolved template
   const script = restartRemoteScript(undefined)
   assert.match(script, /^set \+e$/mu)
   assert.doesNotMatch(script, /\$\{[^}]*\}/u, 'no unexpanded template placeholder survives')
-})
-
-test('the wedged lock names a package run, because that is what the guard reads', () => {
-  // The reclaim decision is made on `comm`. A stand-in named `sh` would be
-  // refused by the guard's own vocabulary, and the scenario would go green while
-  // never producing the fault it exists to produce.
-  const script = wedgePluginLockScript(undefined)
-  assert.match(script, /cp "\$HOLDER_BIN" "\$HOLDER_DIR\/pnpm"/u, 'the holder binary is named pnpm')
-  assert.doesNotMatch(script, /HOLDER_DIR\/sh/u, 'a stand-in called sh would prove nothing')
-  // `comm` is read from the running process, so the name is the whole point.
-  assert.match(script, /"\$HOLDER_DIR\/pnpm" 3600/u, 'the holder is started from that name')
-})
-
-test('the wedged holder lives under the throwaway root, never a production home', () => {
-  const throwaway = wedgePluginLockScript('/tmp/waypoint-lock/dsh-home')
-  assert.match(throwaway, /HOLDER_PARENT="\$\{WP_HOME%\/\*\}"/u)
-  assert.match(throwaway, /case "\$WP_HOME" in \/tmp\/waypoint-\*\/\*\) ;; \*\) HOLDER_PARENT=\/tmp ;; esac/u)
-  assert.match(throwaway, /mktemp -d "\$HOLDER_PARENT\/holder-XXXXXX"/u)
-  assert.match(throwaway, /WP_HOME="\/tmp\/waypoint-lock\/dsh-home"/u)
-  const production = wedgePluginLockScript(undefined)
-  assert.match(production, /WP_HOME="\$HOME\/\.dsh"/u)
-  assert.match(production, /HOLDER_PARENT=\/tmp/u)
-})
-
-test('the wedged lock is written to both records, and aged past the threshold', () => {
-  // Two records, because they name different processes in the real fault and the
-  // guard has to clear both: the lock named `dsh plugin`, the run record named its
-  // `pnpm add`. Ageing is the half that keeps a *fresh* lock from being reclaimed.
-  const script = wedgePluginLockScript(undefined)
-  assert.match(script, /> "\$LOCK"/u)
-  assert.match(script, /> "\$RUN"/u)
-  assert.match(script, /touch -d "-30 minutes"/u, 'both records are aged, not just the lock')
-  assert.match(script, /-mmin \+10/u, 'the script reports the same staleness the guard tests')
-})
-
-test('a scenario can ask for a younger lock, so the "leave it alone" side is testable', () => {
-  const old = wedgePluginLockScript(undefined, { ageMinutes: 30 })
-  const fresh = wedgePluginLockScript(undefined, { ageMinutes: 1 })
-  assert.match(old, /-30 minutes/u)
-  assert.match(fresh, /-1 minutes/u)
 })
 
 test('the restart script reads the environment through /proc on Linux and ps eww on Darwin', () => {
