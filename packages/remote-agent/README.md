@@ -1,5 +1,10 @@
 # dsh-waypoint-agent
 
+`dsh-waypoint-agent` is the remote half of
+[`dsh-waypoint`](https://www.npmjs.com/package/dsh-waypoint), an SSH remote-development plugin for
+DeepSeek Harness (DSH). The local plugin installs it automatically when you connect a host; you do
+not need to install it separately.
+
 A remote DSH plugin that exposes the remote host's workspaces and sessions to the local plugin.
 
 ## What it does

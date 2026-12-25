@@ -1,13 +1,20 @@
 {
   "name": "dsh-waypoint-agent",
   "version": "2.2.2",
-  "description": "DSH remote agent: loopback HTTP/SSE companion the dsh-waypoint plugin installs on an SSH host.",
+  "description": "DSH remote agent for dsh-waypoint SSH remote development: loopback HTTP/SSE companion the local plugin installs on an SSH host.",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "remote-development",
     "remote-agent",
-    "deepseek-harness"
+    "deepseek-harness",
+    "deepseek",
+    "ssh",
+    "remote-ssh",
+    "ai-coding",
+    "agentic-coding",
+    "developer-tools",
+    "remote-debugging"
   ],
   "license": "MIT",
   "type": "module",

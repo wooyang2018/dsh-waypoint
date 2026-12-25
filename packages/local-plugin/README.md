@@ -2,14 +2,82 @@
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![npm](https://img.shields.io/npm/v/dsh-waypoint.svg)](https://www.npmjs.com/package/dsh-waypoint)
+[![npm downloads](https://img.shields.io/npm/dm/dsh-waypoint.svg)](https://www.npmjs.com/package/dsh-waypoint)
+[![GitHub release](https://img.shields.io/github/v/release/wooyang2018/dsh-waypoint.svg)](https://github.com/wooyang2018/dsh-waypoint/releases)
+[![License](https://img.shields.io/github/license/wooyang2018/dsh-waypoint.svg)](https://github.com/wooyang2018/dsh-waypoint/blob/main/LICENSE)
 
-SSH remote development that appears as ordinary local sessions.
+**SSH remote development for DeepSeek Harness (DSH) that appears as ordinary local sessions.**
 
-Add an SSH host once. The plugin provisions the remote DSH runtime itself, mirrors its workspaces and
-Sessions into the local sidebar, and opens a remote Session in the **ordinary Conversation UI** — the
-same transcript, composer, tool cards, stop control and session list as a local Session.
+`dsh-waypoint` is a DSH plugin that turns a remote Linux or macOS host into a local workspace and
+Session in the DSH Desktop UI. Add an SSH host once: the plugin provisions the remote DSH runtime
+itself, mirrors its workspaces and Sessions into the local sidebar, and opens a remote Session in the
+**ordinary Conversation UI** — the same transcript, composer, tool cards, stop control and session
+list as a local Session. Remote terminals, files, approvals, questions, and dev servers all travel
+over the same SSH tunnel.
 
-![A mirrored remote Session open in the normal Conversation UI, with its remote terminal on the right running in /tmp/waypoint-demo](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
+## Quick start
+
+1. In DSH Desktop, open **Plugins → Add plugin** and enter `dsh-waypoint` (or install the exact
+   version with `dsh-waypoint@2.2.2`).
+2. Restart DSH when prompted, then open **Settings → Remote development** and click **Connect** on an
+   SSH host from your `~/.ssh/config`.
+3. Create a workspace on that host and send a prompt. The remote Session opens in the normal
+   Conversation UI; its terminal, files, and dev servers are available from the same window.
+
+[Getting started](https://github.com/wooyang2018/dsh-waypoint/blob/main/docs/usage/getting-started.md)
+walks through every click and what you should see.
+
+## Why dsh-waypoint
+
+- **A real local Conversation UI for remote Sessions.** The remote DSH runs the turn; the local
+  sidebar, transcript, composer, tool cards, stop control, and session list stay the ones you already
+  use.
+- **No manual remote setup.** The plugin installs the remote DSH runtime and `dsh-waypoint-agent`
+  over SSH, starts `dsh web`, and keeps the tunnel healthy.
+- **One tunnel for the whole remote workflow.** Terminals, workspace files, `@` references, dev-server
+  previews, approvals, and `ask_user_question` cards all cross the same authenticated SSH tunnel.
+- **Your model key, your choice.** Use the local credential proxy to keep the key on this machine, or
+  copy it to the remote host for direct model calls.
+
+## Who is it for
+
+- Developers who keep a **remote GPU workstation or cloud dev machine** and want the DSH experience
+  on their laptop.
+- Teams running **DeepSeek Harness on a shared Linux or macOS host** who want remote workspaces and
+  Sessions in the local desktop UI.
+- Home-lab and self-hosted users who already manage hosts in `~/.ssh/config` and want remote
+  terminals, files, and dev servers without a second client.
+- Anyone comparing **plain SSH**, **VS Code Remote**, and the **remote DSH Web UI** who wants the
+  remote agent's work to appear in the local DSH Conversation UI.
+
+## How it compares
+
+| | Plain SSH | VS Code Remote | Remote DSH Web UI | dsh-waypoint |
+|---|---|---|---|---|
+| Where you work | Local terminal | Local editor | Remote browser | Local DSH Desktop Conversation UI |
+| Remote DSH runtime | Install manually | Not applicable | Install manually | Provisioned by the plugin over SSH |
+| Workspaces and Sessions | Terminal paths only | Editor folders | Remote DSH UI | Mirrored into the local sidebar and Conversation UI |
+| Terminal, files, dev server | Manual SSH and port forwarding | Built into the editor | On the remote host | Native panels over one SSH tunnel |
+| Approvals and questions | Terminal prompts | Not applicable | Remote browser | Local approval and question cards |
+
+These are different tools rather than a strict ranking: VS Code Remote is editor-first, plain SSH is
+terminal-first, and the remote DSH Web UI is browser-first. `dsh-waypoint` is for keeping the DSH
+Conversation UI local while the runtime and tools stay on the remote host.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Why dsh-waypoint](#why-dsh-waypoint)
+- [Who is it for](#who-is-it-for)
+- [How it compares](#how-it-compares)
+- [Supported environment](#supported-environment)
+- [What it does](#what-it-does)
+- [Install](#install)
+- [Use](#use)
+- [FAQ](#faq)
+- [Security](#security)
+
+![Screenshot of a mirrored remote Session in the DSH Desktop Conversation UI, with the remote terminal open in the right sidebar at /tmp/waypoint-demo](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
 Creating a workspace: pick **This computer** or a connected **Remote devices** entry, then pick a source
 folder with **Browse…** — the native picker for this machine, a read-only SSH browser for a remote one —
@@ -122,6 +190,44 @@ away. An earlier install that left such a path behind is cleared with `--repair`
 5. Create a session from the workspace row's **New session** action, or let the create dialog open it.
    The mirrored session opens in the normal Conversation UI.
 6. Continue prompting. **Workspace files** and **New terminal** follow the selected Session.
+
+## FAQ
+
+### What is dsh-waypoint?
+
+`dsh-waypoint` is a plugin for DeepSeek Harness (DSH) that makes a remote Linux or macOS host feel
+like a local development machine. It provisions the remote DSH runtime, mirrors remote workspaces and
+Sessions into the local DSH Desktop UI, and routes remote terminals, files, and dev servers over SSH.
+
+### Do I need to install DSH on the remote host myself?
+
+No. With SSH access and a supported Node.js runtime (22.19+), the plugin installs the remote DSH
+runtime and `dsh-waypoint-agent`, starts `dsh web`, and connects. If Node.js is missing, the host
+card's **Install remote Node.js** action can install nvm and the latest LTS.
+
+### Which local and remote systems are supported?
+
+The local side is the official DSH Desktop application (or DSH Web with the same core version) plus
+`ssh` with key or ssh-agent authentication. Remote hosts must run Linux or macOS with an SSH server;
+Windows remotes are not supported.
+
+### Where do model credentials live?
+
+Each host chooses its own **Model source**. **Local proxy** keeps the key on this machine and forwards
+model requests through the tunnel; **Remote direct** copies the resolved key into the remote DSH
+environment. See [Security](#security).
+
+### How is this different from plain SSH, VS Code Remote, or the remote DSH Web UI?
+
+Plain SSH gives you a terminal, VS Code Remote gives you a remote editor, and the remote DSH Web UI
+runs in a browser on the remote host. `dsh-waypoint` keeps the DSH Conversation UI local while the
+remote DSH runtime, tools, and model calls stay on the remote host.
+
+### How do I remove the plugin or clean up a remote process?
+
+Remove the host from **Settings → Remote development** or uninstall the plugin from DSH's plugin
+page. For a stale remote `dsh web` process, follow the cleanup order in the
+[Operations guide](https://github.com/wooyang2018/dsh-waypoint/blob/main/docs/usage/operations.md).
 
 ## Boundaries
 
