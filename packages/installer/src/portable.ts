@@ -59,40 +59,6 @@ export function versionSortSnippet(indent: string): string {
 }
 
 /**
- * A portable stand-in for `readlink -f`.
- *
- * The loop follows links with bare `readlink` (POSIX, no flags), joining a
- * relative target against the link's own directory, and stops at a hop budget
- * so a cycle terminates instead of hanging the install. Lexical `..` segments
- * are left in place: the only caller asks "does this resolve inside the npm
- * prefix", and a path it cannot resolve is reported as-is rather than as a
- * confident wrong answer.
- *
- * @param indent - leading whitespace for each emitted line.
- * @returns the function definition, without a trailing newline.
- */
-export function realPathSnippet(indent: string): string {
-  return [
-    `${indent}# \`readlink -f\` is GNU and only reached macOS in 12.3; bare`,
-    `${indent}# \`readlink\` is POSIX, so the walk is spelled out.`,
-    `${indent}dsh_real_path() {`,
-    `${indent}  DSH_RP_PATH="$1"`,
-    `${indent}  DSH_RP_HOPS=0`,
-    `${indent}  while [ -L "$DSH_RP_PATH" ] && [ "$DSH_RP_HOPS" -lt 40 ]; do`,
-    `${indent}    DSH_RP_LINK="$(readlink "$DSH_RP_PATH" 2>/dev/null || true)"`,
-    `${indent}    if [ -z "$DSH_RP_LINK" ]; then break; fi`,
-    `${indent}    case "$DSH_RP_LINK" in`,
-    `${indent}      /*) DSH_RP_PATH="$DSH_RP_LINK" ;;`,
-    `${indent}      *) DSH_RP_PATH="$(dirname "$DSH_RP_PATH")/$DSH_RP_LINK" ;;`,
-    `${indent}    esac`,
-    `${indent}    DSH_RP_HOPS=$((DSH_RP_HOPS + 1))`,
-    `${indent}  done`,
-    `${indent}  printf '%s\\n' "$DSH_RP_PATH"`,
-    `${indent}}`,
-  ].join('\n')
-}
-
-/**
  * A portable base64 decoder, chosen once at run time.
  *
  * The flag cannot be picked statically: the three implementations disagree

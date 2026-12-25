@@ -11,7 +11,7 @@
  * @module @dsh-waypoint/installer/prelude
  */
 
-import { base64FlagSnippet, nvmBinsSnippet, realPathSnippet, versionSortSnippet } from './portable.ts'
+import { base64FlagSnippet, nvmBinsSnippet, versionSortSnippet } from './portable.ts'
 import { nvmDirSnippet } from './node-runtime.ts'
 import { EXIT } from './errors.ts'
 import { shellLiteral, shellPath } from './shell.ts'
@@ -69,18 +69,28 @@ find_login_shell() {
   esac
 }
 
-# Ask the operator's shell what it would run. \`-lic\` (login + interactive) is
-# what actually reads nvm/fnm/Volta blocks; \`-lc\` alone misses zsh setups.
-login_shell_node() {
-  LOGIN_NODE=""
-  if [ -x "$LOGIN_SHELL" ]; then
-    LOGIN_NODE="$(timeout 10 env -i HOME="$HOME" PATH="$PATH" TERM=dumb \\
-      "$LOGIN_SHELL" -lic 'command -v node' 2>/dev/null | tail -n 1 || true)"
-    if [ -z "$LOGIN_NODE" ]; then
-      LOGIN_NODE="$(timeout 10 env -i HOME="$HOME" PATH="$PATH" TERM=dumb \\
-        "$LOGIN_SHELL" -lc 'command -v node' 2>/dev/null | tail -n 1 || true)"
-    fi
+# The one login-shell protocol. \`-lic\` reads the startup files; \`-lc\` is the
+# fallback. \`$LOGIN_TIMEOUT\` (when set, as in the proxy probe) bounds each attempt;
+# without it the command runs under the same form.
+dsh_login_env() {
+  if [ ! -x "$LOGIN_SHELL" ]; then return 0; fi
+  LOGIN_OUTPUT="$(dsh_login_attempt -lic "$@" 2>/dev/null || true)"
+  if [ -z "$LOGIN_OUTPUT" ]; then
+    LOGIN_OUTPUT="$(dsh_login_attempt -lc "$@" 2>/dev/null || true)"
   fi
+  printf '%s\\n' "$LOGIN_OUTPUT"
+}
+
+dsh_login_attempt() {
+  if [ -n "\${LOGIN_TIMEOUT:-}" ]; then
+    $LOGIN_TIMEOUT env -i HOME="$HOME" PATH="$PATH" TERM=dumb "$LOGIN_SHELL" "$@"
+  else
+    env -i HOME="$HOME" PATH="$PATH" TERM=dumb "$LOGIN_SHELL" "$@"
+  fi
+}
+
+login_shell_node() {
+  LOGIN_NODE="$(dsh_login_env -c 'command -v node' | tail -n 1 || true)"
   case "$LOGIN_NODE" in
     # An \`if\`, not a bare \`&&\` list: with errexit on, the failing test of a
     # trailing \`&&\` list aborts the whole script with no output at all. A login
@@ -109,8 +119,6 @@ login_shell_node
 # pipefail would abort this script before the Node check runs.
 ${versionSortSnippet('')}
 
-${realPathSnippet('')}
-
 ${nvmBinsSnippet('')}
 
 nvm_node_bin() {
@@ -122,24 +130,8 @@ ${nvmDirSnippet('  ')}
 }
 
 if ! command -v node >/dev/null 2>&1; then
-  for candidate in \\
-    "$HOME/.volta/bin" \\
-    "$HOME/.local/share/fnm" \\
-    "$HOME/.bun/bin" \\
-    "$HOME/.asdf/shims" \\
-    "$HOME/.local/share/mise/shims" \\
-    "$HOME/.nix-profile/bin" \\
-    "$HOME/.n/bin" \\
-    "$HOME/.local/bin" \\
-    "/opt/homebrew/bin" \\
-    "/usr/local/bin"; do
-    if [ -d "$candidate" ]; then PATH="$candidate:$PATH"; fi
-  done
   NODE_BIN_DIR="$(nvm_node_bin)"
   if [ -n "$NODE_BIN_DIR" ]; then PATH="$NODE_BIN_DIR:$PATH"; fi
-  if ! command -v node >/dev/null 2>&1 && [ -x "$LOGIN_SHELL" ]; then
-    login_shell_node
-  fi
 fi
 # A version manager can hold a usable Node.js while an older system one answers
 # first. That is exactly the state "install the latest LTS" leaves a host in, so
@@ -226,19 +218,13 @@ export DSH_PREFIX DSH_BIN DSH_NODE_BIN_DIR`
 export function pnpmResolutionPrelude(pnpmVersion: string): string {
   return `# Decide how to reach pnpm without disturbing a corepack install.
 DSH_PNPM=""
-# Quoted like every other configured value. It used to be interpolated straight
-# into the double quotes below, which made a version containing a quote render a
-# live command line — six of them — on the remote host.
+# Quoted like every other configured value.
 DSH_PNPM_VERSION=${shellLiteral(pnpmVersion)}
-if [ -f "$DSH_PREFIX/bin/pnpm" ]; then
-  # npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so a
-  # link alone proves nothing; what matters is whether it resolves inside the
-  # prefix. A corepack shim resolves into the Node.js installation instead.
-  DSH_PNPM_TARGET="$(dsh_real_path "$DSH_PREFIX/bin/pnpm")"
-  case "$DSH_PNPM_TARGET" in
-    "$DSH_PREFIX"/*) DSH_PNPM="$DSH_PREFIX/bin/pnpm" ;;
-  esac
+# Step 1: a pnpm that already answers from this prefix is used as it is.
+if [ -x "$DSH_PREFIX/bin/pnpm" ] && "$DSH_PREFIX/bin/pnpm" --version >/dev/null 2>&1; then
+  DSH_PNPM="$DSH_PREFIX/bin/pnpm"
 fi
+# Step 2: a corepack shim owns the name: prepare through corepack, never replace the link.
 if [ -z "$DSH_PNPM" ] && [ -L "$DSH_PREFIX/bin/pnpm" ] && command -v corepack >/dev/null 2>&1; then
   # A corepack shim owns this name. Prepare the version in corepack's own store
   # so the link keeps working for every other project in this account.
@@ -295,17 +281,7 @@ discover_proxy_url() {
   # shell itself comes from the prelude's single resolver, not from a second copy
   # of the fallback chain.
   find_login_shell
-  PROXY_TIMEOUT=""
-  if command -v timeout >/dev/null 2>&1; then
-    PROXY_TIMEOUT="timeout 5"
-  fi
-  read_proxy_env() {
-    if [ -n "$PROXY_TIMEOUT" ]; then
-      $PROXY_TIMEOUT "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    else
-      "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    fi
-  }
+  LOGIN_TIMEOUT="timeout 5"
   proxy_from_env() {
     local proxy_value
     proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTPS_PROXY=//p' -e 's/^https_proxy=//p' | head -n 1)"
@@ -314,16 +290,7 @@ discover_proxy_url() {
     fi
     printf '%s' "$proxy_value"
   }
-  PROXY_ENV="$(read_proxy_env -l -i)"
-  PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -l)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -i)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
+  PROXY_URL="$(proxy_from_env "$(dsh_login_env -c env)")"
 }
 
 if [ -z "$PROXY_URL" ]; then
@@ -399,10 +366,7 @@ if printf '%s' "$MODEL_ROUTES_B64" | base64 "$DSH_BASE64_FLAG" > "$MODEL_ROUTES_
   mv -f "$MODEL_ROUTES_TMP" "$MODEL_ROUTES_FILE"
   echo "dsh-waypoint: wrote provider overlay"
 else
-  # Reflection, not the only guard: the file is only ever removed by hand now,
-  # so the launcher naming it is who a missing file actually breaks. Refuse the
-  # write — and say so — rather than let the start block run into a boot the
-  # unit will repeat forever.
+  # The previous overlay stays in place; refuse the write before any start.
   rm -f "$MODEL_ROUTES_TMP"
   echo "dsh-waypoint: could not write the provider overlay; the previous one stays in place" >&2
   exit ${EXIT.overlayWriteFailed}

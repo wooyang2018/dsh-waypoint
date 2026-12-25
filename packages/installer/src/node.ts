@@ -26,7 +26,7 @@ export const NVM_VERSION = '0.40.1'
 export type NodeProvisionCode =
   /** The remote is Windows, or its CPU architecture has no official build. */
   | 'node/unsupported-platform'
-  /** Neither curl nor wget (nor git) is available to fetch nvm. */
+  /** Neither curl nor wget is available to fetch nvm. */
   | 'node/no-downloader'
   /** nvm or the Node.js download failed. */
   | 'node/install-failed'
@@ -64,16 +64,8 @@ export interface RemoteNodeStatus {
   readonly hasNpm: boolean
   /** Login shell that answered, for the error message. */
   readonly loginShell: string
-  /** `$NVM_DIR` this account would use. */
-  readonly nvmDir: string
-  /** Whether `$NVM_DIR/nvm.sh` exists. */
-  readonly nvmInstalled: boolean
-  /** Newest Node.js installed *under nvm*, or `''`. */
-  readonly nvmNodeVersion: string
   /** `curl`, `wget`, or `none`. */
   readonly downloader: string
-  /** Whether `git` is available (preferred nvm install method). */
-  readonly hasGit: boolean
 }
 
 
@@ -100,20 +92,10 @@ fi
 NPM_RESOLVED=no
 if command -v npm >/dev/null 2>&1; then NPM_RESOLVED=yes; fi
 
-${nvmDirSnippet('')}
-NVM_INSTALLED=no
-if [ -s "$NVM_DIR/nvm.sh" ]; then NVM_INSTALLED=yes; fi
-NVM_NODE_VERSION=""
-if [ "$NVM_INSTALLED" = yes ]; then
-  NVM_NODE_VERSION="$(dsh_nvm_bins | dsh_version_sort | tail -1 | sed 's|.*/versions/node/||; s|/bin$||' || true)"
-fi
-
 DOWNLOADER=none
 if command -v curl >/dev/null 2>&1; then DOWNLOADER=curl
 elif command -v wget >/dev/null 2>&1; then DOWNLOADER=wget
 fi
-GIT_AVAILABLE=no
-if command -v git >/dev/null 2>&1; then GIT_AVAILABLE=yes; fi
 
 OS_RESOLVED="$(uname -s 2>/dev/null || true)"
 ARCH_RESOLVED="$(uname -m 2>/dev/null || true)"
@@ -132,11 +114,7 @@ echo "node_satisfied=$NODE_SATISFIED"
 echo "node_minimum=v${node.major}.${node.minor}.0"
 echo "npm=$NPM_RESOLVED"
 echo "login_shell=$LOGIN_SHELL"
-echo "nvm_dir=$NVM_DIR"
-echo "nvm_installed=$NVM_INSTALLED"
-echo "nvm_node_version=$NVM_NODE_VERSION"
 echo "downloader=$DOWNLOADER"
-echo "git=$GIT_AVAILABLE"
 echo "platform_supported=$PLATFORM_SUPPORTED"
 `
 }
@@ -151,17 +129,13 @@ export function parseNodeProbe(stdout: string): RemoteNodeStatus {
   }
   const yes = (key: string): boolean => values.get(key) === 'yes'
   return {
-    supported: yes('platform_supported'),
+    supported: yes('platform_supported') && values.has('downloader') && values.get('downloader') !== 'none',
     nodePath: values.get('node') ?? '',
     version: values.get('node_version') ?? '',
     satisfied: yes('node_satisfied'),
     hasNpm: yes('npm'),
     loginShell: values.get('login_shell') ?? '',
-    nvmDir: values.get('nvm_dir') ?? '',
-    nvmInstalled: yes('nvm_installed'),
-    nvmNodeVersion: values.get('nvm_node_version') ?? '',
     downloader: values.get('downloader') ?? 'none',
-    hasGit: yes('git'),
   }
 }
 
@@ -220,34 +194,10 @@ case "$(uname -m 2>/dev/null || true)" in
     ;;
 esac
 
-if ! has_command git && ! has_command curl && ! has_command wget; then
-  echo "dsh-waypoint: installing Node.js needs git, curl, or wget on the remote host" >&2
+if ! has_command curl && ! has_command wget; then
+  echo "dsh-waypoint: installing Node.js needs curl or wget on the remote host" >&2
   exit 4
 fi
-
-install_nvm_git() {
-  echo "dsh-waypoint: installing nvm $DSH_WAYPOINT_NVM_VERSION from git"
-  rm -rf "$NVM_DIR.dsh-waypoint-tmp"
-  # A shallow clone of one tag: no history, no checkout of a moving branch, and
-  # a version this build was tested against rather than whatever master holds.
-  if ! git clone --quiet --depth 1 --branch "v$DSH_WAYPOINT_NVM_VERSION" \\
-    https://github.com/nvm-sh/nvm.git "$NVM_DIR.dsh-waypoint-tmp"; then
-    echo "dsh-waypoint: could not clone nvm $DSH_WAYPOINT_NVM_VERSION" >&2
-    rm -rf "$NVM_DIR.dsh-waypoint-tmp"
-    return 1
-  fi
-  # Never \`rm -rf "$NVM_DIR"\`: a host can have a broken nvm.sh sitting on top of
-  # perfectly good Node.js installs under versions/, and deleting the directory
-  # would take those with it. Overwrite nvm's own files, leave everything else.
-  mkdir -p "$NVM_DIR" || return 1
-  for item in "$NVM_DIR.dsh-waypoint-tmp"/* "$NVM_DIR.dsh-waypoint-tmp"/.[!.]*; do
-    [ -e "$item" ] || continue
-    item_name="$(basename "$item")"
-    rm -rf "\${NVM_DIR:?}/\${item_name}"
-    mv "$item" "$NVM_DIR/\${item_name}" || return 1
-  done
-  rm -rf "$NVM_DIR.dsh-waypoint-tmp"
-}
 
 install_nvm_script() {
   echo "dsh-waypoint: installing nvm $DSH_WAYPOINT_NVM_VERSION from install.sh"
@@ -281,11 +231,7 @@ install_nvm_script() {
 }
 
 if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-  if has_command git; then
-    install_nvm_git || exit 5
-  else
-    install_nvm_script || exit 5
-  fi
+  install_nvm_script || exit 5
 fi
 if [ ! -s "$NVM_DIR/nvm.sh" ]; then
   echo "dsh-waypoint: nvm is still missing after installation" >&2

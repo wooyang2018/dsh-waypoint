@@ -94,16 +94,14 @@ describe('pnpm resolution', () => {
   /** Render just the pnpm prelude the bootstrap splices into the script. */
   const prelude = (): string => pnpmResolutionPrelude('11.21.0')
 
-  it('accepts a pnpm that resolves inside the prefix, including npm\'s own shim', () => {
-    // npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so
-    // "is a symlink" cannot mean corepack. What separates the two is where the
-    // link resolves: inside the prefix, or into the Node.js installation.
+  it('uses an existing pnpm that answers, without following symlinks', () => {
     const block = prelude()
-    assert.match(block, /DSH_PNPM_TARGET="\$\(dsh_real_path "\$DSH_PREFIX\/bin\/pnpm"\)"/)
-    assert.match(block, /case "\$DSH_PNPM_TARGET" in\n\s+"\$DSH_PREFIX"\/\*\) DSH_PNPM="\$DSH_PREFIX\/bin\/pnpm" ;;/)
+    assert.match(block, /\[ -x "\$DSH_PREFIX\/bin\/pnpm" \] && "\$DSH_PREFIX\/bin\/pnpm" --version/)
+    assert.match(block, /DSH_PNPM="\$DSH_PREFIX\/bin\/pnpm"/)
+    assert.doesNotMatch(block, /dsh_real_path|DSH_PNPM_TARGET/u)
   })
 
-  it('uses corepack when the shim resolves outside the prefix', () => {
+  it('uses corepack when an existing bin/pnpm is a symlink', () => {
     // A Node.js distribution points bin/pnpm into corepack. Overwriting it fails
     // with EEXIST, and deleting it would take corepack away from every other
     // project in the account, so the link is left alone and the version is
@@ -119,7 +117,7 @@ describe('pnpm resolution', () => {
     )
   })
 
-  it('still installs pnpm when neither a binary nor corepack is present', () => {
+  it('still installs pnpm when no working pnpm and no corepack link are present', () => {
     const block = prelude()
     assert.match(block, /npm install --global --prefix "\$DSH_PREFIX" --no-audit --no-fund "pnpm@\$DSH_PNPM_VERSION"/)
     assert.match(block, /exit 25/)
