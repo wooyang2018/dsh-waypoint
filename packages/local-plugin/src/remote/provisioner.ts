@@ -205,7 +205,6 @@ export class RemoteProvisioner {
         target: target.canonical,
         sshBinary: this.#config.sshBinary,
         strictHostKeyChecking: this.#config.strictHostKeyChecking,
-        profile: 'web',
         globalPrefix: this.#config.remoteGlobalPrefix,
         dshHome: this.#config.remoteDshHome,
         dshVersion: resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion),
@@ -414,13 +413,8 @@ export function installerCodeOf(error: unknown): InstallerErrorCode | undefined 
 /**
  * Every installer code, for the structural check above.
  *
- * Derived from the installer's own table rather than written out here. The
- * hand-written list this replaces had eight of the ten codes, and the two it
- * missed were not inert: `install/service-still-running` is in
- * `PERMANENT_INSTALL_CODES`, so a double-loaded installer reporting it failed
- * the structural check, fell through to "transient", and re-ran the whole
- * bootstrap forever. A copy of a list that lives somewhere else cannot be kept
- * in step by review alone; this one cannot drift.
+ * Derived from the installer's own table rather than written out here, so a
+ * double-loaded failure carries the same structural check as a direct one.
  */
 const INSTALLER_CODES: ReadonlySet<string> =
   new Set(BOOTSTRAP_EXIT_CODES.map(entry => entry.installerCode))
@@ -438,22 +432,16 @@ export { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
  *
  * A retry loop exists for transient trouble: a dropped SSH session, a slow
  * download, a listener that is still binding. A host with no Node.js, an
- * outdated one, no npm, or an un-migratable profile stays in that state however
- * often the whole bootstrap is re-uploaded — so repeating it every 30 seconds
- * achieves nothing except churn, and the card's "retrying, attempt N" grows
- * forever. These stop the loop and wait for a deliberate action.
- *
- * `install/pnpm-missing` and `install/dsh-missing` are deliberately absent: the
- * first is usually an existing corepack symlink and the second is usually a
- * network failure, and both do clear on their own.
+ * outdated one, no npm, or a profile lock held by another process stays in that
+ * state however often the bootstrap is re-uploaded; these stop the loop and
+ * wait for a deliberate action.
  */
 const PERMANENT_INSTALL_CODES: ReadonlySet<InstallerErrorCode> = new Set<InstallerErrorCode>([
   'install/node-missing',
   'install/node-outdated',
   'install/npm-missing',
-  // The unit would not stop, so the fallback refused to create a second
-  // `dsh web`. Retrying runs the same commands against the same stuck unit.
-  'install/service-still-running',
+  // Another process holds the lock; only an operator can clear it.
+  'install/profile-locked',
 ])
 
 /**
@@ -524,40 +512,16 @@ export function installerUi(error: unknown): UiText {
       return { key: 'error.agentInstallNodeOutdated', params: { required: MINIMUM_NODE_VERSION } }
     case 'install/npm-missing':
       return { key: 'error.agentInstallNoNpm' }
-    case 'install/pnpm-missing':
-      return { key: 'error.agentInstallNoPnpm' }
-    case 'install/dsh-missing':
-      return { key: 'error.agentInstallDshMissing' }
-    case 'install/prefix-unreadable':
-      // The global prefix could not be read at all: npm answered nothing, so
-      // checking the dsh install would send the operator to the wrong place.
-      return { key: 'error.agentInstallPrefixUnreadable' }
     case 'install/profile-locked':
-      // The install is not wrong, it is waiting: `dsh plugin add` would sit on a
-      // lock file another `dsh plugin` process still holds. Retrying changes
-      // nothing, so the message has to name the lock rather than the network.
+      // The lock belongs to another process the installer will not stop; an
+      // operator has to clear it before a retry can succeed.
       return { key: 'error.agentInstallProfileLocked' }
-    case 'install/plugin-add-timeout':
-      // The opposite advice from the lock above, on purpose. That one is another
-      // run's lock, which no retry can clear; this one is our own add running out
-      // of time, and `timeout` stopped the whole process group, so the lock and
-      // the pnpm are already gone and a retry is exactly the right action.
-      return { key: 'error.agentInstallPluginAddTimeout' }
     case 'install/runtime-missing':
-      // Only the restart path reports this: it deliberately installs nothing, so
-      // the remedy is the reinstall action rather than a retry.
+      // Only the restart path reports this: it deliberately installs nothing,
+      // so the remedy is the reinstall action rather than a retry.
       return { key: 'error.agentRuntimeMissing' }
-    case 'install/service-still-running':
-      // The fallback refused to start a second `dsh web` over a unit it could not
-      // withdraw. Retrying runs the same commands against the same stuck unit, so
-      // the card has to say which unit rather than "check the log".
-      return { key: 'error.agentInstallServiceRunning' }
-    case 'install/overlay-write-failed':
-      // Both scripts stop before the start block here, because the launcher names
-      // the overlay as a required `--patch` file. Nothing was started, so the
-      // remedy is the write failure itself rather than a reinstall.
-      return { key: 'error.agentInstallOverlayFailed' }
     default:
+      // Including install/failed: the stderr tail already names the cause.
       return { key: 'error.agentInstallFailed' }
   }
 }
