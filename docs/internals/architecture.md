@@ -54,7 +54,7 @@
 | `packages/local-plugin` | 主机注册表、隧道、凭据路径、镜像服务、`/api` 路由、设置页、模型工具 | `packages/local-plugin/src/index.ts` 的 `apply` |
 | `packages/remote-agent` | 装进远端 `web` profile 的 DSH 插件，注册 loopback HTTP/SSE 路由 | `packages/remote-agent/src/index.ts` 的 `apply` |
 | `packages/protocol` | 路由表、信封校验、SSE 解析、带类型客户端 | `packages/protocol/src/client.ts` 的 `RemoteAgentClient` |
-| `packages/installer` | 生成并执行远端 bootstrap 与重启脚本（scp + `bash -s`） | `packages/installer/src/provision.ts` 的 `provisionRemoteAgent`、`src/restart.ts` 的 `restartRemoteAgent` |
+| `packages/installer` | 生成并执行远端 bootstrap 与重启脚本（ssh stdin 上传 + `bash -s`） | `packages/installer/src/provision.ts` 的 `provisionRemoteAgent`、`src/restart.ts` 的 `restartRemoteAgent` |
 
 `packages/protocol` 不是发布包：发布流程只发 `dsh-waypoint` 与 `dsh-waypoint-agent`，`scripts/build/build-host.mjs` 把它打进 host 入口，所以打好的 tarball 不依赖它。[protocol.md](protocol.md) 的导出清单是它的公开面的权威描述。
 

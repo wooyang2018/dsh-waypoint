@@ -20,15 +20,10 @@ import { shellLiteral, shellPath } from './shell.ts'
  * Shell prelude that adopts the Node.js the account's own shell resolves.
  *
  * A non-interactive SSH command sees a different `node` than the operator does
- * whenever a version manager is involved: nvm, fnm and Volta all prepend their
- * bin directory from a startup file that only interactive/logged-in shells
- * read. A bare `/usr/bin/node` may exist and still be the wrong one — on such a
- * host the installer would pick the system Node, compute a system-wide npm
- * prefix, and install `dsh` somewhere the operator's shell never looks.
- *
- * So the account's real shell is asked first, interactively, and its answer
- * wins. The candidate walk below is only a fallback for hosts where no shell
- * profile defines a Node.js at all.
+ * whenever a version manager is involved: nvm, fnm and Volta prepend their
+ * bin directory from startup files only interactive/logged-in shells read.
+ * So the account's real shell is asked (`-lic`, falling back to `-lc`) and its
+ * answer wins; when the shell defines no node, the newest nvm Node.js is used.
  *
  * Not `export PATH` unconditionally: a shell that answers nothing must not
  * leave a half-built PATH behind.
@@ -42,12 +37,9 @@ import { shellLiteral, shellPath } from './shell.ts'
 export function nodePathPrelude(options: { readonly timeoutShim?: boolean } = {}): string {
   return `# The one definition of "which shell does this account actually use".
 #
-# Three call sites need it: the Node.js probe below, the proxy-environment probe
-# further down, and \`doctor\`'s "can the operator type dsh" line. It used to be
-# written three times with three different fallback chains, so the same host
-# could be judged by three different shells. \`$SHELL\` first (that is what the
-# operator types), then the passwd entry when \`$SHELL\` is unset or unusable,
-# then \`/bin/sh\`.
+# Shared by the Node.js probe below, the proxy-environment probe further down,
+# and \`doctor\`'s "can the operator type dsh" line. \`$SHELL\` first, then the
+# passwd entry when \`$SHELL\` is unset or unusable, then \`/bin/sh\`.
 #
 # The whitelist matters: \`$SHELL\` can name fish or something else that does not
 # accept \`-lic 'command -v node'\`, and the probe would then report "no Node"
@@ -92,10 +84,8 @@ dsh_login_attempt() {
 login_shell_node() {
   LOGIN_NODE="$(dsh_login_env -c 'command -v node' | tail -n 1 || true)"
   case "$LOGIN_NODE" in
-    # An \`if\`, not a bare \`&&\` list: with errexit on, the failing test of a
-    # trailing \`&&\` list aborts the whole script with no output at all. A login
-    # shell answering a stale \`/…/node\` path is exactly that case, and it used to
-    # skip every diagnostic below — the operator saw only a bare non-zero status.
+    # An \`if\`, not a bare \`&&\` list: with errexit on, a failing trailing \`&&\`
+    # test would abort the script before any diagnostic is printed.
     /*/node) if [ -x "$LOGIN_NODE" ]; then PATH="\$(dirname "$LOGIN_NODE"):$PATH"; fi ;;
   esac
 }
@@ -122,9 +112,7 @@ ${versionSortSnippet('')}
 ${nvmBinsSnippet('')}
 
 nvm_node_bin() {
-  # nvm's own directory rule, not a guess: the prelude's fallback used to look only
-  # in $HOME/.nvm, so a host whose nvm lives under XDG_CONFIG_HOME was found by the
-  # installer and missed by this probe.
+# nvm's own directory rule: $NVM_DIR, else $XDG_CONFIG_HOME/nvm, else $HOME/.nvm.
 ${nvmDirSnippet('  ')}
   dsh_nvm_bins | dsh_version_sort | tail -1 || true
 }
@@ -177,12 +165,8 @@ DSH_PREFIX="$PREFIX_OUTPUT"`
     : `DSH_PREFIX=${shellPath(trimmed)}`
   return `${resolve}
 DSH_BIN="$DSH_PREFIX/bin/dsh"
-# The directory, or a failure. \`dirname ""\` prints \`.\` and exits 0, so a host
-# where node is not on PATH used to leave \`DSH_NODE_BIN_DIR=.\` here. The
-# bootstrap's own \`command -v node\` check runs before this, so it never saw the
-# damage; the restart script has no such check before the prelude, so its unit
-# and its nohup environment could carry \`PATH=.:…\` — a wrong diagnosis, and the
-# current directory on a service's PATH.
+# The directory, or a failure: \`dirname ""\` prints \`.\` and exits 0, which would
+# put the current directory on a service's PATH.
 DSH_NODE_BIN="$(command -v node 2>/dev/null || true)"
 if [ -z "$DSH_NODE_BIN" ]; then
   echo "dsh-waypoint: node is not on PATH, so the directory that holds it is unknown" >&2
@@ -319,20 +303,12 @@ fi
  *
  * The file is written **unconditionally and atomically**, and "publish nothing"
  * is expressed as the empty patch list `[]` rather than by removing the file.
- * That invariant is what keeps a host bootable through any interruption:
- *
- * - The systemd unit and the nohup launch name `--patch <file>`, and `dsh`
- *   makes a named overlay compulsory — a missing file aborts startup. Removing
- *   the file therefore has to happen in the same breath as rewriting the
- *   launcher, and it did not: the removal ran at the top of each script, the
- *   launcher was rewritten at the bottom, and every failure in between (npm,
- *   the profile lock, a timeout) left a unit pointing at a file that no longer
- *   existed. `Restart=always` turned that into a restart loop that never
- *   reached the step which would have fixed it.
- * - Writing to a temp file and renaming means a killed run leaves either the
- *   previous overlay or the new one, never a half-written JSON that would fail
- *   to parse at the next boot. `[]` parses as an empty patch list, which is
- *   exactly the behaviour removal was trying to express.
+ * The systemd unit and the nohup launch name `--patch <file>`, and `dsh` makes
+ * a named overlay compulsory — a missing file aborts startup. Remove-only is
+ * therefore never correct: a run that fails between removing and rewriting the
+ * launcher would leave a unit that cannot boot. Writing to a temp file and
+ * renaming means a killed run leaves either the previous overlay or the new
+ * one, never half-written JSON.
  *
  * @param options - overlay text, or nothing to publish (written as `[]`).
  * @returns the shell block; `MODEL_ROUTES_FILE` must already be defined.

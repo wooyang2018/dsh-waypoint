@@ -13,8 +13,8 @@
  * - `shell.ts` — `shellLiteral`, `shellPath`.
  * - `unit.ts` — `StartBlockOptions`, `renderSystemdUnit`.
  * - `prelude.ts` — the five preludes spliced into the front of a script.
- * - `profile-lock.ts` — the guard that reclaims a wedged profile lock and then
- *   waits on a live one for a bounded time.
+ * - `profile-lock.ts` — the guard that clears a dead profile lock, reports a
+ *   live holder, and drops a stale plugin-manager run record.
  * - `script.ts` — `assertConfigSafe`, `renderBootstrapScript`, `renderStartBlock`.
  *
  * The rendered text is byte-for-byte significant: a template string that loses a
@@ -27,7 +27,7 @@
  * assigned to `MODEL_API_KEY` so the systemd unit or nohup environment can
  * carry it. In credential-proxy mode that variable is empty and only a
  * per-host proxy token travels. A caller that prints the rendered script to a
- * shared log therefore prints the key — which is why `commands.ts` no longer
+ * shared log therefore prints the key — which is why `commands.ts` never
  * echoes it.
  *
  * @module @dsh-waypoint/installer/bootstrap

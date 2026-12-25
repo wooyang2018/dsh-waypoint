@@ -2,18 +2,15 @@
  * POSIX-portable replacements for the GNU-only tools the rendered scripts used.
  *
  * `README.md` promises `Remote OS | Linux or macOS`, and the installer is
- * written on Windows, so every shell fragment here has to run on three
- * different `sort`/`readlink`/`base64` implementations. Three GNU-only flags
- * had crept in, and each failed in the same way on a Mac: silently, because the
- * pipeline carried `|| true` or `2>/dev/null`.
+ * written on Windows, so every shell fragment here has to run on both GNU and
+ * BSD `sort`/`base64` implementations. GNU-only flags fail silently on a Mac
+ * when the pipeline carries `|| true` or `2>/dev/null`.
  *
  * - `sort -V` — BSD `sort` rejects `-V` outright. `nvm_node_bin` therefore
  *   answered "no nvm Node.js" on every macOS host, and the operator was told
  *   "Node.js was not found through this account's shell" while an nvm-installed
  *   Node.js sat in their home directory. The one-click repair in `node.ts` used
  *   the same flag, so it failed too.
- * - `readlink -f` — macOS only gained it in 12.3, and the fallback printed the
- *   unresolved path, which made every pnpm shim look prefix-owned.
  * - `base64 -d` — BSD spells it `-D` (and `--decode`); `-d` errors out, so the
  *   provider overlay was never written on a Mac.
  *

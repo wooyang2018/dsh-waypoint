@@ -2,9 +2,9 @@
  * Programmatic remote provisioning used by the local plugin.
  *
  * The plugin ships a packed `dsh-waypoint-agent` tarball as an asset, uploads
- * it over SCP, and pipes the bootstrap script to the remote `bash -s`. This
- * keeps every installation step inside the plugin instead of requiring a
- * separate CLI run.
+ * it through the configured `ssh` binary, and pipes the bootstrap script to the
+ * remote `bash -s`. This keeps every installation step inside the plugin
+ * instead of requiring a separate CLI run.
  *
  * @module @dsh-waypoint/installer/provision
  */
@@ -19,10 +19,8 @@ import { parseTarget, runRemote, runRemoteScript, uploadFile, type ParsedTarget 
  * Name of the uploaded agent package, inside the state directory.
  *
  * Fixed rather than timestamped: pnpm records the `file:` spec in the profile's
- * `pnpm-lock.yaml`, so whatever path is uploaded to stays referenced for the life
- * of that profile. A timestamped name would leave every older package referenced
- * and, once the operating system reclaimed it, make the next install fail on a
- * path that can never come back. One fixed name means one file, always present.
+ * `pnpm-lock.yaml`, so whatever path is uploaded to stays referenced for the
+ * life of that profile. One fixed name means one file, always present.
  *
  * Exported because the manual CLI previews the same location: an operator who
  * reads `plan` has to see the path the install will actually use.
@@ -83,8 +81,8 @@ export function preparePackageDirectoryCommand(dshHome: string): string {
   const stateDir = `${shellPath(dshHome)}/waypoint-agent`
   // The path is printed by the remote shell, not assembled here: `~/.dsh` can
   // only be expanded on that side, and the answer is what the upload uses.
-  // `mkdir -p` is part of the same command because scp will not create it and the
-  // bootstrap's own `mkdir` runs after the upload.
+  // `mkdir -p` is part of the same command because the upload will not create
+  // it and the bootstrap's own `mkdir` runs after the upload.
   return `mkdir -p ${stateDir} && printf %s ${stateDir}`
 }
 

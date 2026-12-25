@@ -50,15 +50,15 @@ node scripts/dev/install-local.mjs --profile web
 
 `@deepseek-ai/dsh` 的安装每次 provision 都会跑，所以远端 `dsh` 永远是本次运行要求的那个版本。前缀从不被搬走：npm 写不进去就用 npm 自己的错误失败。时序与它的失败边界见 [connection.md](../internals/connection.md)。
 
-`pnpm` 是例外，因为一个 Node.js 发行版往往已经占着这个名字。`corepack` 随 Node.js 发行，把 `bin/pnpm` 装成指向它自己 dispatcher 的**符号链接**；`npm install --global` 于是拒绝替换那个链接（`EEXIST`）。这里有两件不可接受的事——删掉那个链接（会悄悄从该账户的每个其他项目手里拿走 corepack），以及报 `install/pnpm-missing` 却只把"跑 `rm -f`"当修法。所以 provision 分三步解析 pnpm，只有在别的都不答时才落到那个会失败的安装：
+`pnpm` 是例外，因为一个 Node.js 发行版往往已经占着这个名字。`corepack` 随 Node.js 发行，把 `bin/pnpm` 装成指向它自己 dispatcher 的**符号链接**；`npm install --global` 于是拒绝替换那个链接（`EEXIST`）。这里有一件不可接受的事——删掉那个链接（会悄悄从该账户的每个其他项目手里拿走 corepack）。所以 provision 分两步解析 pnpm，只有都不成立时才落到安装：
 
-1. `<prefix>/bin/pnpm` 解析到前缀**内部**——要么是更早的安装放在那儿的真实文件，要么是 npm 自己指进 `<prefix>/lib/node_modules` 的符号链接。就用它。
-2. 它是个符号链接但**不**解析到前缀内部，且 `PATH` 上有 `corepack`——跑 `corepack prepare pnpm@<remotePnpmVersion> --activate`，这填的是 corepack 自己的缓存，然后用 `corepack pnpm`。链接原样不动。
-3. 两者都不是——照旧把 pnpm 装进前缀。这是唯一可能以 `EEXIST` 失败的情形，它的消息点名两条补救路径。
+1. `<prefix>/bin/pnpm --version` 能成功执行——就用它（无论它是真实文件还是 npm 自己放进前缀的符号链接）。
+2. 否则若它是符号链接且 `PATH` 上有 `corepack`——跑 `corepack prepare pnpm@<remotePnpmVersion> --activate`，这填的是 corepack 自己的缓存，然后用 `corepack pnpm`。链接原样不动。
+3. 否则照旧把 pnpm 装进前缀；安装失败以通用安装失败（`exit 24`）报告，stderr 提示用 `remoteGlobalPrefix`、或先 `corepack prepare`、或仅在别的项目不依赖 corepack 时删掉链接。
 
 `corepack prepare` 需要能到 registry。在没有 registry 的主机上这一步失败、provision 继续走到第 3 步，所以离网安装仍有路——只是得自己经前缀或 `remoteGlobalPrefix` 供货 pnpm。
 
-Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本管理器（nvm、fnm、Volta）从只有登录/交互 shell 才读的启动文件里把 bin 目录加到前面，所以一台同时有系统 Node.js 与版本管理 Node.js 的主机会被安装器采纳成系统那个 Node——并随之算出一个系统级 npm 前缀。`doctor` 会显示解析出来的 `node` 与 `global_prefix`，于是这能在安装之前就被看见。
+Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本管理器（nvm、fnm、Volta）从只有登录/交互 shell 才读的启动文件里把 bin 目录加到前面，所以一台同时有系统 Node.js 与版本管理 Node.js 的主机会被安装器采纳成系统那个 Node——并随之算出一个系统级 npm 前缀。安装器不再猜测版本管理器的目录，只问账户的 shell（`-lic`，退到 `-lc`）：答案就是它用的 Node.js；若 shell 没给出而 nvm 目录下有更新的 Node.js，仍优先用 nvm 那个。`doctor` 会显示解析出来的 `node` 与 `global_prefix`，于是这能在安装之前就被看见。
 
 ### 主机行
 
@@ -93,16 +93,16 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 值得知道的细节：
 
-- nvm 钉在 `v0.40.1`，有 `git` 时用 `git clone --depth 1 --branch` 安装，否则走官方 `install.sh`。两者都不需要 root，也都不以 root 跑 `curl | sh`。
+- nvm 钉在 `v0.40.1`，只用官方 `install.sh`（有 `curl` 用 curl，否则 `wget`）安装；不需要 root，不以 root 跑 `curl | sh`。已安装的 `nvm.sh` 直接使用，不重复安装。
 - 安装从不改写你的 `nvm alias default`，所以你自己 shell 用的 Node.js 不变。DSH 直接解析 `lts/*`。两个坑是 nvm 自己的行为而不是插件的：`nvm install --lts` 会切那个非交互 shell 的**当前**版本，而在完全没有 nvm 的主机上 nvm 自己会为它安装的第一个版本创建 `default` 别名。
-- 探测在没有官方 Node.js 构建的平台或 CPU 架构上拒绝下载任何东西（只有 Linux 与 macOS，x64 与 arm64）。一台缺 `git`、`curl` 与 `wget` 的主机会让安装本身以同一句"unsupported"失败，因为什么都下载不了。
+- 探测在没有官方 Node.js 构建的平台或 CPU 架构上拒绝下载任何东西（只有 Linux 与 macOS，x64 与 arm64）。一台既没有 `curl` 也没有 `wget` 的主机会让安装以 `node/no-downloader` 失败，因为什么都下载不了。
 - 安装是幂等的：在已有可用 `nvm` 与当前 LTS 的主机上，探测答 `node.satisfied`，nvm 命令一次都不跑。
 - nvm 有了更新的 Node.js 之后，bootstrap 会优先用它而不是更老的系统那个，所以 **Reinstall remote agent** 真的会切运行时，而不是悄悄复用旧 `node`。
 - 走 nvm 安装本身不改变 `remoteGlobalPrefix`：`npm prefix -g` 解析到 nvm 版本目录内部，所以重装会把 `dsh` 放到新 Node.js 旁边。显式配置的 `remoteGlobalPrefix` 仍然优先。
 
 ### Provision 停下来的时候
 
-永久性原因会停掉自动重试。没有 Node.js、版本过老、没有 npm、拒绝迁移的 profile，或一个停不下来的 systemd 单元，都会被记成 blocked：重连不会重新上传 agent、也不会重跑 bootstrap，卡片停在错误态，重试行消失。瞬时失败继续重试，受 `reconnectWindowMs`（默认 120 s，退避 1 s / 2 s / 4 s 起、封顶 `maxReconnectDelayMs`）约束；窗口用尽后卡片进**等待主机**并保留一个低频探测，不是彻底不管。两种情况下，**Reinstall remote agent** 都清掉阻断并跑一次完整尝试。
+永久性原因会停掉自动重试。没有 Node.js、版本过老、没有 npm、或一个被另一个 `dsh plugin` 进程占住的 profile 锁，都会被记成 blocked：重连不会重新上传 agent、也不会重跑 bootstrap，卡片停在错误态，重试行消失。瞬时失败（包括通用的 `install/failed`，具体原因写在远端 stderr 输出里）继续重试，受 `reconnectWindowMs`（默认 120 s，退避 1 s / 2 s / 4 s 起、封顶 `maxReconnectDelayMs`）约束；窗口用尽后卡片进**等待主机**并保留一个低频探测，不是彻底不管。两种情况下，**Reinstall remote agent** 都清掉阻断并跑一次完整尝试。
 
 卡片显示 **Installing → Connecting → Connected**。失败就修 SSH，然后点 **Reinstall remote agent**。
 
@@ -238,13 +238,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 已归档的镜像永不被重建。对账跳过任何镜像已归档的会话，所以一次重启会把它留在归档状态，什么也不删——取消归档仍能恢复对话。
 - 镜像会话的 `/` 菜单与命令执行由它的主机作答，前提是 agent 广告 `session.catalog` / `session.command`；`mirrorRemoteCatalog: false` 把菜单留给这台机器。
 
-**「归档」写的是哪个服务，先说清。** 这条最容易搞混，因为沿途有三层名字：
-
-- **用户点的按钮**在侧栏，解析到 `uiWorkspace.archiveSession`；
-- 它落到 Host 的 **`workspaceRegistry`** 上——`archiveSession` 与 `unarchiveSession` 是**这个**服务的方法，不是 `sessionController` 的。插件的拦截器（`packages/local-plugin/src/remote/archive.ts`）替换的正是这个活服务实例上的那两个方法，它的模块注释写作"the sidebar resolves `uiWorkspace.archiveSession` → the Host registry's own method"；
-- **远端能力名**是 `session.archive` 与 `session.unarchive`（协议层），由远端 agent 广告，本地镜像只在两者都在时才转发。重命名与 fork 才是 `sessionController` 上的方法（`rename`、`fork`），与归档不是同一个服务。
-
-所以"归档由 `workspaceRegistry` 承载，能力名是 `session.archive`"是那句唯一正确的写法；任何把归档说成 `sessionController` 方法的地方都是错的。
+**「归档」写的是哪个服务，先说清。** 侧栏按钮解析到 `uiWorkspace.archiveSession`，落到 Host 的 **`workspaceRegistry`** 上——`archiveSession` 与 `unarchiveSession` 是这个服务的方法，不是 `sessionController` 的（重命名与 fork 才是 `sessionController` 的 `rename`/`fork`）。插件拦截器在 `packages/local-plugin/src/remote/archive.ts`，远端能力名是 `session.archive` 与 `session.unarchive`。层次与机制见 [session-adapters.md](../internals/session-adapters.md) 与 [sessions.md](../internals/sessions.md)。
 
 ## 9. 手动安装器（仅调试）
 
@@ -267,7 +261,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - **本地插件**：退出 DSH，跑 `node scripts/dev/install-local.mjs`，重新打开。脚本自己装进 `desktop` profile。
 - **远端 agent**：`⋯` → **Reinstall remote agent**。只要它的版本与打进包里的那个不同就替换（不只是更老时），并重启远端 DSH。
 - **远端 DSH**：卡片报告运行时比本地老时，点 **Update remote DSH**。更新待办期间主机仍然可用；插件替换运行时、重启服务、重连。
-- **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）按主机**实际的**部署方式重启、等状态文件、重连：`systemd` 重写并重启那个用户单元，`nohup` 重跑它的启动命令。它保留已装的远端插件，也不覆盖远端 profile，并且不跑 `npm install`／`dsh plugin add`，所以是秒级而不是分钟级。没有 systemd user manager 的容器也走这条路——安装时就已经降级成 `nohup`，重启照同样的方式启动。
+- **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）按主机**记录的实际**部署方式重启、等状态文件、重连：`systemd` 重写并重启那个用户单元，`nohup` 重跑它的启动命令。它保留已装的远端插件，也不覆盖远端 profile，并且不跑 `npm install`／`dsh plugin add`，所以是秒级而不是分钟级。没有 systemd user manager 的容器也走这条路——安装开始时就已选定并记录 `nohup`，重启照同样的方式启动。
 - 新主机跟随本地 DSH 版本，除非 `remoteDshVersion` 钉住一个。既有主机永不被自动升级。
 - 因为 `dsh` 活在 npm 全局前缀里，任何替换它的动作都在下一次重启时生效：一次手动的 `npm i -g @deepseek-ai/dsh@…` 会让那个版本一直跑到下一次 provision 重新钉住目标版本。
 - 远端重启若改变了端口，隧道会断，插件会重连并自己重跑发现；**Restart remote DSH** 或 **Reinstall remote agent** 可随时做同样的事。
@@ -294,9 +288,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
    那个文件指名这次安装启动的进程。用 `pkill -f "dsh web"` 则匹配机器上每一个 DSH host——其他账户、其他 profile，以及你本想留着的那个。
 
-3. 要料到被停的进程写下了自己的墓志铭。每个 `dsh web` 退出时都会往共享的 `agent.json` 写 `{"port": null, "stoppedAt": …}`，所以一次清理之后那个文件可能把一个仍在跑的主机描述成已停。
-
-   这份注记现在有名字：插件把它读成 `agent/stopped`（不是「这台主机没装过」），连接会去**重启**远端而不是重装。所以「主机还在、只是没人听过它说话」这件事会自愈；真正把主机变成插件认为已宕机的是**第二条进程**——它重写那个文件时把幸存者的端口换成自己的。删掉该文件让下一次连接重新 provision 仍是受支持的补救，或者在幸存进程健康时，用它自己会写的内容重写 `port`、`pid`、`startedAt` 并去掉 `stoppedAt`。
+3. 要料到被停的进程可能在共享的 `agent.json` 写下 `{"port": null, "stoppedAt": …}`。插件把它读成 `agent/stopped`（不是「这台主机没装过」），连接会去**重启**而不是重装，所以主机仍会自愈；真正让它看起来已宕机的是残留的第二条进程重写那个文件，见 [connection.md](../internals/connection.md) §2 与 §6。
 
 4. 继续之前核实一个 home 一个进程：
 
@@ -316,13 +308,14 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | **Installing** 一直不结束，或卡片显示 **Still waiting for remote DSH Web…** | 远端 DSH web host 没写出它的状态文件 | 查 `systemctl --user status dsh-waypoint-agent` 与 `~/.dsh/waypoint-agent/web.log`。Node.js 经账户的 shell 发现，provision 从不安装它；想要时用 `⋯` → **Install remote Node.js** 装 nvm 加最新 LTS。bootstrap 失败就重装 |
 | 安装停下来说找不到 Node.js，卡片也停止重试 | Provision 从不安装运行时，而永久性原因不再循环 | 用 `⋯` → **Install remote Node.js**（先探测，然后 nvm 加最新 LTS，不碰 shell 文件），再 **Reinstall remote agent**。或者自己在该账户里装 Node.js 22.19+ 再重装 |
 | Node.js 安装以 unsupported-platform 失败 | 远端是 Windows（Windows 远端不受支持），或其 CPU 架构没有官方 Node.js 构建 | Windows 远端请换用 Linux 或 macOS；其它受支持平台在远端手动装 Node.js 22.19+ 再重装 |
-| Node.js 安装失败，说需要 git、curl 或 wget | 远端三者都没有 | 装其中一个（curl 通常就够）再跑一次该动作 |
+| Node.js 安装以 `node/no-downloader` 失败 | 远端既没有 curl 也没有 wget | 在远端装 curl（或 wget）再跑一次该动作 |
 | 装了之后远端仍报旧 Node.js | 正在跑的 DSH 是用上一个运行时启动的 | 点 **Reinstall remote agent**；bootstrap 会优先用 nvm 的 Node.js 而不是更老的系统那个 |
-| Provision 以 `profile-locked` 失败 | 另一个 `dsh plugin` 进程握着 `profiles/<profile>/package.json.lock`，安装会永远等下去 | 结束锁文件指名的 pid **和** `.plugin-manager/run.json` 里那个 pnpm（只杀前者不解决问题，锁是后者撑着的），或在两者都已退出后删掉锁。bootstrap 会先尝试回收：持有者活着、命令是包管理器、锁比 10 分钟更老、且 CPU 不再变化时它自己停掉那一对；判断不出来时为活着的持有者等 60 s，然后以这个错误失败而不是挂住 |
-| Provision 以 `plugin-add-timeout` 失败 | `dsh plugin add` 超过 300 s 上限，被安装器连同它启动的 pnpm 一起停掉了 | 直接重试：那把锁随进程一起消失，没有残留要清。反复超时说明该主机访问 npm registry 太慢，检查远端代理 |
-| 同一个 add 在缺少 `timeout` 的宿主上永不报 `plugin-add-timeout` | 300 s 按进程组终止要求宿主有真实的 `timeout`（GNU coreutils 或等价物）；没有时 shim 直接执行命令，安装器只提示一次 `the plugin add is unbounded`，之后靠 profile 锁的 10 分钟回收与 60 s 等待兜底 | 这类宿主仍可安装；要获得有界终止，在远端装上 `timeout`（如 coreutils）。若安装卡住，按 `profile-locked` 那行处理，或重装远端 agent |
+| Provision 以 `profile-locked` 失败（卡片停止重试） | 另一个进程握着 `profiles/<profile>/package.json.lock`；安装器**不会**等它或结束它，但会删掉自己能确认无主的锁与陈旧 `run.json` | 结束锁文件指名的 pid **和** `.plugin-manager/run.json` 里它启动的 pnpm（只杀前者不解决问题，锁是后者撑着的），或在两者都已退出后删掉锁文件，然后重试或 **Reinstall remote agent** |
+| 安装失败，退出码为 24（通用 `install/failed`），stderr 说 `dsh plugin add` 超时 | `dsh plugin add` 超过 300 s 上限，被安装器连同它启动的 pnpm 一起停掉了（`plugin-add-timeout` 已并入此码） | 直接重试：那把锁随进程一起消失，没有残留要清。反复超时说明该主机访问 npm registry 太慢，检查远端代理。宿主缺 `timeout` 时该上限不生效，只提示一次 `the plugin add is unbounded`；若卡住按 `profile-locked` 那行处理，或远端装 `timeout`（coreutils） |
+| 安装失败并点名 npm 全局前缀、pnpm 或 `dsh` 的版本 | npm 写不进前缀、无法替换已有的 corepack 链接、或安装后的 `dsh -V` 不符（原先的 `prefix-unreadable`、`dsh-missing`、`pnpm-missing`、`overlay-write-failed` 均已并入通用码 24，具体原因见 stderr） | 按 stderr 点名的那一项处理：设置 `remoteGlobalPrefix` 到本账户可写的空目录、先 `corepack prepare` 或仅在别的项目不依赖 corepack 时删掉链接、或检查 Node.js 版本与 `$DSH_HOME/waypoint-agent` 的写权限；修好后**重试或重装** |
 | 重启或切模型以 `runtime-missing` 失败 | 全局前缀里的 `dsh` 不见了，只有重装才能启动 host | 点 **Reinstall remote agent**。模型来源切换自己会回落到一次完整 provision |
 | 安装一直不结束，且没有安装器错误 | SSH 认证是交互式的，或远端缺 Node/npm | `ssh -o BatchMode=yes host true`；跑 `doctor`；看卡片 |
+| 安装以 `install/failed` 失败，stderr 说无法切换部署或前一个部署没有停 | 请求从 `systemd` 切换到 `nohup`（或反向）时旧进程不肯停，安装器拒绝再起第二个 `dsh web` | 先按 §11 停掉旧监督路径（`systemctl --user disable --now …` 或 `web.pid`），确认没有残留 `dsh web` 后重试 |
 | `remote agent state file was not found` | Auto-deploy 被关，或远端启动失败 | 点 **Reinstall remote agent**；查 `$DSH_HOME/waypoint-agent/web.log` |
 | `does not accept POST` | 远端 agent 比本地插件老 | 点 **Reinstall remote agent** |
 | 远端工作区不在侧栏 | 要么从没添加过，要么它的镜像行早先被删了（那次移除是粘性的） | 打开 **设置 → 远程开发** 看该行的点：**Removed here** 表示 `⋯` → **Restore mirror**；**Pending** 表示 **Sync to this machine**。主机留在所有工作区之外的会话完全不被镜像 |

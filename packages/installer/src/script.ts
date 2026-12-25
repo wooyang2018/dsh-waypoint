@@ -202,9 +202,7 @@ if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "@deepseek
   echo "dsh-waypoint: npm names the cause in the error above; the two that are not permissions:" >&2
   echo "dsh-waypoint:   ENOTEMPTY  a previous @deepseek-ai/dsh under $DSH_PREFIX/lib/node_modules could not be cleared - remove that directory and retry" >&2
   echo "dsh-waypoint:   anything else  set remoteGlobalPrefix to an empty directory this account owns (npm writes <prefix>/lib/node_modules and <prefix>/bin)" >&2
-  # Installer code install/dsh-missing, shared with the version check below:
-  # both mean "the install did not produce a usable dsh", and the distinction
-  # belongs in the operator-facing stderr rather than in a second code.
+  # Generic install/failed; the stderr lines above name the cause.
   exit ${EXIT.installFailed}
 fi
 
@@ -220,8 +218,7 @@ if [ "$DSH_ACTUAL" != "$DSH_VERSION" ]; then
   echo "dsh-waypoint: check that node is on PATH for this account and that it satisfies the @deepseek-ai/dsh engines range (found $(node --version 2>/dev/null || echo none))" >&2
   # Echo whatever the command actually printed, so the cause is visible once.
   PATH="$DSH_NODE_BIN_DIR:$PATH" "$DSH_BIN" -V || true
-  # The same install/dsh-missing code as the npm failure above: the install
-  # step ran but did not yield a command that reports the requested version.
+  # Generic install/failed; the stderr lines above name the version mismatch.
   exit ${EXIT.installFailed}
 fi
 echo "dsh-waypoint: dsh command is $DSH_BIN"

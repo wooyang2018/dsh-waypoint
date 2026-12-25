@@ -150,7 +150,7 @@ export async function commandInstall(options: InstallerOptions): Promise<string>
   const tarball = options.agentTarball ?? await packAgent()
   // The same durable path the Settings card uses. A timestamped scratch name
   // under /tmp would be recorded by pnpm in the remote profile's lockfile, and
-  // once the operating system reclaimed the file every later provision would fail
+  // once the operating system removed the file every later provision would fail
   // with ENOENT on a path that can never come back — including runs of the plugin,
   // which uploads elsewhere.
   const remoteTarball = await prepareRemoteAgentPackagePath({
