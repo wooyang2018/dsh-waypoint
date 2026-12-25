@@ -2,16 +2,16 @@
  * Programmatic remote provisioning used by the local plugin.
  *
  * The plugin ships a packed `dsh-waypoint-agent` tarball as an asset, uploads
- * it over SCP, and pipes the bootstrap script to the remote `bash -s`. This
- * keeps every installation step inside the plugin instead of requiring a
- * separate CLI run.
+ * it through the configured `ssh` binary, and pipes the bootstrap script to the
+ * remote `bash -s`. This keeps every installation step inside the plugin
+ * instead of requiring a separate CLI run.
  *
  * @module @dsh-waypoint/installer/provision
  */
 
 import { access } from 'node:fs/promises'
-import { renderBootstrapScript, shellPath } from './bootstrap.ts'
-import type { StartMode } from './options.ts'
+import { remoteEnvironmentOf, renderBootstrapScript, shellPath } from './bootstrap.ts'
+import type { RemoteEnvironment } from './environment.ts'
 import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemote, runRemoteScript, uploadFile, type ParsedTarget } from './ssh.ts'
 
@@ -19,10 +19,8 @@ import { parseTarget, runRemote, runRemoteScript, uploadFile, type ParsedTarget 
  * Name of the uploaded agent package, inside the state directory.
  *
  * Fixed rather than timestamped: pnpm records the `file:` spec in the profile's
- * `pnpm-lock.yaml`, so whatever path is uploaded to stays referenced for the life
- * of that profile. A timestamped name would leave every older package referenced
- * and, once the operating system reclaimed it, make the next install fail on a
- * path that can never come back. One fixed name means one file, always present.
+ * `pnpm-lock.yaml`, so whatever path is uploaded to stays referenced for the
+ * life of that profile. One fixed name means one file, always present.
  *
  * Exported because the manual CLI previews the same location: an operator who
  * reads `plan` has to see the path the install will actually use.
@@ -39,16 +37,13 @@ export interface RemotePackagePathOptions {
 }
 
 /** Inputs for one remote provisioning run. */
-export interface ProvisionRemoteOptions {
+export interface ProvisionRemoteOptions extends Omit<RemoteEnvironment, 'port'> {
   /** SSH destination (`user@host[:port]` or an SSH config alias). */
   readonly target: string
   /** Local packed dsh-waypoint-agent tarball. */
   readonly agentTarballPath: string
   readonly sshBinary: string
-  /** scp binary; pairs with {@link sshBinary}. */
-  readonly scpBinary: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
-  readonly profile: string
   /**
    * Remote `dsh web` port; `0` lets the OS pick one.
    *
@@ -56,27 +51,13 @@ export interface ProvisionRemoteOptions {
    * published state file instead, so two hosts never collide on a fixed port.
    */
   readonly port?: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
-  /** npm global prefix that owns the remote `dsh`; empty asks `npm prefix -g`. */
-  readonly globalPrefix?: string
   /** Replace the installed DSH runtime instead of only installing when missing. */
   readonly upgrade?: boolean
-  readonly start: StartMode
-  /** Remote model endpoint, for example the reverse-tunnel credential proxy. */
-  readonly modelBaseUrl?: string
-  /** Placeholder key for the credential proxy; never the real key. */
-  readonly modelApiKey?: string
-  /** Profile overlay publishing the local provider list on the remote host. */
-  readonly modelRoutes?: string
   readonly timeoutMs?: number
   readonly verbose?: boolean
   /** Human-readable bootstrap lines, used by the Settings progress card. */
   readonly onProgress?: (line: string) => void
-  /** Proxy URL as seen from the remote host. */
-  readonly proxyUrl?: string
-  readonly noProxy?: string
 }
 
 /** Result of a provisioning run. */
@@ -100,8 +81,8 @@ export function preparePackageDirectoryCommand(dshHome: string): string {
   const stateDir = `${shellPath(dshHome)}/waypoint-agent`
   // The path is printed by the remote shell, not assembled here: `~/.dsh` can
   // only be expanded on that side, and the answer is what the upload uses.
-  // `mkdir -p` is part of the same command because scp will not create it and the
-  // bootstrap's own `mkdir` runs after the upload.
+  // `mkdir -p` is part of the same command because the upload will not create
+  // it and the bootstrap's own `mkdir` runs after the upload.
   return `mkdir -p ${stateDir} && printf %s ${stateDir}`
 }
 
@@ -155,30 +136,17 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
 
   options.onProgress?.('dsh-waypoint: uploading agent package')
   await uploadFile(options.agentTarballPath, remoteTarball, target, {
-    binary: options.scpBinary,
-    // The probe must reach the host by the same route as the upload, so it uses
-    // the configured ssh rather than whatever `ssh` happens to be on PATH.
-    sshBinary: options.sshBinary,
+    binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     verbose: options.verbose ?? false,
     timeoutMs: 60_000,
   })
   options.onProgress?.('dsh-waypoint: agent package uploaded')
   const script = renderBootstrapScript({
-    profile: options.profile,
-    port: options.port ?? 0,
-    dshHome: options.dshHome,
-    dshVersion: options.dshVersion,
+    ...remoteEnvironmentOf({ ...options, port: options.port ?? 0 }),
     pnpmVersion: options.pnpmVersion,
-    ...options.globalPrefix === undefined ? {} : { globalPrefix: options.globalPrefix },
     upgrade: options.upgrade === true,
-    start: options.start,
     agentTarball: remoteTarball,
-    ...options.modelBaseUrl === undefined ? {} : { modelBaseUrl: options.modelBaseUrl },
-    ...options.modelApiKey === undefined ? {} : { modelApiKey: options.modelApiKey },
-    ...options.modelRoutes === undefined ? {} : { modelRoutes: options.modelRoutes },
-    ...options.proxyUrl === undefined ? {} : { proxyUrl: options.proxyUrl },
-    ...options.noProxy === undefined ? {} : { noProxy: options.noProxy },
   })
 
   const emitLines = createLineEmitter(options.onProgress)

@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, it } from 'node:test'
 
 import { nodePathPrelude } from '../src/bootstrap.ts'
-import { base64FlagSnippet, realPathSnippet, versionSortSnippet } from '../src/portable.ts'
+import { base64FlagSnippet, versionSortSnippet } from '../src/portable.ts'
 
 /**
  * Run a shell fragment under a stand-in for macOS's userland.
@@ -54,16 +51,6 @@ const BSD_SORT = `sort() {
   command sort "$@"
 }`
 
-/** A `readlink` that rejects `-f`, the way macOS before 12.3 does. */
-const BSD_READLINK = `readlink() {
-  for argument in "$@"; do
-    case "$argument" in
-      -f|--canonicalize) echo "readlink: illegal option -- f" >&2; return 1 ;;
-    esac
-  done
-  command readlink "$@"
-}`
-
 /** A `base64` that only accepts the BSD spellings. */
 const BSD_BASE64 = `base64() {
   case "\${1:-}" in
@@ -101,41 +88,6 @@ describe('portable shell helpers', () => {
     // makes when deciding whether to prefer an nvm Node.js over a system one.
     const pairs = runUnix(BSD_SORT, `${versionSortSnippet('')}\nprintf '%s\\n' 22.9 22.19 22.2 | dsh_version_sort | tail -1`)
     assert.equal(pairs.stdout.trim(), '22.19', 'plain text sort would answer 22.9 here')
-  })
-
-  it('resolves a symlink where BSD readlink has no -f', (context) => {
-    // The old fallback echoed the unresolved path, so every corepack shim looked
-    // like it lived inside the npm prefix — the one distinction the pnpm
-    // resolution exists to make.
-    const root = mkdtempSync(join(tmpdir(), 'dsh-waypoint-realpath-'))
-    try {
-      const prefix = join(root, 'prefix', 'bin')
-      const store = join(root, 'node', 'lib', 'node_modules', 'pnpm', 'bin')
-      mkdirSync(prefix, { recursive: true })
-      mkdirSync(store, { recursive: true })
-      const target = join(store, 'pnpm.cjs')
-      writeFileSync(target, '')
-      const link = join(prefix, 'pnpm')
-      try {
-        symlinkSync(target, link)
-      } catch (error) {
-        // A Windows checkout without Developer Mode cannot create one, and the
-        // helper under test is POSIX-only anyway. Say so rather than passing on
-        // an assertion that never ran.
-        context.skip(`this host cannot create a symlink: ${String(error)}`)
-        return
-      }
-      // The plain-path case first: it runs on every host, so the helper is not
-      // left entirely unexercised on a checkout that cannot make a link.
-      const plain = runUnix(BSD_READLINK, `${realPathSnippet('')}\ndsh_real_path ${JSON.stringify(target)}`)
-      assert.equal(plain.stdout.trim(), target, 'a path that is not a link is returned unchanged')
-      const body = `${realPathSnippet('')}\ndsh_real_path ${JSON.stringify(link)}`
-      const { stdout, stderr, status } = runUnix(BSD_READLINK, body)
-      assert.equal(status, 0, stderr)
-      assert.equal(stdout.trim(), target, 'the link must be followed, not echoed back')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
   })
 
   it('decodes base64 with whichever flag this base64 accepts', () => {
@@ -178,8 +130,7 @@ describe('portable shell helpers', () => {
       .filter(line => !line.trimStart().startsWith('#'))
       .join('\n')
     assert.doesNotMatch(code, /sort\s+-V/u, '`sort -V` is a GNU extension')
-    assert.doesNotMatch(code, /readlink\s+-f/u, '`readlink -f` reaches macOS only in 12.3')
     assert.match(prelude, /dsh_version_sort/u)
-    assert.match(prelude, /dsh_real_path/u)
+    assert.doesNotMatch(prelude, /dsh_real_path/u, 'pnpm resolution no longer follows symlinks')
   })
 })

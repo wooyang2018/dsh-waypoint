@@ -27,7 +27,7 @@ sequenceDiagram
     S->>SSH: cat <remoteDshHome>/waypoint-agent/agent.json
     alt 状态文件缺失且 autoProvision
         S->>P: ensureInstalled()
-        P->>SSH: scp agent tgz → <remoteDshHome>/waypoint-agent/agent-package.tgz
+        P->>SSH: ssh stdin 上传 agent tgz → <remoteDshHome>/waypoint-agent/agent-package.tgz
         P->>SSH: bash -s < bootstrap
         SSH->>A: 装 pnpm 与 @deepseek-ai/dsh + dsh plugin add + 启动 dsh web
         P->>SSH: 等 agent.json 报出一个活着的 pid（≤120s）
@@ -70,18 +70,18 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 
 ## 3. 装不了就说装不了：bootstrap 边界
 
-`RemoteProvisioner.ensureInstalled` 把打包好的 `dsh-waypoint-agent-<version>.tgz` 传到 `<remoteDshHome>/waypoint-agent/agent-package.tgz`——远端 DSH home 里的固定名字，绝不用 `/tmp` 路径，因为远端 profile 会把那个文件的路径写进它自己的 lockfile，一个临时名字到下一次 `pnpm install` 时早就不存在了——然后把渲染好的 bash 脚本从 stdin 喂进去（`provisionRemoteAgent` in `packages/installer/src/provision.ts`）。脚本做四件事：解析账号的真实 shell 以找到 Node.js、把 `pnpm` 与 `@deepseek-ai/dsh` 装进 npm 全局前缀、用 `dsh plugin --profile web add` 装那个 tarball、最后启动 `dsh web`（`renderBootstrapScript` in `packages/installer/src/script.ts`）。
+`RemoteProvisioner.ensureInstalled` 把打包好的 `dsh-waypoint-agent-<version>.tgz` 经配置的 `ssh` 以 stdin 写到 `<remoteDshHome>/waypoint-agent/agent-package.tgz` 的同目录临时文件，成功后再 `mv` 到固定名字（`uploadFile` in `packages/installer/src/ssh.ts`；该路径固定在远端 DSH home 里，因为远端 profile 会把文件路径写进自己的 lockfile，临时名字到下一次 `pnpm install` 时早就不存在了）——然后把渲染好的 bash 脚本从 stdin 喂给 `bash -s`（`provisionRemoteAgent` in `packages/installer/src/provision.ts`）。脚本做四件事：解析账号的真实 shell 以找到 Node.js、把 `pnpm` 与 `@deepseek-ai/dsh` 装进 npm 全局前缀、用 `dsh plugin --profile web add` 装那个 tarball、最后选定一次部署方式并启动 `dsh web`（`renderBootstrapScript` in `packages/installer/src/script.ts`）。
 
-`pnpm` 的解析分三步（已存在的真实二进制、已存在的 corepack 符号链接、最后才是安装），这样不会把一个 Node.js 发行版自带的 dispatcher 删掉；`pnpmResolutionPrelude` 里那句注释说清了为什么单看链接存在不算数：npm 把 pnpm 装成指进 `<prefix>/lib/node_modules/pnpm` 的符号链接，而 corepack 的 shim 解析到 Node.js 安装目录里去，两者必须靠 `readlink -f` 的结果区分。
+`pnpm` 的解析分两步：`$DSH_PREFIX/bin/pnpm --version` 能回答就直接使用；否则如果 `bin/pnpm` 是指向 corepack 的符号链接且 `corepack` 可用，就 `corepack prepare pnpm@<version> --activate` 并用 `corepack pnpm`（链接原样保留）；两者都不成立才 `npm install --global pnpm@<version>` 进前缀（`pnpmResolutionPrelude` in `packages/installer/src/prelude.ts`）。
 
 两条「我们不做」的决定，比「我们做」的清单更能解释这个设计：
 
 - **我们不装运行时。** 版本管理器（nvm/fnm/Volta）只在登录或交互 shell 里生效，所以一条非交互 SSH 命令看到的 `node` 可能完全是另一个。于是 `nodePathPrelude` 先问账号自己的 shell（`-lic`，退到 `-lc`），把结果放到 `PATH` 最前面（`nodePathPrelude` in 同一文件）；一个都找不到时以 `exit 21` / `exit 22` 加证据失败，而**Install remote Node.js**（装远端 Node.js）这个决定归主机 `⋯` 菜单里的同名条目。那个条目也是先探测、只装探测说缺的东西，然后把结果作为卡片上的一行状态报出来——形状与 **Reinstall remote agent**（重装远端 Agent）一致。运行时的安装步骤本身在 [operations.md](../usage/operations.md) 的「Remote Node.js」一节，这里不重复。
 - **我们不搬安装位置。** 全局前缀要么是配置值，要么是 `npm prefix -g` 的答案，没有第三个候选（`globalPrefixPrelude` in 同一文件）。不可写就让 npm 用自己的错误失败，而不是悄悄装到别处。
 
-有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限，所以上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。脚本因此做两件事：add 本身跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s，按进程组发信号，所以 pnpm 随它一起结束，超时是 `install/plugin-add-timeout`，`exit 32`）——**这一条的上界只对装有真实 `timeout` 的宿主成立**；缺少它的宿主走直通 shim、打印 `the plugin add is unbounded`，该阶段没有上界，只剩下面这把锁的回收——而在 add 之前先看那把锁——持有者活着、命令是包管理器、锁比 10 分钟更老、且两次 CPU 采样没有变化时才判定为死锁并回收（锁的 pid 与 `run.json` 里那个 pnpm 一起停掉），否则为它等最多 60 s 后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid，pid 已经死掉的锁则直接删掉（`renderProfileLockGuard` in `packages/installer/src/profile-lock.ts`）。
+有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。脚本因此做三件事：add 本身跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s，按进程组发信号，所以 pnpm 随它一起结束；超时以 `install/failed` 即 `exit 24` 失败，stderr 说明可以重试）——**这一条的上界只对装有真实 `timeout` 的宿主成立**；缺少它的宿主走直通 shim、打印 `the plugin add is unbounded`，该阶段没有上界。其次，add 之前若 `<profile>/package.json.lock` 仍在：pid 已死就删锁继续，pid 仍活或无法解析就立即以 `install/profile-locked`（`exit 29`）失败并点名 pid，**不等待、不自动回收**——结束那个进程及它启动的 pnpm 是操作者的动作。最后，`.plugin-manager/run.json` 的 pid 已死或 `ps` 明确显示不再是 `node/pnpm/dsh` 时清掉该记录，读不到时保留（`renderProfileLockGuard` in `packages/installer/src/profile-lock.ts`；该码在插件侧属于永久失败）。
 
-失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`），要判断某个码在不在里面，`grep` 那个常量。两条**故意不在**表上的仍然值得一提：`install/pnpm-missing` 与 `install/dsh-missing`——前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
+失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`），要判断某个码在不在里面，`grep` 那个常量。bootstrap 只保留六个退出码：`install/node-missing`（21）、`install/node-outdated`（22）、`install/npm-missing`（23）、通用的 `install/failed`（24）、`install/profile-locked`（29）与重启路径的 `install/runtime-missing`（30）。其中前三个与 `profile-locked` 是永久失败；`install/failed` 是瞬时可重试的，具体原因留在上下文脚本的 stderr 输出里。
 
 永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时（`#installBlocked` in `packages/local-plugin/src/service.ts`）。清掉它的只有两个动作，因为只有这两个能改变那条失败所描述的事实：**重装**（`provision`）与**成功的远端 Node.js 安装**（`installNode` 成功后，那条阻塞描述的旧运行时已经不在了）。**`connect`、`refresh` 与 `restart` 都不清**——所以"修好远端再点重连"不会让这条记录消失，卡片上仍然报原来那条原因。这是刻意的（重连不该假设远端变了），但它意味着排障顺序是「先重装或先装 Node.js」，而不是「先重连」。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
 
@@ -141,7 +141,7 @@ return [
 
 - **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）与**应用模型环境**走同一条安装器重启脚本：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按 `remoteStart` 的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），等到状态文件报出一个活着的 pid 才返回，并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。重启按钮另带上本次的模型环境与 overlay，因为这两样只在进程启动时读。
 
-  重启**不假设 systemd**：`remoteStart: systemd` 的脚本先试 `systemctl --user`，`daemon-reload` 不通就自己降级成 `nohup` 启动——容器里没有 systemd user manager，安装路径早就走过这条降级，主机实际是个 `nohup` 部署。所以重启按钮在这种主机上也真的能用，不再需要用重装去重启一个一直在跑着的进程。
+  重启按**已记录的部署方式**走，不再每次探测：安装与重启都先选定一次 `systemd` / `nohup` / `none`，把请求的模式与实际模式写进 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。`remoteStart: systemd` 且 `systemctl --user` 可用就用用户单元，否则在**开始启动之前**选定 `nohup` 并记录；选定后只执行那一条路径，单元启动失败直接失败，不会再撤单元、等几秒然后叠起一个 `nohup`。重启在无记录（旧安装）时按活跃的单元或 `web.pid` 识别实际部署，再按记录或请求的模式走；请求的模式改变了就先用原路径停旧进程，停不下就失败，不启动第二种。`none` 什么都不启动，因此也不等待状态文件。
 - **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
 
 三者共享一个顺序约束：都先让远端写出新的状态文件，再让本地重新发现端点。端点（端口 + token）不是本地能算出来的东西，见 §2。

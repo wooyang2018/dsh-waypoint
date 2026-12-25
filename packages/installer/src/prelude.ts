@@ -11,7 +11,7 @@
  * @module @dsh-waypoint/installer/prelude
  */
 
-import { base64FlagSnippet, nvmBinsSnippet, realPathSnippet, versionSortSnippet } from './portable.ts'
+import { base64FlagSnippet, nvmBinsSnippet, versionSortSnippet } from './portable.ts'
 import { nvmDirSnippet } from './node-runtime.ts'
 import { EXIT } from './errors.ts'
 import { shellLiteral, shellPath } from './shell.ts'
@@ -20,15 +20,10 @@ import { shellLiteral, shellPath } from './shell.ts'
  * Shell prelude that adopts the Node.js the account's own shell resolves.
  *
  * A non-interactive SSH command sees a different `node` than the operator does
- * whenever a version manager is involved: nvm, fnm and Volta all prepend their
- * bin directory from a startup file that only interactive/logged-in shells
- * read. A bare `/usr/bin/node` may exist and still be the wrong one — on such a
- * host the installer would pick the system Node, compute a system-wide npm
- * prefix, and install `dsh` somewhere the operator's shell never looks.
- *
- * So the account's real shell is asked first, interactively, and its answer
- * wins. The candidate walk below is only a fallback for hosts where no shell
- * profile defines a Node.js at all.
+ * whenever a version manager is involved: nvm, fnm and Volta prepend their
+ * bin directory from startup files only interactive/logged-in shells read.
+ * So the account's real shell is asked (`-lic`, falling back to `-lc`) and its
+ * answer wins; when the shell defines no node, the newest nvm Node.js is used.
  *
  * Not `export PATH` unconditionally: a shell that answers nothing must not
  * leave a half-built PATH behind.
@@ -42,12 +37,9 @@ import { shellLiteral, shellPath } from './shell.ts'
 export function nodePathPrelude(options: { readonly timeoutShim?: boolean } = {}): string {
   return `# The one definition of "which shell does this account actually use".
 #
-# Three call sites need it: the Node.js probe below, the proxy-environment probe
-# further down, and \`doctor\`'s "can the operator type dsh" line. It used to be
-# written three times with three different fallback chains, so the same host
-# could be judged by three different shells. \`$SHELL\` first (that is what the
-# operator types), then the passwd entry when \`$SHELL\` is unset or unusable,
-# then \`/bin/sh\`.
+# Shared by the Node.js probe below, the proxy-environment probe further down,
+# and \`doctor\`'s "can the operator type dsh" line. \`$SHELL\` first, then the
+# passwd entry when \`$SHELL\` is unset or unusable, then \`/bin/sh\`.
 #
 # The whitelist matters: \`$SHELL\` can name fish or something else that does not
 # accept \`-lic 'command -v node'\`, and the probe would then report "no Node"
@@ -69,23 +61,31 @@ find_login_shell() {
   esac
 }
 
-# Ask the operator's shell what it would run. \`-lic\` (login + interactive) is
-# what actually reads nvm/fnm/Volta blocks; \`-lc\` alone misses zsh setups.
-login_shell_node() {
-  LOGIN_NODE=""
-  if [ -x "$LOGIN_SHELL" ]; then
-    LOGIN_NODE="$(timeout 10 env -i HOME="$HOME" PATH="$PATH" TERM=dumb \\
-      "$LOGIN_SHELL" -lic 'command -v node' 2>/dev/null | tail -n 1 || true)"
-    if [ -z "$LOGIN_NODE" ]; then
-      LOGIN_NODE="$(timeout 10 env -i HOME="$HOME" PATH="$PATH" TERM=dumb \\
-        "$LOGIN_SHELL" -lc 'command -v node' 2>/dev/null | tail -n 1 || true)"
-    fi
+# The one login-shell protocol. \`-lic\` reads the startup files; \`-lc\` is the
+# fallback. \`$LOGIN_TIMEOUT\` (when set, as in the proxy probe) bounds each attempt;
+# without it the command runs under the same form.
+dsh_login_env() {
+  if [ ! -x "$LOGIN_SHELL" ]; then return 0; fi
+  LOGIN_OUTPUT="$(dsh_login_attempt -lic "$@" 2>/dev/null || true)"
+  if [ -z "$LOGIN_OUTPUT" ]; then
+    LOGIN_OUTPUT="$(dsh_login_attempt -lc "$@" 2>/dev/null || true)"
   fi
+  printf '%s\\n' "$LOGIN_OUTPUT"
+}
+
+dsh_login_attempt() {
+  if [ -n "\${LOGIN_TIMEOUT:-}" ]; then
+    $LOGIN_TIMEOUT env -i HOME="$HOME" PATH="$PATH" TERM=dumb "$LOGIN_SHELL" "$@"
+  else
+    env -i HOME="$HOME" PATH="$PATH" TERM=dumb "$LOGIN_SHELL" "$@"
+  fi
+}
+
+login_shell_node() {
+  LOGIN_NODE="$(dsh_login_env -c 'command -v node' | tail -n 1 || true)"
   case "$LOGIN_NODE" in
-    # An \`if\`, not a bare \`&&\` list: with errexit on, the failing test of a
-    # trailing \`&&\` list aborts the whole script with no output at all. A login
-    # shell answering a stale \`/…/node\` path is exactly that case, and it used to
-    # skip every diagnostic below — the operator saw only a bare non-zero status.
+    # An \`if\`, not a bare \`&&\` list: with errexit on, a failing trailing \`&&\`
+    # test would abort the script before any diagnostic is printed.
     /*/node) if [ -x "$LOGIN_NODE" ]; then PATH="\$(dirname "$LOGIN_NODE"):$PATH"; fi ;;
   esac
 }
@@ -109,37 +109,17 @@ login_shell_node
 # pipefail would abort this script before the Node check runs.
 ${versionSortSnippet('')}
 
-${realPathSnippet('')}
-
 ${nvmBinsSnippet('')}
 
 nvm_node_bin() {
-  # nvm's own directory rule, not a guess: the prelude's fallback used to look only
-  # in $HOME/.nvm, so a host whose nvm lives under XDG_CONFIG_HOME was found by the
-  # installer and missed by this probe.
+# nvm's own directory rule: $NVM_DIR, else $XDG_CONFIG_HOME/nvm, else $HOME/.nvm.
 ${nvmDirSnippet('  ')}
   dsh_nvm_bins | dsh_version_sort | tail -1 || true
 }
 
 if ! command -v node >/dev/null 2>&1; then
-  for candidate in \\
-    "$HOME/.volta/bin" \\
-    "$HOME/.local/share/fnm" \\
-    "$HOME/.bun/bin" \\
-    "$HOME/.asdf/shims" \\
-    "$HOME/.local/share/mise/shims" \\
-    "$HOME/.nix-profile/bin" \\
-    "$HOME/.n/bin" \\
-    "$HOME/.local/bin" \\
-    "/opt/homebrew/bin" \\
-    "/usr/local/bin"; do
-    if [ -d "$candidate" ]; then PATH="$candidate:$PATH"; fi
-  done
   NODE_BIN_DIR="$(nvm_node_bin)"
   if [ -n "$NODE_BIN_DIR" ]; then PATH="$NODE_BIN_DIR:$PATH"; fi
-  if ! command -v node >/dev/null 2>&1 && [ -x "$LOGIN_SHELL" ]; then
-    login_shell_node
-  fi
 fi
 # A version manager can hold a usable Node.js while an older system one answers
 # first. That is exactly the state "install the latest LTS" leaves a host in, so
@@ -179,18 +159,14 @@ export function globalPrefixPrelude(configured?: string): string {
     ? `PREFIX_OUTPUT="$(npm prefix -g 2>/dev/null | tr -d '\\r' | tail -n 1 || true)"
 if [ -z "$PREFIX_OUTPUT" ]; then
   echo "dsh-waypoint: could not read the npm global prefix; 'npm prefix -g' returned nothing" >&2
-  exit ${EXIT.prefixUnreadable}
+  exit ${EXIT.installFailed}
 fi
 DSH_PREFIX="$PREFIX_OUTPUT"`
     : `DSH_PREFIX=${shellPath(trimmed)}`
   return `${resolve}
 DSH_BIN="$DSH_PREFIX/bin/dsh"
-# The directory, or a failure. \`dirname ""\` prints \`.\` and exits 0, so a host
-# where node is not on PATH used to leave \`DSH_NODE_BIN_DIR=.\` here. The
-# bootstrap's own \`command -v node\` check runs before this, so it never saw the
-# damage; the restart script has no such check before the prelude, so its unit
-# and its nohup environment could carry \`PATH=.:…\` — a wrong diagnosis, and the
-# current directory on a service's PATH.
+# The directory, or a failure: \`dirname ""\` prints \`.\` and exits 0, which would
+# put the current directory on a service's PATH.
 DSH_NODE_BIN="$(command -v node 2>/dev/null || true)"
 if [ -z "$DSH_NODE_BIN" ]; then
   echo "dsh-waypoint: node is not on PATH, so the directory that holds it is unknown" >&2
@@ -226,19 +202,13 @@ export DSH_PREFIX DSH_BIN DSH_NODE_BIN_DIR`
 export function pnpmResolutionPrelude(pnpmVersion: string): string {
   return `# Decide how to reach pnpm without disturbing a corepack install.
 DSH_PNPM=""
-# Quoted like every other configured value. It used to be interpolated straight
-# into the double quotes below, which made a version containing a quote render a
-# live command line — six of them — on the remote host.
+# Quoted like every other configured value.
 DSH_PNPM_VERSION=${shellLiteral(pnpmVersion)}
-if [ -f "$DSH_PREFIX/bin/pnpm" ]; then
-  # npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so a
-  # link alone proves nothing; what matters is whether it resolves inside the
-  # prefix. A corepack shim resolves into the Node.js installation instead.
-  DSH_PNPM_TARGET="$(dsh_real_path "$DSH_PREFIX/bin/pnpm")"
-  case "$DSH_PNPM_TARGET" in
-    "$DSH_PREFIX"/*) DSH_PNPM="$DSH_PREFIX/bin/pnpm" ;;
-  esac
+# Step 1: a pnpm that already answers from this prefix is used as it is.
+if [ -x "$DSH_PREFIX/bin/pnpm" ] && "$DSH_PREFIX/bin/pnpm" --version >/dev/null 2>&1; then
+  DSH_PNPM="$DSH_PREFIX/bin/pnpm"
 fi
+# Step 2: a corepack shim owns the name: prepare through corepack, never replace the link.
 if [ -z "$DSH_PNPM" ] && [ -L "$DSH_PREFIX/bin/pnpm" ] && command -v corepack >/dev/null 2>&1; then
   # A corepack shim owns this name. Prepare the version in corepack's own store
   # so the link keeps working for every other project in this account.
@@ -252,17 +222,9 @@ if [ -z "$DSH_PNPM" ]; then
   if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "pnpm@$DSH_PNPM_VERSION"; then
     echo "dsh-waypoint: npm could not install pnpm into $DSH_PREFIX" >&2
     echo "dsh-waypoint: npm writes <prefix>/lib/node_modules and <prefix>/bin, so $DSH_PREFIX must be writable by this account" >&2
-    echo "dsh-waypoint: if it is writable, npm probably refused to replace an existing file there; see the npm error above, or set remoteGlobalPrefix to an empty directory this account owns" >&2
-    # The common cause on hosts that ship corepack: <prefix>/bin/pnpm is a symlink
-    # into corepack, and npm refuses to replace it ("EEXIST: file already exists")
-    # without --force. dsh is never attempted, so this must not report itself as a
-    # dsh failure. Two paths are named because removing the shim costs the account
-    # its corepack setup, and that is not a decision this installer should force.
-    echo "dsh-waypoint: if <prefix>/bin/pnpm or pnpx are corepack shims, either use them:" >&2
-    echo "dsh-waypoint:   corepack prepare \\"pnpm@$DSH_PNPM_VERSION\\" --activate" >&2
-    echo "dsh-waypoint: or remove them and retry:" >&2
-    echo "dsh-waypoint:   rm -f \\"$DSH_PREFIX/bin/pnpm\\" \\"$DSH_PREFIX/bin/pnpx\\"" >&2
-    exit ${EXIT.pnpmMissing}
+    echo "dsh-waypoint: set remoteGlobalPrefix to an empty directory this account owns, or prepare pnpm@$DSH_PNPM_VERSION with corepack" >&2
+    echo "dsh-waypoint: leave corepack's link alone; to install pnpm over it, remove the link only if no other project needs corepack: rm -f \\"$DSH_PREFIX/bin/pnpm\\"" >&2
+    exit ${EXIT.installFailed}
   fi
   DSH_PNPM="$DSH_PREFIX/bin/pnpm"
 fi
@@ -295,17 +257,7 @@ discover_proxy_url() {
   # shell itself comes from the prelude's single resolver, not from a second copy
   # of the fallback chain.
   find_login_shell
-  PROXY_TIMEOUT=""
-  if command -v timeout >/dev/null 2>&1; then
-    PROXY_TIMEOUT="timeout 5"
-  fi
-  read_proxy_env() {
-    if [ -n "$PROXY_TIMEOUT" ]; then
-      $PROXY_TIMEOUT "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    else
-      "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    fi
-  }
+  LOGIN_TIMEOUT="timeout 5"
   proxy_from_env() {
     local proxy_value
     proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTPS_PROXY=//p' -e 's/^https_proxy=//p' | head -n 1)"
@@ -314,16 +266,7 @@ discover_proxy_url() {
     fi
     printf '%s' "$proxy_value"
   }
-  PROXY_ENV="$(read_proxy_env -l -i)"
-  PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -l)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -i)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
+  PROXY_URL="$(proxy_from_env "$(dsh_login_env -c env)")"
 }
 
 if [ -z "$PROXY_URL" ]; then
@@ -360,20 +303,12 @@ fi
  *
  * The file is written **unconditionally and atomically**, and "publish nothing"
  * is expressed as the empty patch list `[]` rather than by removing the file.
- * That invariant is what keeps a host bootable through any interruption:
- *
- * - The systemd unit and the nohup launch name `--patch <file>`, and `dsh`
- *   makes a named overlay compulsory — a missing file aborts startup. Removing
- *   the file therefore has to happen in the same breath as rewriting the
- *   launcher, and it did not: the removal ran at the top of each script, the
- *   launcher was rewritten at the bottom, and every failure in between (npm,
- *   the profile lock, a timeout) left a unit pointing at a file that no longer
- *   existed. `Restart=always` turned that into a restart loop that never
- *   reached the step which would have fixed it.
- * - Writing to a temp file and renaming means a killed run leaves either the
- *   previous overlay or the new one, never a half-written JSON that would fail
- *   to parse at the next boot. `[]` parses as an empty patch list, which is
- *   exactly the behaviour removal was trying to express.
+ * The systemd unit and the nohup launch name `--patch <file>`, and `dsh` makes
+ * a named overlay compulsory — a missing file aborts startup. Remove-only is
+ * therefore never correct: a run that fails between removing and rewriting the
+ * launcher would leave a unit that cannot boot. Writing to a temp file and
+ * renaming means a killed run leaves either the previous overlay or the new
+ * one, never half-written JSON.
  *
  * @param options - overlay text, or nothing to publish (written as `[]`).
  * @returns the shell block; `MODEL_ROUTES_FILE` must already be defined.
@@ -399,12 +334,9 @@ if printf '%s' "$MODEL_ROUTES_B64" | base64 "$DSH_BASE64_FLAG" > "$MODEL_ROUTES_
   mv -f "$MODEL_ROUTES_TMP" "$MODEL_ROUTES_FILE"
   echo "dsh-waypoint: wrote provider overlay"
 else
-  # Reflection, not the only guard: the file is only ever removed by hand now,
-  # so the launcher naming it is who a missing file actually breaks. Refuse the
-  # write — and say so — rather than let the start block run into a boot the
-  # unit will repeat forever.
+  # The previous overlay stays in place; refuse the write before any start.
   rm -f "$MODEL_ROUTES_TMP"
   echo "dsh-waypoint: could not write the provider overlay; the previous one stays in place" >&2
-  exit ${EXIT.overlayWriteFailed}
+  exit ${EXIT.installFailed}
 fi`
 }

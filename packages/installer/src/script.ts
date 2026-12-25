@@ -25,6 +25,8 @@ import { PLUGIN_ADD_TIMEOUT_SECONDS, renderProfileLockGuard } from './profile-lo
 import { shellLiteral, shellPath } from './shell.ts'
 import { renderSystemdUnit, type StartBlockOptions } from './unit.ts'
 import type { BootstrapOptions } from './bootstrap.ts'
+import { remoteEnvironmentOf, type RemoteEnvironment } from './environment.ts'
+import { renderDeploymentSelect, type DeploymentPhase } from './deployment.ts'
 
 /**
  * Refuse a configured value that could break out of the script that carries it.
@@ -50,57 +52,89 @@ export function assertConfigSafe(value: string, field: string): void {
   }
 }
 
-/** Render the complete bootstrap script. */
-export function renderBootstrapScript(options: BootstrapOptions): string {
+/**
+ * Refuse control characters in every value the remote scripts carry.
+ *
+ * `modelRoutes` is deliberately exempt: it is base64-encoded so operator-authored
+ * JSON may contain newlines without reaching the shell as syntax.
+ */
+export function assertRemoteEnvironmentSafe(options: RemoteEnvironment): void {
   assertConfigSafe(options.dshHome, 'dshHome')
   assertConfigSafe(options.profile, 'profile')
   assertConfigSafe(options.dshVersion, 'dshVersion')
-  assertConfigSafe(options.pnpmVersion, 'pnpmVersion')
-  assertConfigSafe(options.agentTarball, 'agentTarball')
   if (options.globalPrefix !== undefined) assertConfigSafe(options.globalPrefix, 'globalPrefix')
   if (options.modelBaseUrl !== undefined) assertConfigSafe(options.modelBaseUrl, 'modelBaseUrl')
   if (options.modelApiKey !== undefined) assertConfigSafe(options.modelApiKey, 'modelApiKey')
-  // `modelRoutes` is deliberately not passed through assertConfigSafe: it is
-  // arbitrary operator-authored YAML/JSON that may legitimately contain
-  // newlines and punctuation, and it never reaches the script as text — it is
-  // base64-encoded into the MODEL_ROUTES_B64 assignment below.
   if (options.proxyUrl !== undefined) assertConfigSafe(options.proxyUrl, 'proxyUrl')
   if (options.noProxy !== undefined) assertConfigSafe(options.noProxy, 'noProxy')
-  const startBlock = renderStartBlock(options)
+}
+
+/** Assignments every rendered script shares: paths, version, port and model environment. */
+export function renderScriptEnvironment(options: RemoteEnvironment): string {
+  // Emit an assignment only where this mode reads it; shellcheck reports an
+  // assignment that no code path consumes, and `none` starts nothing that would
+  // read PORT or the model variables.
+  const starts = options.start !== 'none'
+  const lines = [
+    `DSH_HOME=${shellPath(options.dshHome)}`,
+    ...options.profile === '' ? [] : [`PROFILE=${shellLiteral(options.profile)}`],
+    ...starts ? [`PORT=${shellLiteral(String(options.port))}`] : [],
+    `DSH_VERSION=${shellLiteral(options.dshVersion)}`,
+    ...starts && options.modelBaseUrl !== undefined ? [`MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}`] : [],
+    ...starts && options.modelApiKey !== undefined ? [`MODEL_API_KEY=${shellLiteral(options.modelApiKey)}`] : [],
+    'MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"',
+    'STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"',
+  ]
+  return lines.join('\n') + '\n'
+}
+
+/** One readiness wait for both scripts: a non-empty state file naming a live pid. */
+export function renderAgentWait(): string {
+  return `echo "dsh-waypoint: waiting for agent state"
+i=0
+while [ "$i" -lt 60 ]; do
+  if [ -s "$STATE_FILE" ]; then
+    STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+    if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then break; fi
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+if [ -s "$STATE_FILE" ]; then
+  STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+  if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then
+    echo "dsh-waypoint: agent ready"
+    PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+    echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
+  else
+    echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
+  fi
+else
+  echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
+fi`
+}
+
+/** Indent every non-empty line of a fragment so it can sit inside a shell block. */
+function indent(fragment: string, spaces = '  '): string {
+  return fragment.split('\n').map(line => line === '' ? '' : `${spaces}${line}`).join('\n')
+}
+
+/** Render the complete bootstrap script. */
+export function renderBootstrapScript(options: BootstrapOptions): string {
+  assertRemoteEnvironmentSafe(options)
+  assertConfigSafe(options.pnpmVersion, 'pnpmVersion')
+  assertConfigSafe(options.agentTarball, 'agentTarball')
+  const startBlock = renderStartBlock(options, 'install')
   const minimumNodeVersion = `${minimumNodeFloor().major}.${minimumNodeFloor().minor}.0`
-  // Emitted only where something reads them. shellcheck found these assigned
-  // and unused in some configuration — `PORT` in `remoteStart: none`, the two
-  // model variables when the remote runs on its own credentials, `GLOBAL_PREFIX`
-  // always. An assignment left in place because "another mode reads it" is
-  // exactly the shape that hides a real orphan, so each one is conditional and
-  // `GLOBAL_PREFIX` is gone.
-  //
-  // `PROFILE` is read in every start mode: the profile is where the agent
-  // package is installed, which `none` still does before it declines to start a
-  // process. Omitting it made the generated script fail at `PROFILE_DIR=...`
-  // under `set -u` before the install ran.
-  const profileLine = `PROFILE=${shellLiteral(options.profile)}\n`
-  // `none` starts nothing, so no port is passed to anything. The state-file
-  // readout still prints a port, but it parses it out of `agent.json`.
-  const portLine = options.start === 'none' ? '' : `PORT=${shellLiteral(String(options.port))}\n`
-  const startReadsModel = options.start !== 'none'
-  const modelLines = [
-    options.modelBaseUrl === undefined || !startReadsModel ? '' : `MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}\n`,
-    options.modelApiKey === undefined || !startReadsModel ? '' : `MODEL_API_KEY=${shellLiteral(options.modelApiKey)}\n`,
-  ].join('')
   return `#!/usr/bin/env bash
 # dsh-waypoint installer bootstrap — generated. It carries the model API key in
 # direct-key mode (MODEL_API_KEY below); it never carries the agent's bearer
 # credential, which the local plugin reads from the state file instead.
 set -euo pipefail
-
-DSH_HOME=${shellPath(options.dshHome)}
-${profileLine}${portLine}DSH_VERSION=${shellLiteral(options.dshVersion)}
+${renderScriptEnvironment(options)}
 DSH_UPGRADE=${options.upgrade === true ? '1' : '0'}
 AGENT_TARBALL=${shellLiteral(options.agentTarball)}
-${modelLines}MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
-STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
-WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
+WAIT_FOR_STATE=1
 
 export DSH_HOME
 ${nodePathPrelude({ timeoutShim: true })}
@@ -168,10 +202,8 @@ if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "@deepseek
   echo "dsh-waypoint: npm names the cause in the error above; the two that are not permissions:" >&2
   echo "dsh-waypoint:   ENOTEMPTY  a previous @deepseek-ai/dsh under $DSH_PREFIX/lib/node_modules could not be cleared - remove that directory and retry" >&2
   echo "dsh-waypoint:   anything else  set remoteGlobalPrefix to an empty directory this account owns (npm writes <prefix>/lib/node_modules and <prefix>/bin)" >&2
-  # Installer code install/dsh-missing, shared with the version check below:
-  # both mean "the install did not produce a usable dsh", and the distinction
-  # belongs in the operator-facing stderr rather than in a second code.
-  exit ${EXIT.dshMissing}
+  # Generic install/failed; the stderr lines above name the cause.
+  exit ${EXIT.installFailed}
 fi
 
 # The only sound proof of a usable install is the command answering with the
@@ -186,9 +218,8 @@ if [ "$DSH_ACTUAL" != "$DSH_VERSION" ]; then
   echo "dsh-waypoint: check that node is on PATH for this account and that it satisfies the @deepseek-ai/dsh engines range (found $(node --version 2>/dev/null || echo none))" >&2
   # Echo whatever the command actually printed, so the cause is visible once.
   PATH="$DSH_NODE_BIN_DIR:$PATH" "$DSH_BIN" -V || true
-  # The same install/dsh-missing code as the npm failure above: the install
-  # step ran but did not yield a command that reports the requested version.
-  exit ${EXIT.dshMissing}
+  # Generic install/failed; the stderr lines above name the version mismatch.
+  exit ${EXIT.installFailed}
 fi
 echo "dsh-waypoint: dsh command is $DSH_BIN"
 echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin:\\$PATH\\""
@@ -204,7 +235,7 @@ echo "dsh-waypoint: adding plugin to profile $PROFILE"
 if ! $DSH_PNPM --version >/dev/null 2>&1; then
   echo "dsh-waypoint: pnpm ($DSH_PNPM) is not usable; refusing to run dsh plugin add" >&2
   echo "dsh-waypoint: install pnpm@$DSH_PNPM_VERSION into $DSH_PREFIX, or make $DSH_PNPM runnable (it resolved earlier in this run)" >&2
-  exit ${EXIT.pnpmMissing}
+  exit ${EXIT.installFailed}
 fi
 # \`dsh plugin add\` has no ceiling of its own, and a pnpm that outlives its parent
 # keeps the profile lock for as long as it lingers — which is how three hosts
@@ -229,7 +260,7 @@ if [ "$ADD_STATUS" -eq 124 ]; then
   echo "dsh-waypoint: dsh plugin add did not finish within $PLUGIN_ADD_TIMEOUT seconds" >&2
   echo "dsh-waypoint: the add and everything it started were stopped; the profile lock it held is gone with them" >&2
   echo "dsh-waypoint: retrying is safe. If this repeats, the host is reaching the npm registry slowly" >&2
-  exit ${EXIT.pluginAddTimeout}
+  exit ${EXIT.installFailed}
 fi
 if [ "$ADD_STATUS" -ne 0 ]; then
   exit "$ADD_STATUS"
@@ -237,26 +268,17 @@ fi
 
 echo "dsh-waypoint: starting dsh web"
 ${startBlock}
+if [ "$DEPLOY" = "none" ]; then
+  WAIT_FOR_STATE=0
+fi
 
 if [ "$WAIT_FOR_STATE" -eq 1 ]; then
-  echo "dsh-waypoint: waiting for agent state"
-  i=0
-  while [ "$i" -lt 60 ]; do
-    if [ -s "$STATE_FILE" ]; then break; fi
-    sleep 1
-    i=$((i + 1))
-  done
+${indent(renderAgentWait())}
 fi
 
 echo "dsh-waypoint: installed"
 echo "dsh-waypoint: state file $STATE_FILE"
-if [ "$WAIT_FOR_STATE" -eq 1 ] && [ -s "$STATE_FILE" ]; then
-  echo "dsh-waypoint: agent ready"
-  PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
-  echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
-elif [ "$WAIT_FOR_STATE" -eq 1 ]; then
-  echo "dsh-waypoint: warning: the agent state file is not ready yet; inspect the remote DSH log" >&2
-else
+if [ "$WAIT_FOR_STATE" -ne 1 ]; then
   # remoteStart: none asked for exactly this — nothing was started, so there is
   # no state file to wait for. Calling it a warning would blame the operator for
   # the setting they chose.
@@ -265,13 +287,33 @@ fi
 `
 }
 
-export function renderStartBlock(options: StartBlockOptions): string {
-  if (options.start === 'none') {
-    return 'echo "dsh-waypoint: start mode none; start dsh web yourself"'
-  }
-  if (options.start === 'nohup') {
-    return renderNohup(options)
-  }
+/**
+ * Choose the deployment once, record it, then run exactly that one launcher.
+ *
+ * There is no recovery branch after a failed start: a systemd failure exits
+ * and never creates a second `dsh web`.
+ *
+ * @param options - the environment and the requested mode.
+ * @param phase - install resolves the requested mode; restart follows the record.
+ */
+export function renderStartBlock(options: StartBlockOptions, phase: DeploymentPhase = 'install'): string {
+  const systemd = renderSystemdStart(options)
+  const nohup = renderNohup(options)
+  return `${renderDeploymentSelect({ start: options.start, phase })}
+case "$DEPLOY" in
+  none)
+    echo "dsh-waypoint: start mode none; start dsh web yourself"
+    ;;
+  systemd)
+${systemd}
+    ;;
+  nohup)
+${indent(nohup)}
+    ;;
+esac`
+}
+
+function renderSystemdStart(options: StartBlockOptions): string {
   const unit = renderSystemdUnit(options)
   return `UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"
@@ -281,33 +323,10 @@ ${unit}DSH_WAYPOINT_UNIT
 chmod 600 "$UNIT_DIR/dsh-waypoint-agent.service"
 
 echo "dsh-waypoint: restarting systemd user unit"
-if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; then
-  if systemctl --user enable dsh-waypoint-agent.service >/dev/null 2>&1 \
-    && systemctl --user restart dsh-waypoint-agent.service; then
-    echo "dsh-waypoint: restarted systemd user unit dsh-waypoint-agent.service"
-  else
-    # The unit was enabled before the restart failed, so it can still be
-    # enabled now. Starting nohup on top of it would leave two dsh web processes
-    # writing one agent.json — the state doctor reports as dsh_web_processes.
-    # Withdraw the unit first, and refuse the fallback if it will not stop:
-    # failing this install is better than creating that state.
-    echo "dsh-waypoint: systemd user unit failed; withdrawing it before the nohup fallback" >&2
-    systemctl --user disable --now dsh-waypoint-agent.service >/dev/null 2>&1 || true
-    STOPPED=0
-    for _ in 1 2 3 4 5 6; do
-      if ! systemctl --user is-active dsh-waypoint-agent.service >/dev/null 2>&1; then STOPPED=1; break; fi
-      sleep 1
-    done
-    if [ "$STOPPED" -ne 1 ]; then
-      echo "dsh-waypoint: dsh-waypoint-agent.service is still running; refusing to start a second dsh web" >&2
-      exit ${EXIT.serviceStillRunning}
-    fi
-    ${renderNohup(options)}
-  fi
-else
-  echo "dsh-waypoint: systemd user manager unavailable; falling back to nohup" >&2
-  ${renderNohup(options)}
-fi`
+systemctl --user daemon-reload >/dev/null 2>&1
+systemctl --user enable dsh-waypoint-agent.service >/dev/null 2>&1
+systemctl --user restart dsh-waypoint-agent.service
+echo "dsh-waypoint: restarted systemd user unit dsh-waypoint-agent.service"`
 }
 
 function renderNohup(options: StartBlockOptions): string {
@@ -317,37 +336,9 @@ function renderNohup(options: StartBlockOptions): string {
   const patchArgs = options.modelRoutes === undefined
     ? ''
     : ' --patch "$DSH_HOME/waypoint-agent/model-routes.json"'
-  // The pid file survives a reboot, and pids are recycled: the number it holds
-  // may belong to something else entirely by the time the next install reads it.
-  // Killing that would take out an unrelated process on a shared host, which is
-  // why the command line is checked before the signal. `ps` is not guaranteed
-  // (minimal containers), so a host without it keeps the old behaviour rather
-  // than skipping the stop — a stale agent that keeps running is worse.
-  return `if [ -f "$DSH_HOME/waypoint-agent/web.pid" ]; then
-  OLD_PID="$(cat "$DSH_HOME/waypoint-agent/web.pid" 2>/dev/null || true)"
-  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-    if command -v ps >/dev/null 2>&1; then
-      OLD_CMD="$(ps -p "$OLD_PID" -o comm= 2>/dev/null || true)"
-      case "$OLD_CMD" in
-        *node*|*dsh*)
-          echo "dsh-waypoint: stopping the previous dsh web (pid $OLD_PID)"
-          kill "$OLD_PID" 2>/dev/null || true
-          ;;
-        '')
-          # \`ps\` answered nothing; the pid is alive but unnamed. Stop it: this is
-          # the shape a container without a readable /proc gives, and a running
-          # second agent is the failure this whole block exists to prevent.
-          kill "$OLD_PID" 2>/dev/null || true
-          ;;
-        *)
-          echo "dsh-waypoint: pid $OLD_PID in web.pid is now $OLD_CMD, not dsh; leaving it alone" >&2
-          ;;
-      esac
-    else
-      kill "$OLD_PID" 2>/dev/null || true
-    fi
-  fi
-fi
+  // A leftover nohup process is stopped by stop_deployment (which checks the
+  // command name before signalling) whenever it is on the currently recorded path.
+  return `stop_owned_pid "$DSH_HOME/waypoint-agent/web.pid"
 echo "dsh-waypoint: starting dsh web under nohup"
 # $DSH_NODE_BIN_DIR is explicit because dsh runs under a "#!/usr/bin/env node"
 # shebang, and a non-login SSH session need not have that directory on PATH.
@@ -360,13 +351,8 @@ echo "dsh-waypoint: started dsh web under nohup (pid $(cat "$DSH_HOME/waypoint-a
 /** Render from parsed CLI options; `agentTarball` must be the remote path. */
 export function fromOptions(options: InstallerOptions, agentTarball: string): string {
   return renderBootstrapScript({
-    profile: options.profile,
-    port: options.port,
-    dshHome: options.dshHome,
-    dshVersion: options.dshVersion,
+    ...remoteEnvironmentOf(options),
     pnpmVersion: options.pnpmVersion,
-    start: options.start,
-    ...options.globalPrefix === undefined ? {} : { globalPrefix: options.globalPrefix },
     agentTarball,
   })
 }

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { fromOptions, pnpmResolutionPrelude, renderBootstrapScript, renderSystemdUnit, shellPath } from '../src/bootstrap.ts'
-import { HELP, parseArgs, resolveScpBinary, UsageError } from '../src/options.ts'
-import { parseTarget, scpArgs, sshArgs, type ScpOptions, type SshOptions } from '../src/ssh.ts'
+import { renderDeploymentSelect } from '../src/deployment.ts'
+import { HELP, parseArgs, UsageError } from '../src/options.ts'
+import { parseTarget, sshBaseArgs, type SshOptions } from '../src/ssh.ts'
 
 const baseArgs = ['plan', '--target', 'example-host'] as const
 
@@ -80,52 +81,13 @@ describe('SSH target parsing', () => {
       timeoutMs: 15_000,
       verbose: false,
     }
-    const args = sshArgs(parseTarget('alice@example-host:2222'), options)
+    const args = sshBaseArgs(parseTarget('alice@example-host:2222'), options)
     assert.ok(args.includes('BatchMode=yes'))
     assert.ok(args.includes('StrictHostKeyChecking=accept-new'))
     assert.deepEqual(args.slice(-2), ['-p', '2222'])
   })
-
-  it('builds the scp argv with an upper-case port flag', () => {
-    const options: ScpOptions = {
-      binary: 'scp',
-      strictHostKeyChecking: 'accept-new',
-      verbose: false,
-    }
-    const args = scpArgs(parseTarget('alice@example-host:2222'), options, '/tmp/a.tgz', '/tmp/b.tgz')
-    // scp uses -P while ssh uses -p; mixing them silently uploads to the wrong port.
-    assert.ok(args.includes('-P'))
-    assert.ok(!args.includes('-p'))
-    assert.deepEqual(args.slice(-2), ['/tmp/a.tgz', 'alice@example-host:/tmp/b.tgz'])
-  })
-})
-
-describe('scp binary pairing', () => {
-  it('keeps the bare scp on PATH for a bare ssh', () => {
-    assert.equal(resolveScpBinary('ssh', undefined), 'scp')
-    assert.equal(resolveScpBinary('ssh', ''), 'scp')
-    assert.equal(resolveScpBinary('ssh', '   '), 'scp')
-  })
-
-  it('pairs a custom ssh path with its sibling scp', () => {
-    const binary = resolveScpBinary('/opt/openssh/bin/ssh', undefined)
-    assert.match(binary, /scp$/u)
-    assert.ok(binary.includes('openssh'), `expected the sibling directory, got ${binary}`)
-  })
-
-  it('lets an explicit scp win', () => {
-    assert.equal(resolveScpBinary('/opt/openssh/bin/ssh', '/usr/bin/scp'), '/usr/bin/scp')
-    assert.equal(resolveScpBinary('ssh', '  /usr/bin/scp  '), '/usr/bin/scp')
-  })
-
-  it('exposes the pairing through the parsed options', () => {
-    assert.equal(parseArgs([...baseArgs]).scpBinary, 'scp')
-    assert.equal(parseArgs([...baseArgs, '--scp', '/usr/bin/scp']).scpBinary, '/usr/bin/scp')
-    assert.equal(parseArgs([...baseArgs, '--ssh', '/opt/bin/ssh']).scpBinary, resolveScpBinary('/opt/bin/ssh', undefined))
-  })
-
-  it('documents the flag in help', () => {
-    assert.match(HELP, /--scp/u)
+  it('has no scp flag in help: uploads use the same ssh binary', () => {
+    assert.doesNotMatch(HELP, /--scp/u)
   })
 })
 
@@ -133,16 +95,14 @@ describe('pnpm resolution', () => {
   /** Render just the pnpm prelude the bootstrap splices into the script. */
   const prelude = (): string => pnpmResolutionPrelude('11.21.0')
 
-  it('accepts a pnpm that resolves inside the prefix, including npm\'s own shim', () => {
-    // npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so
-    // "is a symlink" cannot mean corepack. What separates the two is where the
-    // link resolves: inside the prefix, or into the Node.js installation.
+  it('uses an existing pnpm that answers, without following symlinks', () => {
     const block = prelude()
-    assert.match(block, /DSH_PNPM_TARGET="\$\(dsh_real_path "\$DSH_PREFIX\/bin\/pnpm"\)"/)
-    assert.match(block, /case "\$DSH_PNPM_TARGET" in\n\s+"\$DSH_PREFIX"\/\*\) DSH_PNPM="\$DSH_PREFIX\/bin\/pnpm" ;;/)
+    assert.match(block, /\[ -x "\$DSH_PREFIX\/bin\/pnpm" \] && "\$DSH_PREFIX\/bin\/pnpm" --version/)
+    assert.match(block, /DSH_PNPM="\$DSH_PREFIX\/bin\/pnpm"/)
+    assert.doesNotMatch(block, /dsh_real_path|DSH_PNPM_TARGET/u)
   })
 
-  it('uses corepack when the shim resolves outside the prefix', () => {
+  it('uses corepack when an existing bin/pnpm is a symlink', () => {
     // A Node.js distribution points bin/pnpm into corepack. Overwriting it fails
     // with EEXIST, and deleting it would take corepack away from every other
     // project in the account, so the link is left alone and the version is
@@ -158,10 +118,10 @@ describe('pnpm resolution', () => {
     )
   })
 
-  it('still installs pnpm when neither a binary nor corepack is present', () => {
+  it('still installs pnpm when no working pnpm and no corepack link are present', () => {
     const block = prelude()
     assert.match(block, /npm install --global --prefix "\$DSH_PREFIX" --no-audit --no-fund "pnpm@\$DSH_PNPM_VERSION"/)
-    assert.match(block, /exit 25/)
+    assert.match(block, /exit 24/)
     // Both recoveries are named: removing a shim costs the account its corepack
     // setup, so the operator gets the non-destructive option too. The quotes are
     // escaped in the rendered script (`\"`) because they sit inside an `echo`.
@@ -410,23 +370,18 @@ describe('bootstrap rendering', () => {
     assert.match(script, /waypoint-agent\/agent\.json/)
   })
 
-  it('separates a pnpm failure from a dsh install failure', () => {
+  it('reports a pnpm install failure with the generic code and names the recovery', () => {
     const script = fromOptions(parseArgs(baseArgs), '/tmp/agent.tgz')
-    // dsh is installed after pnpm is resolved, so a failed resolution leaves dsh
-    // never attempted. Reporting that as "dsh-missing" sent an operator looking at
-    // the wrong prefix, the wrong Node version and the wrong log line.
     const pnpmBlock = script.slice(
       script.indexOf('# Decide how to reach pnpm'),
       script.indexOf('installing @deepseek-ai/dsh@$DSH_VERSION globally'),
     )
     assert.ok(pnpmBlock.length > 0, 'expected the pnpm resolution block to precede the dsh install')
-    assert.match(pnpmBlock, /exit 25/)
-    assert.doesNotMatch(pnpmBlock, /exit 24/)
-    // The corepack conflict is the common cause for that EEXIST; name both fixes,
-    // because removing a shim costs the account its corepack setup.
-    assert.match(pnpmBlock, /corepack shims/)
-    assert.match(pnpmBlock, /rm -f \\"\$DSH_PREFIX\/bin\/pnpm\\" \\"\$DSH_PREFIX\/bin\/pnpx\\"/)
-    assert.match(pnpmBlock, /corepack prepare \\"pnpm@\$DSH_PNPM_VERSION\\" --activate/)
+    assert.match(pnpmBlock, /exit 24/)
+    assert.doesNotMatch(pnpmBlock, /exit 25/)
+    assert.match(pnpmBlock, /could not install pnpm into/)
+    assert.match(pnpmBlock, /corepack prepare/)
+    assert.match(pnpmBlock, /rm -f \\"\$DSH_PREFIX\/bin\/pnpm\\"/)
   })
 
   it('checks Node.js instead of installing it', () => {
@@ -469,9 +424,12 @@ describe('bootstrap rendering', () => {
     // The nohup path needs node on PATH for dsh's `#!/usr/bin/env node` shebang.
     assert.match(nohup, /PATH="\$DSH_PREFIX\/bin:\$DSH_NODE_BIN_DIR:\$PATH"/)
     assert.doesNotMatch(nohup, /DEEPSEEK_BASE_URL=/)
+    assert.match(nohup, /^DEPLOY_REQUESTED='nohup'$/mu)
     const none = fromOptions(parseArgs(['plan', '--target', 'example-host', '--start', 'none']), '/tmp/agent.tgz')
     assert.match(none, /start mode none/)
-    assert.doesNotMatch(none, /systemctl --user enable/)
+    assert.match(none, /^DEPLOY_REQUESTED='none'$/mu)
+    // The requested mode is the one recorded: none never resolves to systemd.
+    assert.match(none, /^  none\) DEPLOY="none" ;;$/mu)
     // `none` still installs into the profile before it declines to start a
     // process, so the profile name must be assigned in this mode too. Without it
     // `PROFILE_DIR="$DSH_HOME/profiles/$PROFILE"` aborts under `set -u` before
@@ -481,25 +439,22 @@ describe('bootstrap rendering', () => {
     assert.doesNotMatch(none, /^PORT=/mu)
     const systemd = fromOptions(options, '/tmp/agent.tgz')
     assert.match(systemd, /systemctl --user restart dsh-waypoint-agent\.service/)
+    assert.match(systemd, /^DEPLOY_REQUESTED='systemd'$/mu)
+    // A failed systemd start exits; it never withdraws and falls back to nohup.
+    assert.doesNotMatch(systemd, /withdrawing it before the nohup fallback/)
+    assert.doesNotMatch(systemd, /falling back to nohup/)
   })
 
-  it('checks the pid in web.pid before killing it', () => {
-    // `web.pid` outlives a reboot, and pids are recycled, so the number in it may
-    // name something else by the next install. The old code sent SIGTERM to
-    // whatever held the number and hid the outcome behind `|| true` — on a shared
-    // host that is an unrelated process, silently killed.
+  it('checks the pid in web.pid before stopping a previous nohup process', () => {
     const nohup = fromOptions(parseArgs(['plan', '--target', 'example-host', '--start', 'nohup']), '/tmp/agent.tgz')
-    assert.match(nohup, /kill -0 "\$OLD_PID"/u, 'the pid has to be alive before anything is signalled')
-    assert.match(nohup, /ps -p "\$OLD_PID" -o comm=/u, 'and its command line has to match')
-    // The two answers: a node/dsh process is stopped, anything else is named and
-    // left running.
-    assert.match(nohup, /stopping the previous dsh web/u)
-    assert.match(nohup, /is now .*, not dsh; leaving it alone/u)
-    // A host without `ps` keeps the old behaviour rather than skipping the stop:
-    // a stale agent still running is the worse failure.
-    assert.match(nohup, /if command -v ps >\/dev\/null 2>&1; then/u)
-    // The unguarded form must not come back.
-    assert.doesNotMatch(nohup, /^  kill "\$\(cat "\$DSH_HOME\/waypoint-agent\/web\.pid"\)"/mu)
+    assert.match(nohup, /stop_owned_pid "\$DSH_HOME\/waypoint-agent\/web\.pid"/u)
+    const helpers = renderDeploymentSelect({ start: 'nohup', phase: 'install' })
+    assert.match(helpers, /kill -0 "\$OWNED_PID"/u, 'the pid has to be alive before anything is signalled')
+    assert.match(helpers, /ps -p "\$OWNED_PID" -o comm=/u, 'and its command name has to match')
+    assert.match(helpers, /\*node\*\|\*dsh\*/u)
+    assert.match(helpers, /not dsh; leaving it alone/u)
+    assert.match(helpers, /if command -v ps >\/dev\/null 2>&1; then/u)
+    assert.doesNotMatch(helpers, /kill "\$\(cat/u)
   })
 
   it('expands tilde paths only at remote runtime', () => {

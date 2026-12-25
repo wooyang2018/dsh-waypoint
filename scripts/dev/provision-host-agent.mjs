@@ -58,7 +58,6 @@ const result = await provisionRemoteAgent({
   target,
   agentTarballPath,
   sshBinary: 'ssh',
-  scpBinary: 'scp',
   strictHostKeyChecking: 'accept-new',
   profile,
   port: 0,

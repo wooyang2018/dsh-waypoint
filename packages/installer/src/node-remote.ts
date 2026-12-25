@@ -15,6 +15,7 @@ import {
   renderNodeProbeScript,
   type RemoteNodeStatus,
 } from './node.ts'
+import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemote, runRemoteScript, type ParsedTarget, type SshOptions } from './ssh.ts'
 
 /** Read the remote Node.js state without changing anything. */
@@ -47,29 +48,22 @@ export async function installRemoteNode(
   options: SshOptions,
   onLine?: (line: string) => void,
 ): Promise<NodeInstallResult> {
-  let stdout = ''
-  let stderr = ''
+  const emitLines = createLineEmitter(onLine)
+  let stdOut: string
   try {
     const result = await runRemoteScript(target, renderNodeInstallScript(), {
       ...options,
       // A cold nvm install downloads nvm and a ~30 MB Node.js tarball.
       timeoutMs: Math.max(options.timeoutMs, 600_000),
-      onOutput: (stream, chunk) => {
-        if (stream === 'stdout') stdout += chunk
-        else stderr += chunk
-        for (const line of chunk.split(/\r?\n/u)) {
-          const trimmed = line.trim()
-          if (trimmed !== '') onLine?.(trimmed)
-        }
-      },
+      onOutput: emitLines,
     })
-    stdout = result.stdout === '' ? stdout : result.stdout
-    stderr = result.stderr === '' ? stderr : result.stderr
+    stdOut = result.stdout
   } catch (error) {
-    throw nodeFailureFrom(error, stderr)
+    const stderr = (error as { result?: { stderr?: unknown } } | null)?.result?.stderr
+    throw nodeFailureFrom(error, typeof stderr === 'string' ? stderr : '')
   }
-  const version = /dsh-waypoint: node ready \((v[^\s)]+)\)/u.exec(stdout)?.[1]
-  const nodePath = /dsh-waypoint: node path (\/\S+)/u.exec(stdout)?.[1]
+  const version = /dsh-waypoint: node ready \((v[^\s)]+)\)/u.exec(stdOut)?.[1]
+  const nodePath = /dsh-waypoint: node path (\/\S+)/u.exec(stdOut)?.[1]
   if (version === undefined || nodePath === undefined) {
     throw new NodeProvisionError(
       'node/verify-failed',
@@ -77,7 +71,7 @@ export async function installRemoteNode(
       { cause: undefined },
     )
   }
-  return { version, nodePath, output: stdout }
+  return { version, nodePath, output: stdOut }
 }
 
 /**

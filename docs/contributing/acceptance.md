@@ -35,7 +35,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 |---|---|
 | profile 是用 `npm install` 装的 | 每次会话 **resume** 都失败：`prompt section "deployment:persona-prefix" is already registered` |
 | 两个 `dsh web` 共用一个 `DSH_HOME` | `agent.json` 记着一个主人刚退出的端口；主机「反复掉线」 |
-| 磁盘上有 `systemd --user` unit 但没有 user bus | 部署已经静默回落到了 `nohup`，那个 unit 不是真正在跑的东西——重启必须按 `nohup` 走 |
+| 磁盘上有 `systemd --user` unit 但没有 user bus | 实际部署是 `nohup`（安装开始时就选定并记录在 `$DSH_HOME/waypoint-agent/deployment`），那个 unit 不是真正在跑的东西——重启按记录的 `nohup` 走 |
 
 这一层最早开发时对着的那台主机同时处在其中两种状态：三个 `dsh web` 进程，以及一份刚被将死进程覆盖成 `port: null` 的 `agent.json`。所以认证不是讲究——它在每个场景之前都跑，它的失败被报成 `environment-invalid` 而不是一个失败的检查。
 
@@ -128,7 +128,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有已连接主机时侧栏 `+` 仍打开创建对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected`。**它跑在自己的一次性远端 home 上**（`remoteDshHome` 指到 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署）：每台可达测试主机上的生产 `~/.dsh` 都由一个桌面客户端管着，它在故障杀掉 agent 之后立刻按自己的 bundle 重连，故障场景在那上面测不了重启 |
 | `host-restart-graceful` | `host` | 同一个恢复走**优雅停机**这条路：`SIGTERM` 让 agent 写下 `port: null` / `stoppedAt` 的退出注记，插件把它读成 `agent/stopped` 并**重启**远端，而不是当成没装过而重装。`agentVersionUnchanged` 与 `pidChanged` 一起断言：进程换了、构建没换。同样跑在自己的一次性 home 上 |
-| `host-plugin-lock-reclaim` | `host` | 一台被 profile 锁卡住的主机在连接时**自己**恢复：`fault.wedge-plugin-lock` 用一个名叫 `pnpm` 的停摆进程握住 `profiles/web/package.json.lock` 并把锁与 `run.json` 一起推老 30 分钟，断开再连接之后锁与持有者都不在了，主机回到 `connected`。这是这条可回收规则唯一能被证明的地方——它需要真实进程与真实 mtime |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |

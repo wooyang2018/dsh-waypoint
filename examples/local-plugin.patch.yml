@@ -12,7 +12,6 @@
     stateDir: ''
     sshBinary: ssh
     # Empty pairs scp with sshBinary.
-    scpBinary: ''
     # Empty means ~/.ssh/config.
     sshConfigPath: ''
     remoteStateFile: ''

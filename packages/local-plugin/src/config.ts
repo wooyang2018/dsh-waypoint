@@ -15,8 +15,6 @@ export interface Config {
   readonly stateDir?: string
   /** SSH executable. */
   readonly sshBinary?: string
-  /** scp binary for uploads; empty pairs it with `sshBinary`. */
-  readonly scpBinary?: string
   /** SSH client config to scan; empty means `~/.ssh/config`. */
   readonly sshConfigPath?: string
   /** Remote discovery document path; empty derives from `remoteDshHome`. */
@@ -125,7 +123,6 @@ export interface Config {
  */
 export const CONFIG_DEFAULTS = {
   sshBinary: 'ssh',
-  scpBinary: '',
   probeTimeoutMs: 10_000,
   connectTimeoutMs: 15_000,
   healthIntervalMs: 15_000,
@@ -161,7 +158,6 @@ export const CONFIG_DEFAULTS = {
 export const Config: z<Config> = z.object({
   stateDir: z.string().default(''),
   sshBinary: z.string().default(CONFIG_DEFAULTS.sshBinary),
-  scpBinary: z.string().default(CONFIG_DEFAULTS.scpBinary),
   sshConfigPath: z.string().default(''),
   remoteStateFile: z.string().default(''),
   probeTimeoutMs: z.number().min(1_000).max(120_000).default(CONFIG_DEFAULTS.probeTimeoutMs),
@@ -203,8 +199,6 @@ export type RemoteStartMode = 'systemd' | 'nohup' | 'none'
 export interface ResolvedConfig {
   readonly stateDir: string
   readonly sshBinary: string
-  /** scp binary for uploads; empty means "pair with sshBinary". */
-  readonly scpBinary: string
   /** Absolute SSH client config to scan, or null for `~/.ssh/config`. */
   readonly sshConfigPath: string | null
   readonly remoteStateFile: string
@@ -307,7 +301,6 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
   return {
     stateDir: resolveLocalPath(config.stateDir ?? '', resolveDshHome(env)),
     sshBinary: (config.sshBinary ?? CONFIG_DEFAULTS.sshBinary).trim() || CONFIG_DEFAULTS.sshBinary,
-    scpBinary: (config.scpBinary ?? CONFIG_DEFAULTS.scpBinary).trim(),
     sshConfigPath: configuredSshConfig === '' ? null : resolveHomePath(configuredSshConfig, env),
     remoteStateFile: configuredStateFile === ''
       ? joinRemotePath(remoteDshHome, 'waypoint-agent/agent.json')

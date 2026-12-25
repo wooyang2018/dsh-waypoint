@@ -4,35 +4,22 @@
  * @module @dsh-waypoint/installer/options
  */
 
-import { dirname, sep } from 'node:path'
 import { MINIMUM_NODE_VERSION } from './node-runtime.ts'
+import type { RemoteEnvironment, StartMode } from './environment.ts'
 
 /** Supported subcommands. */
 export type Command = 'install' | 'plan' | 'doctor' | 'discover' | 'tunnel' | 'pack' | 'help'
 
-/** How the remote DSH Web host is supervised after installation. */
-export type StartMode = 'systemd' | 'nohup' | 'none'
+export type { RemoteEnvironment, StartMode }
 
 /** Fully resolved CLI options. */
-export interface InstallerOptions {
+export interface InstallerOptions extends RemoteEnvironment {
   readonly command: Command
   readonly target: string | undefined
-  readonly profile: string
-  readonly port: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
-  /**
-   * npm global prefix that owns the remote `dsh` command.
-   *
-   * Empty asks npm (`npm prefix -g`); there is no second candidate location.
-   */
   readonly globalPrefix: string
-  readonly start: StartMode
   readonly agentTarball: string | undefined
   readonly sshBinary: string
-  /** scp binary used to upload the agent tarball; paired with {@link sshBinary}. */
-  readonly scpBinary: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
   readonly timeoutMs: number
   readonly json: boolean
@@ -61,7 +48,6 @@ export function parseArgs(argv: readonly string[]): InstallerOptions {
   let start: StartMode = 'systemd'
   let agentTarball: string | undefined
   let sshBinary = 'ssh'
-  let scpBinary: string | undefined
   let strict: InstallerOptions['strictHostKeyChecking'] = 'accept-new'
   let timeoutMs = 30_000
   let json = false
@@ -127,9 +113,6 @@ export function parseArgs(argv: readonly string[]): InstallerOptions {
       case '--ssh':
         sshBinary = value()
         break
-      case '--scp':
-        scpBinary = value()
-        break
       case '--strict-host-key-checking':
         strict = parseStrict(value())
         break
@@ -169,25 +152,11 @@ export function parseArgs(argv: readonly string[]): InstallerOptions {
     start,
     agentTarball,
     sshBinary,
-    scpBinary: resolveScpBinary(sshBinary, scpBinary),
     strictHostKeyChecking: strict,
     timeoutMs,
     json,
     verbose,
   }
-}
-
-/**
- * Pair scp with the ssh binary the caller chose.
- *
- * An explicit `--scp` always wins. Otherwise a bare `ssh` keeps the bare `scp`
- * on PATH, and a path such as `/opt/bin/ssh` is paired with its sibling so a
- * custom OpenSSH build uploads with the matching scp instead of the system one.
- */
-export function resolveScpBinary(sshBinary: string, explicit: string | undefined): string {
-  if (explicit !== undefined && explicit.trim() !== '') return explicit.trim()
-  if (!sshBinary.includes('/') && !sshBinary.includes('\\')) return 'scp'
-  return `${dirname(sshBinary)}${sep}scp`
 }
 
 function parseInteger(raw: string, flag: string, min: number, max: number): number {
@@ -257,7 +226,6 @@ Options:
   --no-start               Same as --start none
   --agent-tarball          Use an existing dsh-waypoint-agent .tgz
   --ssh                    SSH binary (default: ssh)
-  --scp                    scp binary (default: scp beside --ssh)
   --strict-host-key-checking  yes | no | ask | accept-new (default: accept-new)
   --timeout-ms             SSH command timeout (default: 30000)
   --json                   Machine-readable output where supported

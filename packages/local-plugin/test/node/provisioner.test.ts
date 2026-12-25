@@ -96,15 +96,12 @@ describe('installer failure surfacing', () => {
     assert.equal(keyFor(21), 'error.agentInstallNodeMissing')
     assert.equal(keyFor(22), 'error.agentInstallNodeOutdated')
     assert.equal(keyFor(23), 'error.agentInstallNoNpm')
-    assert.equal(keyFor(25), 'error.agentInstallNoPnpm')
-    assert.equal(keyFor(24), 'error.agentInstallDshMissing')
     assert.equal(keyFor(29), 'error.agentInstallProfileLocked')
-    // 29 and 32 are adjacent faults with opposite advice: 29 is another run's
-    // lock, which no retry clears; 32 is our own add timing out, after which a
-    // retry is exactly right. Sharing one message would send the operator to fix
-    // a lock that `timeout` already removed.
-    assert.equal(keyFor(32), 'error.agentInstallPluginAddTimeout')
-    assert.notEqual(keyFor(29), keyFor(32))
+    assert.equal(keyFor(30), 'error.agentRuntimeMissing')
+    // Everything else the bootstrap reports is generic: the stderr tail names it.
+    assert.equal(keyFor(24), 'error.agentInstallFailed')
+    assert.equal(keyFor(25), 'error.agentInstallFailed')
+    assert.equal(keyFor(32), 'error.agentInstallFailed')
   })
 
   it('keeps the generic message for anything unmapped', () => {
@@ -128,13 +125,14 @@ describe('permanent install failures', () => {
     }
   })
 
-  it('keeps retrying the causes that do clear', () => {
-    // A corepack EEXIST someone removes by hand, a network failure, and a
-    // profile lock whose holder the operator ends: all are transient from the
-    // plugin's point of view.
-    for (const exit of [24, 25, 29]) {
-      assert.equal(isPermanentInstallFailure(installerErrorForExit(exit)), false, `exit ${String(exit)}`)
-    }
+  it('stops retrying when another process holds the profile lock', () => {
+    assert.equal(isPermanentInstallFailure(installerErrorForExit(29)), true)
+  })
+
+  it('keeps retrying transient failures and the generic install code', () => {
+    // Network failures clear on their own; install/failed is the generic code
+    // whose stderr names whether a retry can help.
+    assert.equal(isPermanentInstallFailure(installerErrorForExit(24)), false)
     assert.equal(isPermanentInstallFailure(new Error('ssh: connection refused')), false)
     assert.equal(isPermanentInstallFailure(installerErrorForExit(7)), false)
   })
@@ -171,7 +169,7 @@ describe('permanent install failures', () => {
     assert.equal(isPermanentInstallFailure(wrapped), true)
 
     const wrappedTransient = new LocalError('agent/unavailable', 'boom', {
-      details: { installerCode: 'install/dsh-missing' },
+      details: { installerCode: 'install/failed' },
       retryable: true,
     })
     assert.equal(isPermanentInstallFailure(wrappedTransient), false)
@@ -180,20 +178,16 @@ describe('permanent install failures', () => {
   it('sees a permanent code through the structural check the double-load path needs', () => {
     // `instanceof InstallerError` fails when the installer is loaded twice (source
     // and built bundle), so `installerCodeOf` falls back to reading the property.
-    // That fallback used to consult a hand-written list of eight codes while the
-    // installer defines ten: `install/service-still-running` is in
-    // `PERMANENT_INSTALL_CODES`, so a double-loaded failure reporting it read as
-    // transient and the bootstrap re-ran forever against a unit that cannot stop.
     // Built as a plain object for exactly that reason — no prototype link.
-    const doubleLoaded = { installerCode: 'install/service-still-running' }
-    assert.equal(installerCodeOf(doubleLoaded), 'install/service-still-running')
+    const doubleLoaded = { installerCode: 'install/profile-locked' }
+    assert.equal(installerCodeOf(doubleLoaded), 'install/profile-locked')
     assert.equal(isPermanentInstallFailure(doubleLoaded), true)
 
-    // The other code the list missed is not permanent, but it still has to survive
-    // the structural check, or its card falls back to the generic install text.
-    const overlay = { installerCode: 'install/overlay-write-failed' }
-    assert.equal(installerCodeOf(overlay), 'install/overlay-write-failed')
-    assert.equal(isPermanentInstallFailure(overlay), false)
+    // A generic failure still has to survive the structural check, or its card
+    // falls back to whatever wrapper text the caller supplied.
+    const generic = { installerCode: 'install/failed' }
+    assert.equal(installerCodeOf(generic), 'install/failed')
+    assert.equal(isPermanentInstallFailure(generic), false)
   })
 
   it('ignores a wrapped code that is not a known installer code', () => {
@@ -210,9 +204,4 @@ describe('permanent install failures', () => {
     assert.equal(isPermanentInstallFailure(nulled), false)
   })
 
-  it('stops retrying when the systemd unit would not stop', () => {
-    // The fallback refused to start a second `dsh web`; retrying runs the same
-    // commands against the same stuck unit.
-    assert.equal(isPermanentInstallFailure(installerErrorForExit(28)), true)
-  })
 })

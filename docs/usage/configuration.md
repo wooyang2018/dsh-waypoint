@@ -59,7 +59,6 @@
 |---|---|---|---|
 | `stateDir` | `''` → `$DSH_HOME/waypoint` | 本地状态目录：`hosts.json`、`mirrors.json`、`mirror-windows.json`、`preferences.json` 都在这儿 | 多个 DSH profile 共用一份主机记录时；或要把状态放到加密卷上 |
 | `sshBinary` | `ssh` | SSH 可执行文件 | PATH 上的 `ssh` 是包装脚本、或需要指定绝对路径时 |
-| `scpBinary` | `''` | 上传用的 scp；空表示与 `sshBinary` 配对（`/usr/bin/ssh` → `/usr/bin/scp`） | 同上，且 ssh 与 scp 不在同一目录时 |
 | `sshConfigPath` | `''` → `~/.ssh/config` | 发现流程扫描的 SSH 客户端配置 | 用 `Include` 拆分配置、或想只扫一份精简列表时 |
 | `remoteStateFile` | `''` → `<remoteDshHome>/waypoint-agent/agent.json` | 远端发现文档的路径 | 远端 `DSH_HOME` 与默认不同、却又不便改 `remoteDshHome` 时 |
 
@@ -101,11 +100,11 @@
 
 `remoteStart` 的三个值差别很实际：
 
-- `systemd` 装一个 `dsh-waypoint-agent.service` 用户单元，于是 `journalctl --user -u dsh-waypoint-agent` 是日志来源、进程由系统监督（`Restart=always` 会在几秒内重启被 kill 的进程）。主机上没有可达的 systemd user manager 时（容器最常见），安装自己降级成 `nohup`。
+- `systemd` 装一个 `dsh-waypoint-agent.service` 用户单元，于是 `journalctl --user -u dsh-waypoint-agent` 是日志来源、进程由系统监督（`Restart=always` 会在几秒内重启被 kill 的进程）。主机上没有可达的 systemd user manager 时（容器最常见），**安装开始时**就选定 `nohup` 并记录实际部署，不再在 unit 启动失败后再降级。
 - `nohup` 写 `web.pid` 并靠它管理，日志进 `$DSH_HOME/waypoint-agent/web.log`。
 - `none` 表示谁也不启动，插件只负责把 agent 装好。
 
-**Restart remote DSH 三种模式下都可用的**：它按主机实际的部署重启（`systemd` 重写并重启那个单元，`nohup` 重跑启动命令），只是 `none` 下没有可重启的进程——那种部署由别的机制监督，重启按钮等不到状态文件，会报超时并让你手工处理。
+安装与重启都选定一次部署方式，并把请求模式与实际模式记录在 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。**Restart remote DSH** 按记录（或旧安装的活跃单元/`web.pid`）重启，不重新探测；请求从 `systemd` 改为 `nohup`（或反向）时，重启会先停止原路径并确认它停下，停不下就失败，不会同时起两个 `dsh web`。`none` 下没有可重启的进程——那种部署由别的机制监督，安装/重启都不等待状态文件；若记录显示主机本来由 systemd 或 nohup 监督而后改为 `none`，会先停掉它再报告未启动。
 
 `autoProvision: false` 的语义常被读反：它不是"不装任何东西"，而是"发现不到就不管"。一次已经成功的安装仍然会被 **Reinstall remote agent** 替换——那个按钮是显式的。
 
@@ -215,7 +214,7 @@
 | 镜像更新太慢 | `mirrorPollMs` | 对账频率跟着变（`max(5s, ×4)`） |
 | 镜像更新太费 | `mirrorPollMs`（上调） | 一场很长的对话会让轮询次数线性增长 |
 | npm 前缀写不进去 | `remoteGlobalPrefix` | 没有回退位置 |
-| 远端没有 systemd | `remoteStart: nohup` | 安装自己也会降级到这里；重启照样可用，只是没有 systemd 的日志与自动拉起 |
+| 远端没有 systemd | `remoteStart: nohup` | 默认 `systemd` 在安装开始时也会选 `nohup` 并记录；重启按记录走，只是没有 systemd 的日志与自动拉起 |
 | key 不想上远端 | `credentialProxy: true` | 只是种子；已选过来源的主机不受影响 |
 | 远端菜单是空的 | `mirrorRemoteCatalog` | 先确认 agent 广告 `session.catalog` |
 | 长跑命令总是超时 | `mirrorCommandTimeoutMs` | 超时不代表命令没跑 |

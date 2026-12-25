@@ -13,8 +13,8 @@
  * - `shell.ts` — `shellLiteral`, `shellPath`.
  * - `unit.ts` — `StartBlockOptions`, `renderSystemdUnit`.
  * - `prelude.ts` — the five preludes spliced into the front of a script.
- * - `profile-lock.ts` — the guard that reclaims a wedged profile lock and then
- *   waits on a live one for a bounded time.
+ * - `profile-lock.ts` — the guard that clears a dead profile lock, reports a
+ *   live holder, and drops a stale plugin-manager run record.
  * - `script.ts` — `assertConfigSafe`, `renderBootstrapScript`, `renderStartBlock`.
  *
  * The rendered text is byte-for-byte significant: a template string that loses a
@@ -27,52 +27,26 @@
  * assigned to `MODEL_API_KEY` so the systemd unit or nohup environment can
  * carry it. In credential-proxy mode that variable is empty and only a
  * per-host proxy token travels. A caller that prints the rendered script to a
- * shared log therefore prints the key — which is why `commands.ts` no longer
+ * shared log therefore prints the key — which is why `commands.ts` never
  * echoes it.
  *
  * @module @dsh-waypoint/installer/bootstrap
  */
 
-import type { StartMode } from './options.ts'
+import type { RemoteEnvironment } from './environment.ts'
 
 /** Options needed by the renderer. */
-export interface BootstrapOptions {
+export interface BootstrapOptions extends RemoteEnvironment {
   readonly profile: string
-  readonly port: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
   /** Stop the running service and drop its state before reinstalling. */
   readonly upgrade?: boolean
-  /**
-   * npm global prefix that owns the remote `dsh` command.
-   *
-   * Empty means "ask npm": `npm prefix -g` is the only other source. There is
-   * deliberately no fallback location — an unwritable prefix must fail loudly
-   * instead of installing DSH somewhere the operator will not find it later.
-   */
-  readonly globalPrefix?: string
-  readonly start: StartMode
   readonly agentTarball: string
-  /** Remote DSH model endpoint; the local credential proxy URL when proxying. */
-  readonly modelBaseUrl?: string
-  /** Placeholder key for the local credential proxy; never the real key. */
-  readonly modelApiKey?: string
-  /**
-   * Profile overlay publishing this machine's provider list on the remote.
-   *
-   * Written beside the agent state and passed to `dsh web` as `--patch`, so the
-   * remote offers the providers this machine runs while every request still
-   * comes back over the tunnel. Absent leaves the remote's own catalog alone.
-   */
-  readonly modelRoutes?: string
-  /** HTTP(S) proxy used by the remote installer. */
-  readonly proxyUrl?: string
-  /** Comma-separated proxy bypass list. */
-  readonly noProxy?: string
 }
 
-export { shellLiteral, shellPath } from './shell.ts'
+export type { RemoteEnvironment, StartMode } from './environment.ts'
+export { remoteEnvironmentOf } from './environment.ts'
+export { displayHomePath, shellLiteral, shellPath } from './shell.ts'
 export { renderSystemdUnit } from './unit.ts'
 export type { StartBlockOptions } from './unit.ts'
 export {
@@ -82,13 +56,16 @@ export {
   renderModelRoutesBlock,
   renderProxyEnvBlock,
 } from './prelude.ts'
-export { assertConfigSafe, fromOptions, renderBootstrapScript, renderStartBlock } from './script.ts'
+export {
+  assertConfigSafe,
+  assertRemoteEnvironmentSafe,
+  fromOptions,
+  renderAgentWait,
+  renderBootstrapScript,
+  renderScriptEnvironment,
+  renderStartBlock,
+} from './script.ts'
 export {
   PLUGIN_ADD_TIMEOUT_SECONDS,
-  PROFILE_LOCK_WAIT_SECONDS,
   renderProfileLockGuard,
-  STALE_LOCK_CPU_SAMPLE_SECONDS,
-  STALE_LOCK_MINUTES,
-  STALE_LOCK_TERM_GRACE_SECONDS,
 } from './profile-lock.ts'
-export type { ProfileLockGuardOptions } from './profile-lock.ts'

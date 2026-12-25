@@ -45,10 +45,7 @@ describe('remote node probe', () => {
       'node_minimum=',
       'npm=',
       'login_shell=',
-      'nvm_dir=',
-      'nvm_installed=',
       'downloader=',
-      'git=',
       'platform_supported=',
     ]) {
       assert.ok(script.includes(`echo "${key}`), `probe does not report ${key}`)
@@ -65,12 +62,10 @@ describe('remote node probe', () => {
   })
 
   it('resolves NVM_DIR the way nvm does, not by guessing a path', () => {
-    // nvm writes $XDG_CONFIG_HOME/nvm when that is set and $HOME/.nvm otherwise.
-    // Guessing $HOME/.config/nvm whenever XDG is unset would inspect a directory
-    // nvm never uses, and then reinstall nvm on a host that already had it.
-    assert.match(script, /XDG_CONFIG_HOME/u)
-    assert.match(script, /NVM_DIR="\$HOME\/\.nvm"/u)
-    assert.doesNotMatch(script, /\.config\/nvm/u)
+    // The probe no longer reports nvm fields at all: the polled status only
+    // carries what the action consumes (node/npm/shell/downloader/platform).
+    assert.doesNotMatch(script, /nvm_dir=/u)
+    assert.doesNotMatch(script, /nvm_installed=/u)
   })
 
   it('does not abort on the first missing command', () => {
@@ -119,19 +114,10 @@ describe('remote node install', () => {
   })
 
   it('never deletes a directory that may hold installed Node versions', () => {
-    // `rm -rf "$NVM_DIR"` would take versions/ with it, which is the difference
-    // between repairing a host and wiping the runtime it was using. The check
-    // reads command lines, not comments: the script explains the hazard in one.
-    const commands = script
-      .split(/\r?\n/u)
-      .map(line => line.trim())
-      .filter(line => !line.startsWith('#'))
-    assert.equal(
-      commands.some(line => /^rm -rf "\$NVM_DIR"(\s|$)/u.test(line)),
-      false,
-      `a bare rm -rf "$NVM_DIR" survives: ${commands.filter(line => line.includes('NVM_DIR"')).join(' | ')}`,
-    )
-    assert.ok(commands.some(line => /rm -rf "\$NVM_DIR\.dsh-waypoint-tmp"/u.test(line)))
+    assert.equal(script.includes('rm -rf "$NVM_DIR"'), false, 'never remove the nvm directory that holds installed versions')
+    assert.match(script, /install_nvm_script/u)
+    assert.doesNotMatch(script, /\bgit clone\b/u)
+    assert.equal(/install_nvm_git/u.test(script), false, 'only the official install.sh path remains')
   })
 
   it('avoids set -e, which nvm documents as a known incompatibility', () => {
@@ -140,7 +126,8 @@ describe('remote node install', () => {
   })
 
   it('checks failures explicitly instead of relying on errexit', () => {
-    assert.match(script, /if ! git clone/u)
+    assert.match(script, /if ! curl -fsSL/u)
+    assert.match(script, /if ! wget -q -O/u)
     assert.match(script, /nvm install --lts \|\|/u)
     assert.match(script, /exit 3/u)
     assert.match(script, /exit 4/u)
@@ -156,15 +143,15 @@ describe('remote node install', () => {
     const unameAt = script.indexOf('uname -s')
     const hasCommandAt = script.indexOf('has_command uname')
     assert.ok(hasCommandAt >= 0 && hasCommandAt < unameAt, 'the PATH check must precede the platform check')
-    const platformCase = script.slice(0, script.indexOf('has_command git'))
+    const platformCase = script.slice(0, script.indexOf('has_command curl'))
     assert.match(platformCase, /uname -s/u)
     assert.match(platformCase, /exit 3/u)
-    assert.doesNotMatch(platformCase, /git clone|install\.sh/u)
+    assert.doesNotMatch(platformCase, /install\.sh/u)
   })
 
   it('pins the nvm release instead of tracking a branch', () => {
+    assert.match(script, /v\$DSH_WAYPOINT_NVM_VERSION\/install\.sh/u)
     assert.doesNotMatch(script, /--branch\s+(master|HEAD)/u)
-    assert.match(script, new RegExp(`--branch "v\\$DSH_WAYPOINT_NVM_VERSION"`, 'u'))
   })
 
   it('verifies the installed runtime against the shared minimum', () => {
@@ -183,11 +170,7 @@ describe('probe parsing', () => {
       'node_minimum=v22.19.0',
       'npm=yes',
       'login_shell=/bin/bash',
-      'nvm_dir=/home/a/.nvm',
-      'nvm_installed=yes',
-      'nvm_node_version=v22.19.0',
       'downloader=curl',
-      'git=yes',
       'platform_supported=yes',
       '',
     ].join('\n'))
@@ -195,9 +178,8 @@ describe('probe parsing', () => {
     assert.equal(status.version, 'v22.19.0')
     assert.equal(status.satisfied, true)
     assert.equal(status.hasNpm, true)
-    assert.equal(status.nvmInstalled, true)
     assert.equal(status.downloader, 'curl')
-    assert.equal(status.hasGit, true)
+    assert.equal('nvmInstalled' in status, false, 'nvm fields are no longer part of the status')
   })
 
   it('falls back safely when the host answered nothing', () => {
@@ -206,5 +188,6 @@ describe('probe parsing', () => {
     assert.equal(status.satisfied, false)
     assert.equal(status.version, '')
     assert.equal(status.downloader, 'none')
+    assert.equal(status.supported, false, 'hosts that answered nothing are not supported')
   })
 })
