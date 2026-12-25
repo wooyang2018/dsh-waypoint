@@ -120,7 +120,7 @@ describe('pnpm resolution', () => {
   it('still installs pnpm when no working pnpm and no corepack link are present', () => {
     const block = prelude()
     assert.match(block, /npm install --global --prefix "\$DSH_PREFIX" --no-audit --no-fund "pnpm@\$DSH_PNPM_VERSION"/)
-    assert.match(block, /exit 25/)
+    assert.match(block, /exit 24/)
     // Both recoveries are named: removing a shim costs the account its corepack
     // setup, so the operator gets the non-destructive option too. The quotes are
     // escaped in the rendered script (`\"`) because they sit inside an `echo`.
@@ -369,23 +369,18 @@ describe('bootstrap rendering', () => {
     assert.match(script, /waypoint-agent\/agent\.json/)
   })
 
-  it('separates a pnpm failure from a dsh install failure', () => {
+  it('reports a pnpm install failure with the generic code and names the recovery', () => {
     const script = fromOptions(parseArgs(baseArgs), '/tmp/agent.tgz')
-    // dsh is installed after pnpm is resolved, so a failed resolution leaves dsh
-    // never attempted. Reporting that as "dsh-missing" sent an operator looking at
-    // the wrong prefix, the wrong Node version and the wrong log line.
     const pnpmBlock = script.slice(
       script.indexOf('# Decide how to reach pnpm'),
       script.indexOf('installing @deepseek-ai/dsh@$DSH_VERSION globally'),
     )
     assert.ok(pnpmBlock.length > 0, 'expected the pnpm resolution block to precede the dsh install')
-    assert.match(pnpmBlock, /exit 25/)
-    assert.doesNotMatch(pnpmBlock, /exit 24/)
-    // The corepack conflict is the common cause for that EEXIST; name both fixes,
-    // because removing a shim costs the account its corepack setup.
-    assert.match(pnpmBlock, /corepack shims/)
-    assert.match(pnpmBlock, /rm -f \\"\$DSH_PREFIX\/bin\/pnpm\\" \\"\$DSH_PREFIX\/bin\/pnpx\\"/)
-    assert.match(pnpmBlock, /corepack prepare \\"pnpm@\$DSH_PNPM_VERSION\\" --activate/)
+    assert.match(pnpmBlock, /exit 24/)
+    assert.doesNotMatch(pnpmBlock, /exit 25/)
+    assert.match(pnpmBlock, /could not install pnpm into/)
+    assert.match(pnpmBlock, /corepack prepare/)
+    assert.match(pnpmBlock, /rm -f \\"\$DSH_PREFIX\/bin\/pnpm\\"/)
   })
 
   it('checks Node.js instead of installing it', () => {

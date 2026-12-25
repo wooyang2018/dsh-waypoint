@@ -204,7 +204,7 @@ if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "@deepseek
   # Installer code install/dsh-missing, shared with the version check below:
   # both mean "the install did not produce a usable dsh", and the distinction
   # belongs in the operator-facing stderr rather than in a second code.
-  exit ${EXIT.dshMissing}
+  exit ${EXIT.installFailed}
 fi
 
 # The only sound proof of a usable install is the command answering with the
@@ -221,7 +221,7 @@ if [ "$DSH_ACTUAL" != "$DSH_VERSION" ]; then
   PATH="$DSH_NODE_BIN_DIR:$PATH" "$DSH_BIN" -V || true
   # The same install/dsh-missing code as the npm failure above: the install
   # step ran but did not yield a command that reports the requested version.
-  exit ${EXIT.dshMissing}
+  exit ${EXIT.installFailed}
 fi
 echo "dsh-waypoint: dsh command is $DSH_BIN"
 echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin:\\$PATH\\""
@@ -237,7 +237,7 @@ echo "dsh-waypoint: adding plugin to profile $PROFILE"
 if ! $DSH_PNPM --version >/dev/null 2>&1; then
   echo "dsh-waypoint: pnpm ($DSH_PNPM) is not usable; refusing to run dsh plugin add" >&2
   echo "dsh-waypoint: install pnpm@$DSH_PNPM_VERSION into $DSH_PREFIX, or make $DSH_PNPM runnable (it resolved earlier in this run)" >&2
-  exit ${EXIT.pnpmMissing}
+  exit ${EXIT.installFailed}
 fi
 # \`dsh plugin add\` has no ceiling of its own, and a pnpm that outlives its parent
 # keeps the profile lock for as long as it lingers — which is how three hosts
@@ -262,7 +262,7 @@ if [ "$ADD_STATUS" -eq 124 ]; then
   echo "dsh-waypoint: dsh plugin add did not finish within $PLUGIN_ADD_TIMEOUT seconds" >&2
   echo "dsh-waypoint: the add and everything it started were stopped; the profile lock it held is gone with them" >&2
   echo "dsh-waypoint: retrying is safe. If this repeats, the host is reaching the npm registry slowly" >&2
-  exit ${EXIT.pluginAddTimeout}
+  exit ${EXIT.installFailed}
 fi
 if [ "$ADD_STATUS" -ne 0 ]; then
   exit "$ADD_STATUS"
@@ -321,7 +321,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/
     done
     if [ "$STOPPED" -ne 1 ]; then
       echo "dsh-waypoint: dsh-waypoint-agent.service is still running; refusing to start a second dsh web" >&2
-      exit ${EXIT.serviceStillRunning}
+      exit ${EXIT.installFailed}
     fi
     ${renderNohup(options)}
   fi

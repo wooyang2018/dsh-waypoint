@@ -67,10 +67,5 @@ export {
 } from './script.ts'
 export {
   PLUGIN_ADD_TIMEOUT_SECONDS,
-  PROFILE_LOCK_WAIT_SECONDS,
   renderProfileLockGuard,
-  STALE_LOCK_CPU_SAMPLE_SECONDS,
-  STALE_LOCK_MINUTES,
-  STALE_LOCK_TERM_GRACE_SECONDS,
 } from './profile-lock.ts'
-export type { ProfileLockGuardOptions } from './profile-lock.ts'

@@ -171,7 +171,7 @@ export function globalPrefixPrelude(configured?: string): string {
     ? `PREFIX_OUTPUT="$(npm prefix -g 2>/dev/null | tr -d '\\r' | tail -n 1 || true)"
 if [ -z "$PREFIX_OUTPUT" ]; then
   echo "dsh-waypoint: could not read the npm global prefix; 'npm prefix -g' returned nothing" >&2
-  exit ${EXIT.prefixUnreadable}
+  exit ${EXIT.installFailed}
 fi
 DSH_PREFIX="$PREFIX_OUTPUT"`
     : `DSH_PREFIX=${shellPath(trimmed)}`
@@ -238,17 +238,9 @@ if [ -z "$DSH_PNPM" ]; then
   if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "pnpm@$DSH_PNPM_VERSION"; then
     echo "dsh-waypoint: npm could not install pnpm into $DSH_PREFIX" >&2
     echo "dsh-waypoint: npm writes <prefix>/lib/node_modules and <prefix>/bin, so $DSH_PREFIX must be writable by this account" >&2
-    echo "dsh-waypoint: if it is writable, npm probably refused to replace an existing file there; see the npm error above, or set remoteGlobalPrefix to an empty directory this account owns" >&2
-    # The common cause on hosts that ship corepack: <prefix>/bin/pnpm is a symlink
-    # into corepack, and npm refuses to replace it ("EEXIST: file already exists")
-    # without --force. dsh is never attempted, so this must not report itself as a
-    # dsh failure. Two paths are named because removing the shim costs the account
-    # its corepack setup, and that is not a decision this installer should force.
-    echo "dsh-waypoint: if <prefix>/bin/pnpm or pnpx are corepack shims, either use them:" >&2
-    echo "dsh-waypoint:   corepack prepare \\"pnpm@$DSH_PNPM_VERSION\\" --activate" >&2
-    echo "dsh-waypoint: or remove them and retry:" >&2
-    echo "dsh-waypoint:   rm -f \\"$DSH_PREFIX/bin/pnpm\\" \\"$DSH_PREFIX/bin/pnpx\\"" >&2
-    exit ${EXIT.pnpmMissing}
+    echo "dsh-waypoint: set remoteGlobalPrefix to an empty directory this account owns, or prepare pnpm@$DSH_PNPM_VERSION with corepack" >&2
+    echo "dsh-waypoint: leave corepack's link alone; to install pnpm over it, remove the link only if no other project needs corepack: rm -f \\"$DSH_PREFIX/bin/pnpm\\"" >&2
+    exit ${EXIT.installFailed}
   fi
   DSH_PNPM="$DSH_PREFIX/bin/pnpm"
 fi
@@ -369,6 +361,6 @@ else
   # The previous overlay stays in place; refuse the write before any start.
   rm -f "$MODEL_ROUTES_TMP"
   echo "dsh-waypoint: could not write the provider overlay; the previous one stays in place" >&2
-  exit ${EXIT.overlayWriteFailed}
+  exit ${EXIT.installFailed}
 fi`
 }
