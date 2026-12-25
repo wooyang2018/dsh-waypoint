@@ -59,7 +59,6 @@
 - [已实现功能](#已实现功能)
 - [安装](#安装)
 - [使用](#使用)
-- [常见问题](#常见问题)
 - [文档](#文档)
 
 ```text
@@ -305,32 +304,6 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 ```
 
 这些场景大多在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。**条数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.scenario.json | wc -l` 才是权威。需要人按步骤确认的检查都列在[人工验收清单](docs/contributing/open-items.md#验收覆盖的缺口)，各自写明手工步骤和为什么没有自动化。
-
-## 常见问题
-
-### dsh-waypoint 是什么？
-
-`dsh-waypoint` 是 DeepSeek Harness（DSH）的插件，把远端 Linux 或 macOS 主机变成接近本地的开发环境。它部署远端 DSH 运行时，把远端工作区与会话镜像到本地 DSH 桌面界面，并让远端终端、文件与 dev server 走 SSH 隧道。
-
-### 需要我自己在远端安装 DSH 吗？
-
-不需要。只要有 SSH 访问和受支持的 Node.js（22.19+），插件会安装远端 DSH 运行时与 `dsh-waypoint-agent`、启动 `dsh web` 并连接。若缺少 Node.js，主机卡片的**安装远端 Node.js** 可以安装 nvm 与最新 LTS。见[环境要求](#环境要求)与[快速上手](docs/usage/getting-started.md)。
-
-### 支持哪些本地与远端系统？
-
-本地是官方 DSH 桌面应用（或同核心版本的 DSH Web）加 `ssh`（key 或 ssh-agent 认证）。远端必须是带 SSH 服务的 Linux 或 macOS；不支持 Windows 远端。见[支持环境](#支持环境)。
-
-### 模型凭据放在哪里？
-
-每台主机独立选择**模型来源**。**本地代理**把 key 留在本机，通过隧道转发模型请求；**远端直连**把解析到的 key 复制进远端 DSH 环境。见[模型凭据](#模型凭据)与[安全](docs/usage/security.md)。
-
-### 和普通 SSH、VS Code Remote、远端 DSH Web UI 有什么区别？
-
-普通 SSH 给终端，VS Code Remote 给远端编辑器，远端 DSH Web UI 在远端主机的浏览器里运行。`dsh-waypoint` 把 DSH 对话界面留在本地，让远端 DSH 运行时、工具与模型调用留在远端主机。见[和其他方式对比](#和其他方式对比)。
-
-### 如何移除插件或清理远端进程？
-
-在**设置 → 远程开发**移除主机，或在 DSH 插件页卸载插件。远端残留的 `dsh web` 进程按[运维指南](docs/usage/operations.md)里的清理顺序处理，避免把主机卡住。完整症状表见[故障排查](#故障排查)。
 
 ## 文档
 

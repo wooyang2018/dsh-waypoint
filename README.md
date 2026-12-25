@@ -78,7 +78,6 @@ Conversation UI local while the runtime and tools stay on the remote host.
 - [What works now](#what-works-now)
 - [Install](#install)
 - [Use](#use)
-- [FAQ](#faq)
 - [Documentation](#documentation)
 
 ```text
@@ -484,47 +483,6 @@ and terminal, forwarded dev-server links, attachments, the `/` menu, and the mod
 on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json | wc -l`. The checks
 that need a person are listed in [the human-only list](docs/contributing/open-items.md#验收覆盖的缺口),
 each with its manual steps and why no automation exists.
-
-## FAQ
-
-### What is dsh-waypoint?
-
-`dsh-waypoint` is a plugin for DeepSeek Harness (DSH) that makes a remote Linux or macOS host feel
-like a local development machine. It provisions the remote DSH runtime, mirrors remote workspaces and
-Sessions into the local DSH Desktop UI, and routes remote terminals, files, and dev servers over SSH.
-
-### Do I need to install DSH on the remote host myself?
-
-No. With SSH access and a supported Node.js runtime (22.19+), the plugin installs the remote DSH
-runtime and `dsh-waypoint-agent`, starts `dsh web`, and connects. If Node.js is missing, the host
-card's **Install remote Node.js** action can install nvm and the latest LTS. See
-[Requirements](#requirements) and [Getting started](docs/usage/getting-started.md).
-
-### Which local and remote systems are supported?
-
-The local side is the official DSH Desktop application (or DSH Web with the same core version) plus
-`ssh` with key or ssh-agent authentication. Remote hosts must run Linux or macOS with an SSH server;
-Windows remotes are not supported. See [Supported environment](#supported-environment).
-
-### Where do model credentials live?
-
-Each host chooses its own **Model source**. **Local proxy** keeps the key on this machine and forwards
-model requests through the tunnel; **Remote direct** copies the resolved key into the remote DSH
-environment. See [Model credentials](#model-credentials) and [Security](docs/usage/security.md).
-
-### How is this different from plain SSH, VS Code Remote, or the remote DSH Web UI?
-
-Plain SSH gives you a terminal, VS Code Remote gives you a remote editor, and the remote DSH Web UI
-runs in a browser on the remote host. `dsh-waypoint` keeps the DSH Conversation UI local while the
-remote DSH runtime, tools, and model calls stay on the remote host. See
-[How it compares](#how-it-compares).
-
-### How do I remove the plugin or clean up a remote process?
-
-Remove the host from **Settings → Remote development** or uninstall the plugin from DSH's plugin
-page. For a stale remote `dsh web` process, follow the cleanup order in
-[Operations guide](docs/usage/operations.md) so you do not wedge the host. The full symptom table is
-in [Troubleshooting](#troubleshooting).
 
 ## Documentation
 
