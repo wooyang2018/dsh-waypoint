@@ -15,7 +15,7 @@ import {
   isAgentLive,
   type AgentDiscoveryState,
 } from '@dsh-waypoint/protocol'
-import { fromOptions, nodePathPrelude, shellPath } from './bootstrap.ts'
+import { fromOptions, nodePathPrelude, shellLiteral, shellPath } from './bootstrap.ts'
 import { minimumNodeCheckScript } from './node-runtime.ts'
 import { npmInvocation } from './npm.ts'
 import type { InstallerOptions } from './options.ts'
@@ -162,10 +162,7 @@ export async function commandInstall(options: InstallerOptions): Promise<string>
   })
   if (options.verbose) process.stderr.write(`uploading ${tarball} -> ${target.canonical}:${remoteTarball}\n`)
   await uploadFile(tarball, remoteTarball, target, {
-    binary: options.scpBinary,
-    // Same route as the upload: the sftp-subsystem probe is a second SSH
-    // connection and must not resolve the host through a different binary.
-    sshBinary: options.sshBinary,
+    binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     verbose: options.verbose,
     timeoutMs: 60_000,
@@ -301,7 +298,7 @@ export async function commandTunnel(options: InstallerOptions): Promise<string> 
     '-L', `127.0.0.1:${state.port}:127.0.0.1:${state.port}`,
     target.destination,
   ]
-  return args.map(word => /[\s'"]/u.test(word) ? quoteLocal(word) : word).join(' ')
+  return args.map(word => /[\s'"]/u.test(word) ? shellLiteral(word) : word).join(' ')
 }
 
 /** Read and validate the discovery state over SSH. */
@@ -341,8 +338,4 @@ function displayStatePath(options: InstallerOptions): string {
   if (home.startsWith('~/')) return `$HOME/${home.slice(2)}/${suffix}`
   if (home.startsWith('$HOME/')) return `${home}/${suffix}`
   return `${home}/${suffix}`
-}
-
-function quoteLocal(value: string): string {
-  return `'${value.replace(/'/gu, `'\\''`)}'`
 }

@@ -11,7 +11,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { BOOTSTRAP_EXIT_CODES, InstallerError, NodeProvisionError, resolveScpBinary, runRemote, shellLiteral, type InstallerErrorCode } from '@dsh-waypoint/installer'
+import { BOOTSTRAP_EXIT_CODES, InstallerError, NodeProvisionError, runRemote, shellLiteral, type InstallerErrorCode } from '@dsh-waypoint/installer'
 import { provisionRemoteAgent } from '@dsh-waypoint/installer'
 import { restartRemoteAgent } from '@dsh-waypoint/installer'
 import { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
@@ -125,7 +125,6 @@ export class RemoteProvisioner {
         target: target.canonical,
         agentTarballPath: tarball,
         sshBinary: this.#config.sshBinary,
-        scpBinary: resolveScpBinary(this.#config.sshBinary, this.#config.scpBinary),
         strictHostKeyChecking: this.#config.strictHostKeyChecking,
         profile: 'web',
         globalPrefix: this.#config.remoteGlobalPrefix,

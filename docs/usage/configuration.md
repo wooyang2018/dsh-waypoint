@@ -59,7 +59,6 @@
 |---|---|---|---|
 | `stateDir` | `''` → `$DSH_HOME/waypoint` | 本地状态目录：`hosts.json`、`mirrors.json`、`mirror-windows.json`、`preferences.json` 都在这儿 | 多个 DSH profile 共用一份主机记录时；或要把状态放到加密卷上 |
 | `sshBinary` | `ssh` | SSH 可执行文件 | PATH 上的 `ssh` 是包装脚本、或需要指定绝对路径时 |
-| `scpBinary` | `''` | 上传用的 scp；空表示与 `sshBinary` 配对（`/usr/bin/ssh` → `/usr/bin/scp`） | 同上，且 ssh 与 scp 不在同一目录时 |
 | `sshConfigPath` | `''` → `~/.ssh/config` | 发现流程扫描的 SSH 客户端配置 | 用 `Include` 拆分配置、或想只扫一份精简列表时 |
 | `remoteStateFile` | `''` → `<remoteDshHome>/waypoint-agent/agent.json` | 远端发现文档的路径 | 远端 `DSH_HOME` 与默认不同、却又不便改 `remoteDshHome` 时 |
 
