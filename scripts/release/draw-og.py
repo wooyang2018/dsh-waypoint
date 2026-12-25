@@ -73,7 +73,7 @@ def main() -> None:
     draw.text((74, 332), "files and dev servers — in the local", font=font(23), fill=MUTED)
     draw.text((74, 364), "DSH Conversation UI.", font=font(23), fill=MUTED)
 
-    command = "dsh-waypoint@2.2.2"
+    command = "dsh-waypoint@2.2.3"
     command_font = font(22, bold=True)
     command_width = draw.textlength(command, font=command_font)
     draw.rounded_rectangle([72, 448, 72 + command_width + 44, 500], radius=14, fill=PILL)

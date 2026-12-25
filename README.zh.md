@@ -15,7 +15,7 @@
 
 ## 快速开始
 
-1. 在 DSH 桌面打开**插件 → 添加插件**，输入 `dsh-waypoint`（或安装精确版本 `dsh-waypoint@2.2.2`）。
+1. 在 DSH 桌面打开**插件 → 添加插件**，输入 `dsh-waypoint`（或安装精确版本 `dsh-waypoint@2.2.3`）。
 2. 按提示重启 DSH，打开**设置 → 远程开发**，在 `~/.ssh/config` 的主机上点**连接**。
 3. 在该主机上创建工作区并发送提示。远端会话会在普通对话界面里打开；终端、文件与 dev server 都在同一个窗口里。
 
@@ -79,7 +79,7 @@
 | 组件 | 版本 |
 |---|---|
 | [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)（已测试） |
-| 插件 | [**2.2.2**](https://www.npmjs.com/package/dsh-waypoint) |
+| 插件 | [**2.2.3**](https://www.npmjs.com/package/dsh-waypoint) |
 | 远端 DSH 运行时 | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)（已测试；新装默认跟随本地 DSH 版本） |
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
 | 远端系统 | Linux 或 macOS |
@@ -137,7 +137,7 @@ dsh-waypoint
 如果 npmjs.com 对新发布的版本仍解析到旧的 `latest` 标签，装精确版本：
 
 ```text
-dsh-waypoint@2.2.2
+dsh-waypoint@2.2.3
 ```
 
 ### 从源码安装
