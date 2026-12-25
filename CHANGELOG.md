@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Remote provisioning is smaller and stops guessing.** The installer uploads the agent package over the
+  same configured `ssh` binary instead of `scp` plus an SFTP probe (`--scp` and `scpBinary` are removed);
+  pnpm is used when it answers or prepared through corepack when its link exists, instead of resolving
+  symlinks; Node.js is discovered through the account's login shell or nvm, never from a hard-coded
+  version-manager directory list; automatic Node.js installation uses only nvm's official `install.sh`
+  (no git clone path). Install and restart select `systemd`/`nohup`/`none` once at the start and record
+  it in `waypoint-agent/deployment`, so a failed systemd start no longer falls through to nohup and a
+  restart follows the recorded deployment. The profile lock is checked once: a dead lock is removed, a
+  live holder makes the install fail immediately with `install/profile-locked` (now a permanent failure)
+  instead of reclaiming processes or waiting 60 seconds. Most bootstrap failure codes collapse into the
+  generic `install/failed` (exit 24), with the cause kept on stderr; only Node/npm preconditions, the
+  profile lock and `install/runtime-missing` keep their own codes and localized UI. The
+  `host-plugin-lock-reclaim` acceptance scenario and its fault verbs are removed with the reclaim rule.
+
 ## 2.2.2
 
 ### Changed
