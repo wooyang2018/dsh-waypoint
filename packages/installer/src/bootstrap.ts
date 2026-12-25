@@ -46,7 +46,7 @@ export interface BootstrapOptions extends RemoteEnvironment {
 
 export type { RemoteEnvironment, StartMode } from './environment.ts'
 export { remoteEnvironmentOf } from './environment.ts'
-export { shellLiteral, shellPath } from './shell.ts'
+export { displayHomePath, shellLiteral, shellPath } from './shell.ts'
 export { renderSystemdUnit } from './unit.ts'
 export type { StartBlockOptions } from './unit.ts'
 export {

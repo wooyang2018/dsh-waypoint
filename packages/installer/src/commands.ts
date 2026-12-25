@@ -15,7 +15,7 @@ import {
   isAgentLive,
   type AgentDiscoveryState,
 } from '@dsh-waypoint/protocol'
-import { fromOptions, nodePathPrelude, shellLiteral, shellPath } from './bootstrap.ts'
+import { displayHomePath, fromOptions, nodePathPrelude, shellLiteral, shellPath } from './bootstrap.ts'
 import { minimumNodeCheckScript } from './node-runtime.ts'
 import { npmInvocation } from './npm.ts'
 import type { InstallerOptions } from './options.ts'
@@ -332,10 +332,5 @@ function remoteStatePath(options: InstallerOptions): string {
 }
 
 function displayStatePath(options: InstallerOptions): string {
-  const home = options.dshHome.trim()
-  const suffix = 'waypoint-agent/agent.json'
-  if (home === '~' || home === '$HOME') return `$HOME/${suffix}`
-  if (home.startsWith('~/')) return `$HOME/${home.slice(2)}/${suffix}`
-  if (home.startsWith('$HOME/')) return `${home}/${suffix}`
-  return `${home}/${suffix}`
+  return `${displayHomePath(options.dshHome.trim())}/waypoint-agent/agent.json`
 }
