@@ -74,9 +74,10 @@ ${renderModelRoutesBlock(options)}
 # The state file names the process that wrote it. Dropping it first is what makes
 # the wait below mean something.
 rm -f "$STATE_FILE"
-${renderStartBlock(options)}
-
-${options.start === 'none' ? '' : renderAgentWait()}
+${renderStartBlock(environment, 'restart')}
+if [ "$DEPLOY" != "none" ]; then
+${renderAgentWait()}
+fi
 `
 }
 

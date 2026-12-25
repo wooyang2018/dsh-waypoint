@@ -80,8 +80,11 @@ describe('restart script', () => {
     // 60-second wait for a state file that will never appear would read as a
     // stuck switch. The start block's own line is the only statement left.
     const script = renderRestartScript({ ...BASE, start: 'none' })
-    assert.doesNotMatch(script, /waiting for agent state/u)
-    assert.match(script, /start mode none/u)
+    // The wait is guarded at runtime by the resolved deployment: a recorded
+    // systemd/nohup host still restarts when the config says none, while a
+    // host actually deployed as none reports its mode and waits for nothing.
+    assert.match(script, /if \[ "\$DEPLOY" != "none" \]; then/u)
+    assert.match(script, /start mode none; start dsh web yourself/u)
     // The environment is still applied: the source change is what this run is for.
     assert.match(script, /MODEL_ROUTES_FILE/u)
   })
@@ -113,22 +116,16 @@ describe('restart script', () => {
     assert.match(renderRestartScript({ ...BASE, start: 'systemd', dshHome: '/srv/dsh' }), /DSH_HOME='\/srv\/dsh'/u)
   })
 
-  it('restarts a container host by falling back to nohup instead of failing on systemd', () => {
-    // `start: systemd` is the configured default, but a container has no
-    // `systemd --user` manager: the install path already ran this same fallback
-    // and the host is a nohup deployment. A restart that assumed the unit was
-    // there failed on every click of "Restart remote DSH" with a bare exit code
-    // and advice to reinstall — minutes of `npm install` to restart a process
-    // that was running the whole time.
-    //
-    // Both halves are asserted: the attempt, and the fallback that makes the
-    // click work on the host that actually exists.
+  it('restarts a recorded or legacy nohup host with nohup, never a failed unit first', () => {
     const script = renderRestartScript({ ...BASE, start: 'systemd' })
-    assert.match(script, /systemctl --user daemon-reload/u, 'a systemd host is still tried first')
-    assert.match(script, /systemd user manager unavailable; falling back to nohup/u)
-    assert.match(script, /nohup "\$DSH_BIN" web/u, 'the fallback launches the same way the install did')
-    // The unit path must not be the only exit: no "no unit, give up" branch.
-    assert.doesNotMatch(script, /use Reinstall or restart the remote DSH manually/u)
+    // The restart follows the recorded deployment; a host without a record is
+    // recognised from its unit or web.pid before selection, and only then is
+    // systemd tried. There is no failure-then-fallback sequence.
+    assert.match(script, /DEPLOY_FILE="\$DSH_HOME\/waypoint-agent\/deployment"/u)
+    assert.match(script, /elif \[ -f "\$DSH_HOME\/waypoint-agent\/web\.pid" \]; then/u)
+    assert.match(script, /nohup "\$DSH_BIN" web/u)
+    assert.doesNotMatch(script, /systemd user unit failed; withdrawing it/u)
+    assert.doesNotMatch(script, /falling back to nohup/u)
   })
 
   it('waits for the state file before it reports the restart done', () => {

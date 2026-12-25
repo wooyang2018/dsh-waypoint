@@ -142,7 +142,8 @@ describe('bootstrap exit codes', () => {
       [29, 'the profile is locked by pid'],
       [24, 'is not usable; refusing to run dsh plugin add'],
       [24, 'did not finish within'],
-      [24, 'is still running; refusing to start a second dsh web'],
+      [24, 'unknown start mode'],
+      [24, 'the previous deployment did not stop'],
     ])
   })
 
@@ -154,7 +155,10 @@ describe('bootstrap exit codes', () => {
       [21, 'node is not on PATH, so the directory that holds it is unknown'],
       [30, 'is missing, so only a reinstall can start this host'],
       [24, 'could not write the provider overlay'],
-      [24, 'is still running; refusing to start a second dsh web'],
+      [24, 'cannot switch this host to systemd'],
+      [24, 'unknown start mode'],
+      [24, 'unknown start mode'],
+      [24, 'the previous deployment did not stop'],
     ])
   })
 
