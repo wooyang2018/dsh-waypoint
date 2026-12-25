@@ -10,8 +10,8 @@
  */
 
 import { access } from 'node:fs/promises'
-import { renderBootstrapScript, shellPath } from './bootstrap.ts'
-import type { StartMode } from './options.ts'
+import { remoteEnvironmentOf, renderBootstrapScript, shellPath } from './bootstrap.ts'
+import type { RemoteEnvironment } from './environment.ts'
 import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemote, runRemoteScript, uploadFile, type ParsedTarget } from './ssh.ts'
 
@@ -39,14 +39,13 @@ export interface RemotePackagePathOptions {
 }
 
 /** Inputs for one remote provisioning run. */
-export interface ProvisionRemoteOptions {
+export interface ProvisionRemoteOptions extends Omit<RemoteEnvironment, 'port'> {
   /** SSH destination (`user@host[:port]` or an SSH config alias). */
   readonly target: string
   /** Local packed dsh-waypoint-agent tarball. */
   readonly agentTarballPath: string
   readonly sshBinary: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
-  readonly profile: string
   /**
    * Remote `dsh web` port; `0` lets the OS pick one.
    *
@@ -54,27 +53,13 @@ export interface ProvisionRemoteOptions {
    * published state file instead, so two hosts never collide on a fixed port.
    */
   readonly port?: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
-  /** npm global prefix that owns the remote `dsh`; empty asks `npm prefix -g`. */
-  readonly globalPrefix?: string
   /** Replace the installed DSH runtime instead of only installing when missing. */
   readonly upgrade?: boolean
-  readonly start: StartMode
-  /** Remote model endpoint, for example the reverse-tunnel credential proxy. */
-  readonly modelBaseUrl?: string
-  /** Placeholder key for the credential proxy; never the real key. */
-  readonly modelApiKey?: string
-  /** Profile overlay publishing the local provider list on the remote host. */
-  readonly modelRoutes?: string
   readonly timeoutMs?: number
   readonly verbose?: boolean
   /** Human-readable bootstrap lines, used by the Settings progress card. */
   readonly onProgress?: (line: string) => void
-  /** Proxy URL as seen from the remote host. */
-  readonly proxyUrl?: string
-  readonly noProxy?: string
 }
 
 /** Result of a provisioning run. */
@@ -160,20 +145,10 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
   })
   options.onProgress?.('dsh-waypoint: agent package uploaded')
   const script = renderBootstrapScript({
-    profile: options.profile,
-    port: options.port ?? 0,
-    dshHome: options.dshHome,
-    dshVersion: options.dshVersion,
+    ...remoteEnvironmentOf({ ...options, port: options.port ?? 0 }),
     pnpmVersion: options.pnpmVersion,
-    ...options.globalPrefix === undefined ? {} : { globalPrefix: options.globalPrefix },
     upgrade: options.upgrade === true,
-    start: options.start,
     agentTarball: remoteTarball,
-    ...options.modelBaseUrl === undefined ? {} : { modelBaseUrl: options.modelBaseUrl },
-    ...options.modelApiKey === undefined ? {} : { modelApiKey: options.modelApiKey },
-    ...options.modelRoutes === undefined ? {} : { modelRoutes: options.modelRoutes },
-    ...options.proxyUrl === undefined ? {} : { proxyUrl: options.proxyUrl },
-    ...options.noProxy === undefined ? {} : { noProxy: options.noProxy },
   })
 
   const emitLines = createLineEmitter(options.onProgress)

@@ -5,29 +5,19 @@
  */
 
 import { MINIMUM_NODE_VERSION } from './node-runtime.ts'
+import type { RemoteEnvironment, StartMode } from './environment.ts'
 
 /** Supported subcommands. */
 export type Command = 'install' | 'plan' | 'doctor' | 'discover' | 'tunnel' | 'pack' | 'help'
 
-/** How the remote DSH Web host is supervised after installation. */
-export type StartMode = 'systemd' | 'nohup' | 'none'
+export type { RemoteEnvironment, StartMode }
 
 /** Fully resolved CLI options. */
-export interface InstallerOptions {
+export interface InstallerOptions extends RemoteEnvironment {
   readonly command: Command
   readonly target: string | undefined
-  readonly profile: string
-  readonly port: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
-  /**
-   * npm global prefix that owns the remote `dsh` command.
-   *
-   * Empty asks npm (`npm prefix -g`); there is no second candidate location.
-   */
   readonly globalPrefix: string
-  readonly start: StartMode
   readonly agentTarball: string | undefined
   readonly sshBinary: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'

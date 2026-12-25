@@ -29,7 +29,6 @@ function scriptedExitCodes(): number[] {
     agentTarball: '/tmp/a.tgz',
   })
   const restart = renderRestartScript({
-    profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
     dshVersion: '0.3.0-rc.2',
@@ -99,7 +98,6 @@ describe('bootstrap exit codes', () => {
     agentTarball: '/tmp/a.tgz',
   })
   const restart = renderRestartScript({
-    profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
     dshVersion: '0.3.0-rc.2',

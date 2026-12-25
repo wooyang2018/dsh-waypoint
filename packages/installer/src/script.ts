@@ -25,6 +25,7 @@ import { PLUGIN_ADD_TIMEOUT_SECONDS, renderProfileLockGuard } from './profile-lo
 import { shellLiteral, shellPath } from './shell.ts'
 import { renderSystemdUnit, type StartBlockOptions } from './unit.ts'
 import type { BootstrapOptions } from './bootstrap.ts'
+import { remoteEnvironmentOf, type RemoteEnvironment } from './environment.ts'
 
 /**
  * Refuse a configured value that could break out of the script that carries it.
@@ -50,56 +51,88 @@ export function assertConfigSafe(value: string, field: string): void {
   }
 }
 
-/** Render the complete bootstrap script. */
-export function renderBootstrapScript(options: BootstrapOptions): string {
+/**
+ * Refuse control characters in every value the remote scripts carry.
+ *
+ * `modelRoutes` is deliberately exempt: it is base64-encoded so operator-authored
+ * JSON may contain newlines without reaching the shell as syntax.
+ */
+export function assertRemoteEnvironmentSafe(options: RemoteEnvironment): void {
   assertConfigSafe(options.dshHome, 'dshHome')
   assertConfigSafe(options.profile, 'profile')
   assertConfigSafe(options.dshVersion, 'dshVersion')
-  assertConfigSafe(options.pnpmVersion, 'pnpmVersion')
-  assertConfigSafe(options.agentTarball, 'agentTarball')
   if (options.globalPrefix !== undefined) assertConfigSafe(options.globalPrefix, 'globalPrefix')
   if (options.modelBaseUrl !== undefined) assertConfigSafe(options.modelBaseUrl, 'modelBaseUrl')
   if (options.modelApiKey !== undefined) assertConfigSafe(options.modelApiKey, 'modelApiKey')
-  // `modelRoutes` is deliberately not passed through assertConfigSafe: it is
-  // arbitrary operator-authored YAML/JSON that may legitimately contain
-  // newlines and punctuation, and it never reaches the script as text — it is
-  // base64-encoded into the MODEL_ROUTES_B64 assignment below.
   if (options.proxyUrl !== undefined) assertConfigSafe(options.proxyUrl, 'proxyUrl')
   if (options.noProxy !== undefined) assertConfigSafe(options.noProxy, 'noProxy')
+}
+
+/** Assignments every rendered script shares: paths, version, port and model environment. */
+export function renderScriptEnvironment(options: RemoteEnvironment): string {
+  // Emit an assignment only where this mode reads it; shellcheck reports an
+  // assignment that no code path consumes, and `none` starts nothing that would
+  // read PORT or the model variables.
+  const starts = options.start !== 'none'
+  const lines = [
+    `DSH_HOME=${shellPath(options.dshHome)}`,
+    ...options.profile === '' ? [] : [`PROFILE=${shellLiteral(options.profile)}`],
+    ...starts ? [`PORT=${shellLiteral(String(options.port))}`] : [],
+    `DSH_VERSION=${shellLiteral(options.dshVersion)}`,
+    ...starts && options.modelBaseUrl !== undefined ? [`MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}`] : [],
+    ...starts && options.modelApiKey !== undefined ? [`MODEL_API_KEY=${shellLiteral(options.modelApiKey)}`] : [],
+    'MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"',
+    'STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"',
+  ]
+  return lines.join('\n') + '\n'
+}
+
+/** One readiness wait for both scripts: a non-empty state file naming a live pid. */
+export function renderAgentWait(): string {
+  return `echo "dsh-waypoint: waiting for agent state"
+i=0
+while [ "$i" -lt 60 ]; do
+  if [ -s "$STATE_FILE" ]; then
+    STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+    if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then break; fi
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+if [ -s "$STATE_FILE" ]; then
+  STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+  if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then
+    echo "dsh-waypoint: agent ready"
+    PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+    echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
+  else
+    echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
+  fi
+else
+  echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
+fi`
+}
+
+/** Indent every non-empty line of a fragment so it can sit inside a shell block. */
+function indent(fragment: string, spaces = '  '): string {
+  return fragment.split('\n').map(line => line === '' ? '' : `${spaces}${line}`).join('\n')
+}
+
+/** Render the complete bootstrap script. */
+export function renderBootstrapScript(options: BootstrapOptions): string {
+  assertRemoteEnvironmentSafe(options)
+  assertConfigSafe(options.pnpmVersion, 'pnpmVersion')
+  assertConfigSafe(options.agentTarball, 'agentTarball')
   const startBlock = renderStartBlock(options)
   const minimumNodeVersion = `${minimumNodeFloor().major}.${minimumNodeFloor().minor}.0`
-  // Emitted only where something reads them. shellcheck found these assigned
-  // and unused in some configuration — `PORT` in `remoteStart: none`, the two
-  // model variables when the remote runs on its own credentials, `GLOBAL_PREFIX`
-  // always. An assignment left in place because "another mode reads it" is
-  // exactly the shape that hides a real orphan, so each one is conditional and
-  // `GLOBAL_PREFIX` is gone.
-  //
-  // `PROFILE` is read in every start mode: the profile is where the agent
-  // package is installed, which `none` still does before it declines to start a
-  // process. Omitting it made the generated script fail at `PROFILE_DIR=...`
-  // under `set -u` before the install ran.
-  const profileLine = `PROFILE=${shellLiteral(options.profile)}\n`
-  // `none` starts nothing, so no port is passed to anything. The state-file
-  // readout still prints a port, but it parses it out of `agent.json`.
-  const portLine = options.start === 'none' ? '' : `PORT=${shellLiteral(String(options.port))}\n`
-  const startReadsModel = options.start !== 'none'
-  const modelLines = [
-    options.modelBaseUrl === undefined || !startReadsModel ? '' : `MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}\n`,
-    options.modelApiKey === undefined || !startReadsModel ? '' : `MODEL_API_KEY=${shellLiteral(options.modelApiKey)}\n`,
-  ].join('')
   return `#!/usr/bin/env bash
 # dsh-waypoint installer bootstrap — generated. It carries the model API key in
 # direct-key mode (MODEL_API_KEY below); it never carries the agent's bearer
 # credential, which the local plugin reads from the state file instead.
 set -euo pipefail
-
-DSH_HOME=${shellPath(options.dshHome)}
-${profileLine}${portLine}DSH_VERSION=${shellLiteral(options.dshVersion)}
+${renderScriptEnvironment(options)}
 DSH_UPGRADE=${options.upgrade === true ? '1' : '0'}
 AGENT_TARBALL=${shellLiteral(options.agentTarball)}
-${modelLines}MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
-STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 
 export DSH_HOME
@@ -239,24 +272,12 @@ echo "dsh-waypoint: starting dsh web"
 ${startBlock}
 
 if [ "$WAIT_FOR_STATE" -eq 1 ]; then
-  echo "dsh-waypoint: waiting for agent state"
-  i=0
-  while [ "$i" -lt 60 ]; do
-    if [ -s "$STATE_FILE" ]; then break; fi
-    sleep 1
-    i=$((i + 1))
-  done
+${indent(renderAgentWait())}
 fi
 
 echo "dsh-waypoint: installed"
 echo "dsh-waypoint: state file $STATE_FILE"
-if [ "$WAIT_FOR_STATE" -eq 1 ] && [ -s "$STATE_FILE" ]; then
-  echo "dsh-waypoint: agent ready"
-  PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
-  echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
-elif [ "$WAIT_FOR_STATE" -eq 1 ]; then
-  echo "dsh-waypoint: warning: the agent state file is not ready yet; inspect the remote DSH log" >&2
-else
+if [ "$WAIT_FOR_STATE" -ne 1 ]; then
   # remoteStart: none asked for exactly this — nothing was started, so there is
   # no state file to wait for. Calling it a warning would blame the operator for
   # the setting they chose.
@@ -360,13 +381,8 @@ echo "dsh-waypoint: started dsh web under nohup (pid $(cat "$DSH_HOME/waypoint-a
 /** Render from parsed CLI options; `agentTarball` must be the remote path. */
 export function fromOptions(options: InstallerOptions, agentTarball: string): string {
   return renderBootstrapScript({
-    profile: options.profile,
-    port: options.port,
-    dshHome: options.dshHome,
-    dshVersion: options.dshVersion,
+    ...remoteEnvironmentOf(options),
     pnpmVersion: options.pnpmVersion,
-    start: options.start,
-    ...options.globalPrefix === undefined ? {} : { globalPrefix: options.globalPrefix },
     agentTarball,
   })
 }

@@ -33,45 +33,19 @@
  * @module @dsh-waypoint/installer/bootstrap
  */
 
-import type { StartMode } from './options.ts'
+import type { RemoteEnvironment } from './environment.ts'
 
 /** Options needed by the renderer. */
-export interface BootstrapOptions {
+export interface BootstrapOptions extends RemoteEnvironment {
   readonly profile: string
-  readonly port: number
-  readonly dshHome: string
-  readonly dshVersion: string
   readonly pnpmVersion: string
   /** Stop the running service and drop its state before reinstalling. */
   readonly upgrade?: boolean
-  /**
-   * npm global prefix that owns the remote `dsh` command.
-   *
-   * Empty means "ask npm": `npm prefix -g` is the only other source. There is
-   * deliberately no fallback location — an unwritable prefix must fail loudly
-   * instead of installing DSH somewhere the operator will not find it later.
-   */
-  readonly globalPrefix?: string
-  readonly start: StartMode
   readonly agentTarball: string
-  /** Remote DSH model endpoint; the local credential proxy URL when proxying. */
-  readonly modelBaseUrl?: string
-  /** Placeholder key for the local credential proxy; never the real key. */
-  readonly modelApiKey?: string
-  /**
-   * Profile overlay publishing this machine's provider list on the remote.
-   *
-   * Written beside the agent state and passed to `dsh web` as `--patch`, so the
-   * remote offers the providers this machine runs while every request still
-   * comes back over the tunnel. Absent leaves the remote's own catalog alone.
-   */
-  readonly modelRoutes?: string
-  /** HTTP(S) proxy used by the remote installer. */
-  readonly proxyUrl?: string
-  /** Comma-separated proxy bypass list. */
-  readonly noProxy?: string
 }
 
+export type { RemoteEnvironment, StartMode } from './environment.ts'
+export { remoteEnvironmentOf } from './environment.ts'
 export { shellLiteral, shellPath } from './shell.ts'
 export { renderSystemdUnit } from './unit.ts'
 export type { StartBlockOptions } from './unit.ts'
@@ -82,7 +56,15 @@ export {
   renderModelRoutesBlock,
   renderProxyEnvBlock,
 } from './prelude.ts'
-export { assertConfigSafe, fromOptions, renderBootstrapScript, renderStartBlock } from './script.ts'
+export {
+  assertConfigSafe,
+  assertRemoteEnvironmentSafe,
+  fromOptions,
+  renderAgentWait,
+  renderBootstrapScript,
+  renderScriptEnvironment,
+  renderStartBlock,
+} from './script.ts'
 export {
   PLUGIN_ADD_TIMEOUT_SECONDS,
   PROFILE_LOCK_WAIT_SECONDS,
