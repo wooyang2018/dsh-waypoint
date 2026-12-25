@@ -10,12 +10,12 @@
  * Not a test case: `test/support/` holds fixtures only.
  */
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
+import { listenReachable } from '../../../../scripts/test/listen.ts'
 import { resolveConfig } from '../../src/config.ts'
 import { RemoteHostsService } from '../../src/service.ts'
 import type { PortForwardOptions, PortForwardTunnel } from '../../src/ssh/forward.ts'
@@ -91,8 +91,7 @@ export async function fakeAgent(options: {
     response.setHeader('content-type', 'application/json')
     response.end(JSON.stringify({ ok: false, error: { code: 'route/not-found', message: 'no such route' } }))
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as AddressInfo).port
+  const port = await listenReachable(server)
   return {
     url: `http://127.0.0.1:${String(port)}`,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
