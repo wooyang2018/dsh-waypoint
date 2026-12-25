@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { after, before, describe, it } from 'node:test'
 
+import { listenReachable } from '../../../../scripts/test/listen.ts'
 import { ModelCredentialProxy } from '../../src/credentials/proxy.ts'
 
 const PROXY_TOKEN = 'proxy-test-token-0123456789'
@@ -32,10 +33,9 @@ async function startUpstream(): Promise<Upstream> {
       res.end(JSON.stringify({ ok: true }))
     })
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
-  const address = server.address() as { port: number }
+  const port = await listenReachable(server)
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: `http://127.0.0.1:${String(port)}`,
     hits,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   }
