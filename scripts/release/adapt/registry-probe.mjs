@@ -29,13 +29,16 @@ import {
   expectedShapesForService,
   extractDeleteDesc,
   findInstalledPackages,
+  mixedProbeVersions,
   optionalShapesForService,
   parseDshCopy,
   parseRequiredMethods,
   parseSignatureTables,
   patchedTerminalMethods,
+  planProbePackages,
   rangeAdmits,
   readWorkspacePins,
+  resolveOldProbePackages,
   shapeMismatches,
   shapeUncoveredRequired,
   terminalFaceMethods,
@@ -242,27 +245,24 @@ export async function runProbe(items, version, options) {
   try {
     const freshDir = join(scratch, 'new')
     const workspacePins = readWorkspacePins(readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'))
-    /** @type {Map<string, string>} */
-    const probePackagesToInstall = new Map(Object.keys(workspacePins.overrides).map(name => [name, version]))
+    /** @type {string[]} */
+    const devDependencyNames = []
     for (const manifestPath of ['package.json', join('packages', 'local-plugin', 'package.json'), join('packages', 'remote-agent', 'package.json')]) {
       for (const name of Object.keys(dshDevDependencies(readFileSync(join(repoRoot, manifestPath), 'utf8')))) {
-        probePackagesToInstall.set(name, version)
+        devDependencyNames.push(name)
       }
     }
     // The plugin's optional peers include the concrete service packages whose
     // prototypes carry the stock shapes. A hoisted tree with autoInstallPeers
     // off omits them unless named directly, which used to make a capture import
     // fail on a transitive peer missing from the probe's own package set.
-    for (const entry of SERVICES) probePackagesToInstall.set(entry.module, version)
-    // Several capture packages import a peer on their module-evaluation path;
-    // with autoInstallPeers off, hoisting only some of them leaves those ESM
-    // imports unresolved even though the runtime itself installs. Both are
-    // published but outside the DSH-versioned override list.
-    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-group', '1.2.1')
-    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-include', '1.2.1')
-    probePackagesToInstall.set('@deepseek-ai/cordis-plugin-loader', '1.2.1')
-    probePackagesToInstall.set('@deepseek-ai/dsh-anonymous-user-id', version)
-    const installed = installProbeRuntime(version, freshDir, probePackagesToInstall)
+    const packageInputs = {
+      overrideNames: Object.keys(workspacePins.overrides),
+      devDependencyNames,
+      serviceModules: SERVICES.map(entry => entry.module),
+    }
+    const probePlan = planProbePackages(version, packageInputs)
+    const installed = installProbeRuntime(version, freshDir, probePlan.packages)
     if (!installed.ok) {
       add(items, { id: 'probe.runtime', status: 'fail', detail: installed.detail })
       return
@@ -429,18 +429,49 @@ export async function runProbe(items, version, options) {
       if (oldVersion === undefined) {
         add(items, { id: 'probe.libs', status: 'fail', detail: 'could not read the current DSH_TARGET for comparison' })
       } else {
-        const oldInstall = installProbeRuntime(oldVersion, oldDir, probePackagesToInstall)
-        if (!oldInstall.ok) {
-          add(items, { id: 'probe.libs', status: 'fail', detail: oldInstall.detail })
-        } else {
-          const result = compareLibs(join(oldDir, 'node_modules'), join(freshDir, 'node_modules'))
+        const oldPlan = planProbePackages(oldVersion, packageInputs)
+        const resolved = resolveOldProbePackages(oldPlan, oldVersion, (name, targetVersion) =>
+          registryVersion(`${name}@${targetVersion}`))
+        if (resolved.unknown.length > 0) {
           add(items, {
             id: 'probe.libs',
-            status: 'info',
-            detail: `compared ${String(result.compared)} package(s); differing lib/: ${result.differing.join(', ') || '(none)'}`
-              + `; missing in new: ${result.missingInNew.join(', ') || '(none)'}`
-              + `; new only: ${result.missingInOld.join(', ') || '(none)'}`,
+            status: 'fail',
+            detail: `could not verify ${oldVersion} availability for: ${resolved.unknown.join('; ')}; refusing to compare a mixed tree`,
           })
+        } else {
+          const oldInstall = installProbeRuntime(oldVersion, oldDir, resolved.packages)
+          if (!oldInstall.ok) {
+            add(items, { id: 'probe.libs', status: 'fail', detail: oldInstall.detail })
+          } else {
+            const oldPackages = findInstalledPackages(oldDir)
+            const comparedVersioned = oldPlan.versioned.filter(name => resolved.packages.has(name))
+            const mixed = mixedProbeVersions(oldPackages, comparedVersioned, oldVersion, directory => {
+              try {
+                const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+                return typeof manifest.version === 'string' ? manifest.version : undefined
+              } catch {
+                return undefined
+              }
+            })
+            if (mixed.length > 0) {
+              add(items, {
+                id: 'probe.libs',
+                status: 'fail',
+                detail: `old probe tree is mixed (expected ${oldVersion}): ${mixed.slice(0, 8).join(', ')}`
+                  + `${mixed.length > 8 ? ` and ${String(mixed.length - 8)} more` : ''}; refusing to compare`,
+              })
+            } else {
+              const result = compareLibs(join(oldDir, 'node_modules'), join(freshDir, 'node_modules'))
+              add(items, {
+                id: 'probe.libs',
+                status: 'info',
+                detail: `compared ${String(result.compared)} package(s) (${oldVersion} -> ${version}); differing lib/: ${result.differing.join(', ') || '(none)'}`
+                  + `; absent at ${oldVersion}: ${resolved.absent.join(', ') || '(none)'}`
+                  + `; missing in new: ${result.missingInNew.join(', ') || '(none)'}`
+                  + `; new only: ${result.missingInOld.join(', ') || '(none)'}`,
+              })
+            }
+          }
         }
       }
     }

@@ -18,6 +18,7 @@ import {
   countVersionOccurrences,
   extractDeleteDesc,
   hashTree,
+  mixedProbeVersions,
   parseDshCopy,
   parseRequiredMethods,
   parseSignatureTables,
@@ -25,9 +26,11 @@ import {
   lockfileProblems,
   planManifestRewrite,
   planDeclaredRewrites,
+  planProbePackages,
   planWorkspaceRewrite,
   rangeAdmits,
   readWorkspacePins,
+  resolveOldProbePackages,
   shapeMismatches,
   shapeUncoveredRequired,
   terminalFaceMethods,
@@ -70,6 +73,85 @@ describe('workspace pins', () => {
     const partial = WORKSPACE.replace("'@deepseek-ai/dsh-b': 1.0.0", "'@deepseek-ai/dsh-b': 0.9.0")
     const result = planWorkspaceRewrite(partial, '1.0.0', '2.0.0')
     assert.ok(result.problems.some(problem => problem.includes('dsh-b') && problem.includes('0.9.0')))
+  })
+})
+
+describe('probe package plans', () => {
+  const inputs = {
+    overrideNames: ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-agent'],
+    devDependencyNames: ['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-api-gateway', '@deepseek-ai/dsh-session'],
+    serviceModules: ['@deepseek-ai/dsh-api-terminal-controller'],
+  }
+
+  it('pins every release-versioned package to the release whose tree is built', () => {
+    const oldPlan = planProbePackages('0.3.0-rc.4', inputs)
+    const newPlan = planProbePackages('0.3.0-rc.5', inputs)
+    for (const name of oldPlan.versioned) {
+      assert.equal(oldPlan.packages.get(name), '0.3.0-rc.4', `${name} follows the old release`)
+      assert.equal(newPlan.packages.get(name), '0.3.0-rc.5', `${name} follows the new release`)
+    }
+    for (const name of [
+      '@deepseek-ai/cordis-plugin-group',
+      '@deepseek-ai/cordis-plugin-include',
+      '@deepseek-ai/cordis-plugin-loader',
+    ]) {
+      assert.equal(oldPlan.packages.get(name), '1.2.1', `${name} keeps its fixed version in the old tree`)
+      assert.equal(newPlan.packages.get(name), '1.2.1', `${name} keeps its fixed version in the new tree`)
+      assert.equal(oldPlan.versioned.includes(name), false, `${name} is not treated as release-versioned`)
+    }
+    assert.equal(oldPlan.packages.get('@deepseek-ai/dsh-anonymous-user-id'), '0.3.0-rc.4')
+    assert.equal(newPlan.packages.get('@deepseek-ai/dsh-anonymous-user-id'), '0.3.0-rc.5')
+  })
+
+  it('drops packages confirmed absent from the previous release and keeps fixed pins', () => {
+    const oldPlan = planProbePackages('0.3.0-rc.4', inputs)
+    const resolved = resolveOldProbePackages(oldPlan, '0.3.0-rc.4', name => (
+      name === '@deepseek-ai/dsh-api-terminal-controller'
+        ? { state: 'absent' }
+        : { state: 'published', version: '0.3.0-rc.4' }
+    ))
+    assert.equal(resolved.packages.has('@deepseek-ai/dsh-api-terminal-controller'), false)
+    assert.equal(resolved.packages.get('@deepseek-ai/dsh-session'), '0.3.0-rc.4')
+    assert.equal(resolved.packages.get('@deepseek-ai/cordis-plugin-group'), '1.2.1')
+    assert.deepEqual(resolved.absent, ['@deepseek-ai/dsh-api-terminal-controller'])
+    assert.deepEqual(resolved.unknown, [])
+  })
+
+  it('stops the comparison when a previous-release answer cannot be verified', () => {
+    const oldPlan = planProbePackages('0.3.0-rc.4', inputs)
+    const resolved = resolveOldProbePackages(oldPlan, '0.3.0-rc.4', name => (
+      name === '@deepseek-ai/dsh-agent'
+        ? { state: 'unknown', failure: 'registry unavailable' }
+        : { state: 'published', version: '0.3.0-rc.4' }
+    ))
+    assert.equal(resolved.packages.has('@deepseek-ai/dsh-agent'), false)
+    assert.equal(resolved.absent.length, 0)
+    assert.deepEqual(resolved.unknown, ['@deepseek-ai/dsh-agent: registry unavailable'])
+  })
+
+  it('flags a target-version package installed into the previous-release tree', () => {
+    const installed = {
+      '@deepseek-ai/dsh-session': 'old/session',
+      '@deepseek-ai/dsh-agent': 'old/agent',
+      '@deepseek-ai/cordis-plugin-group': 'old/cordis',
+    }
+    const names = ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-api-gateway']
+    /** @type {Record<string, string>} */
+    const versions = {
+      'old/session': '0.3.0-rc.5',
+      'old/agent': '0.3.0-rc.4',
+      'old/cordis': '1.2.1',
+    }
+    assert.deepEqual(
+      mixedProbeVersions(installed, names, '0.3.0-rc.4', directory => versions[directory]),
+      ['@deepseek-ai/dsh-session@0.3.0-rc.5'],
+    )
+    versions['old/session'] = '0.3.0-rc.4'
+    assert.deepEqual(
+      mixedProbeVersions(installed, names, '0.3.0-rc.4', directory => versions[directory]),
+      [],
+      'a tree whose present versioned packages all match passes; an absent package is simply not compared',
+    )
   })
 })
 

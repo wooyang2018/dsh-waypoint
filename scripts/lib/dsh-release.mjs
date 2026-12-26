@@ -808,4 +808,109 @@ export function oldVersionLines(text, oldVersion) {
   return result
 }
 
+/**
+ * Packages the adaptation probe installs beside the runtime that do not follow
+ * the DSH release train. Their versions stay fixed in both compared trees.
+ *
+ * Several capture packages import a peer on their module-evaluation path; with
+ * autoInstallPeers off, hoisting only some of them leaves those ESM imports
+ * unresolved even though the runtime itself installs. They are published but
+ * outside the DSH-versioned override list.
+ */
+const PROBE_FIXED_PACKAGES = new Map([
+  ['@deepseek-ai/cordis-plugin-group', '1.2.1'],
+  ['@deepseek-ai/cordis-plugin-include', '1.2.1'],
+  ['@deepseek-ai/cordis-plugin-loader', '1.2.1'],
+])
+
+/**
+ * @typedef {object} ProbePackagePlan
+ * @property {Map<string, string>} packages Package name to spec for one release.
+ * @property {string[]} versioned Packages that follow the DSH version.
+ */
+
+/**
+ * Build the package set an adaptation probe installs for one release.
+ *
+ * The workspace overrides, the DSH devDependencies and the captured services are
+ * all versioned with DSH: they must be pinned to the release whose tree is being
+ * built, never to whichever release the repository currently targets. Only the
+ * fixed non-DSH packages keep their own versions.
+ *
+ * @param {string} version DSH release to pin the versioned packages to.
+ * @param {{ overrideNames?: readonly string[], devDependencyNames?: readonly string[], serviceModules?: readonly string[] }} inputs Package names the probe needs beside the runtime.
+ * @returns {ProbePackagePlan} The install specs and which names are release-versioned.
+ */
+export function planProbePackages(version, inputs = {}) {
+  const packages = new Map()
+  const versioned = new Set([
+    ...(inputs.overrideNames ?? []),
+    ...(inputs.devDependencyNames ?? []),
+    ...(inputs.serviceModules ?? []),
+    '@deepseek-ai/dsh-anonymous-user-id',
+  ])
+  for (const name of versioned) packages.set(name, version)
+  for (const [name, spec] of PROBE_FIXED_PACKAGES) packages.set(name, spec)
+  return { packages, versioned: [...versioned] }
+}
+
+/**
+ * Resolve one previous release's probe package set.
+ *
+ * A package the target introduced has no previous-release tarball. Leave it out
+ * of the old tree so the comparison reports it as new-only instead of failing
+ * the whole install; a registry answer that cannot be read is different — it
+ * proves nothing and must stop the comparison rather than silently mixing
+ * releases.
+ *
+ * @param {ProbePackagePlan} plan Plan built for the previous release.
+ * @param {string} version Previous DSH release.
+ * @param {(name: string, version: string) => { state: string, failure?: string }} lookup Registry availability answer for `name@version`.
+ * @returns {{ packages: Map<string, string>, absent: string[], unknown: string[] }} Install specs plus unavailable and unverified names.
+ */
+export function resolveOldProbePackages(plan, version, lookup) {
+  const versioned = new Set(plan.versioned)
+  const packages = new Map()
+  for (const [name, spec] of plan.packages) {
+    if (!versioned.has(name)) packages.set(name, spec)
+  }
+  /** @type {string[]} */
+  const absent = []
+  /** @type {string[]} */
+  const unknown = []
+  for (const name of plan.versioned) {
+    const answer = lookup(name, version)
+    if (answer.state === 'published') packages.set(name, version)
+    else if (answer.state === 'absent') absent.push(name)
+    else unknown.push(`${name}: ${String(answer.failure ?? 'unknown')}`)
+  }
+  return { packages, absent, unknown }
+}
+
+/**
+ * Find packages in a previous-release probe tree that are not that release.
+ *
+ * The comparison is only evidence if both sides are the releases they claim to
+ * be. A versioned package installed from the target release in the old tree
+ * turns the diff into a target-against-target comparison for exactly the
+ * packages the adaptation is most concerned with, so report it as a failure.
+ *
+ * @param {Record<string, string>} installed Package name to installed directory.
+ * @param {readonly string[]} names Release-versioned packages expected in this tree.
+ * @param {string} expectedVersion Release the tree was asked to install.
+ * @param {(directory: string) => string | undefined} readVersion Reads one installed package's version.
+ * @returns {string[]} Offending `name@actual` entries; empty when every present package matches.
+ */
+export function mixedProbeVersions(installed, names, expectedVersion, readVersion) {
+  /** @type {string[]} */
+  const offending = []
+  for (const name of names) {
+    const directory = installed[name]
+    if (directory === undefined) continue
+    const actual = readVersion(directory)
+    if (actual !== expectedVersion) offending.push(`${name}@${String(actual ?? 'unreadable')}`)
+  }
+  return offending
+}
+
 export { VERSION }
