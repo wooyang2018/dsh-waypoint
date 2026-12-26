@@ -630,7 +630,8 @@ try {
           pluginConfig: requirements.pluginConfig,
           ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
           addHost,
-          fixtureModel: requirements.scriptedModel === true,
+          fixtureModel: requirements.scriptedModel === true || requirements.localScriptedModel === true,
+          ...requirements.localScriptedModel === true ? { localScriptedModel: true } : {},
         })
 } catch (error) {
   await cleanupThrowaway()
@@ -716,6 +717,7 @@ async function runSteps() {
         args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
+        localModel: target$ !== undefined && 'localModel' in target$ ? target$.localModel : undefined,
         page: hasPage ? target$?.page : undefined,
         // A `ui.popup` step has to arm `waitForEvent('popup')` and later look for a
         // page the click opened into, and both are facts about the browser rather

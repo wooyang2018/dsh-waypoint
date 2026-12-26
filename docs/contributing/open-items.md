@@ -67,6 +67,9 @@
 | 点转写里的远端 dev-server 链接 | 已覆盖 | `link-forward-click`：真实点击那个 `target="_blank"` 锚点，`ui.popup` 观测到本机 `127.x.y.z:<port>/deep/path` 的窗口与 `WP-LINK-OK` 正文，随后 `state.view` 确认端口已发布；同一链接再点一次，地址与转发数都不变。Web 载体用占位窗口投递 |
 | 在镜像会话里提交会话反馈 | 已覆盖 | `session-feedback-ui`：经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交，等 portal 里的成功 toast，再以 `session.snapshot.types` 从远端的持久日志读到 `feedback/record` |
 | 镜像会话里点输入框的**继续生成**让远端续上 | **已覆盖** | `session-continuation`：远端 loopback 上的脚本化模型端点（`model.start-scripted`）让第一轮以 `STREAM_CLOSED` 结束；场景在真 UI 里等 **继续生成** 按钮出现并真实点击，远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到第二次主请求且两次都带着原始提示（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里 |
+| 模型真的调用 `remote_*` 工具并收到真实结果 | 已覆盖 | `agent-tools-model-tools`：本地脚本化模型链式调用 8 个非主机写工具，8 条真实结果成功回传且工作区新建可见；`agent-tools-host-approval`：模型调用 5 个主机写工具，审批卡逐一出现、允许后执行并核对状态。两条都不花真实模型调用 |
+| 主机写工具的审批卡挡住模型调用 | 已覆盖 | `agent-tools-host-approval`：`remote_host_auto_provision`、`remote_host_add`、`remote_host_connect`、`remote_host_restart`、`remote_host_provision` 每个都在模型 `tool_use` 后停在 `[data-approval-key]`，点「允许一次」才执行；不点卡就不会有工具结果 |
+| 关掉 Agent tools 分组后下一次模型请求里工具真的消失 | 已覆盖 | `agent-tools-model-groups`：同一本地会话里经 `agent-tools` 端点切换三组开关，逐轮断言真实主请求的 `remote_*` 工具表为 13 → 7 → 11 → 8 → 13；设置页点击本身仍由 `settings-agent-tools` 覆盖 |
 
 有一行值得读第二遍，因为它是「只覆盖了一半」的例子：
 

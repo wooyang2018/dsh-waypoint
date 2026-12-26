@@ -1,0 +1,280 @@
+{
+  "id": "agent-tools-model-tools",
+  "title": "A local model really invokes the eight non-host-writing remote tools and receives their real results",
+  "requires": {
+    "agent": false,
+    "driver": "ui",
+    "localScriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-agent-tools-model/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-agent-tools-model/global",
+      "remoteStart": "nohup",
+      "credentialProxy": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-TOOLS-CHAIN",
+        "title": "Agent tools chain",
+        "reply": "WP-TOOLS-CHAIN-DONE"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/waypoint-agent-tools-model"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/waypoint-agent-tools-added"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/waypoint-agent-tools-model"
+      },
+      "expect": {
+        "path": "/tmp/waypoint-agent-tools-model"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-TOOLS-CHAIN",
+        "title": "Agent tools chain",
+        "reply": "WP-TOOLS-CHAIN-DONE",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_tool_hosts_list",
+            "toolName": "remote_hosts_list",
+            "toolInput": {},
+            "resultMustContain": "$target"
+          },
+          {
+            "toolId": "toolu_wp_tool_workspaces_list",
+            "toolName": "remote_workspaces_list",
+            "toolInput": {
+              "hostId": "{{hostId}}"
+            },
+            "resultMustContain": "/tmp/waypoint-agent-tools-model"
+          },
+          {
+            "toolId": "toolu_wp_tool_workspace_add",
+            "toolName": "remote_workspace_add",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "path": "/tmp/waypoint-agent-tools-added",
+              "title": "wp-tool-added"
+            },
+            "resultMustContain": "/tmp/waypoint-agent-tools-added"
+          },
+          {
+            "toolId": "toolu_wp_tool_sessions_list",
+            "toolName": "remote_sessions_list",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "workspaceId": "{{workspaceId}}"
+            },
+            "resultMustContain": "\"sessions\""
+          },
+          {
+            "toolId": "toolu_wp_tool_session_snapshot",
+            "toolName": "remote_session_snapshot",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "sessionId": "{{sessionId}}",
+              "limit": 20
+            },
+            "resultMustContain": "\"events\""
+          },
+          {
+            "toolId": "toolu_wp_tool_session_create",
+            "toolName": "remote_session_create",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "workspaceId": "{{workspaceId}}"
+            },
+            "resultMustContain": "\"sessionId\""
+          },
+          {
+            "toolId": "toolu_wp_tool_session_prompt",
+            "toolName": "remote_session_prompt",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "sessionId": "{{sessionId}}",
+              "text": "WP-TOOL-PROMPT"
+            },
+            "resultMustContain": "\"accepted\""
+          },
+          {
+            "toolId": "toolu_wp_tool_session_cancel",
+            "toolName": "remote_session_cancel",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "sessionId": "{{sessionId}}"
+            },
+            "resultMustContain": "\"accepted\""
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 8
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays",
+      "args": {
+        "waitMs": 5000
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建会话",
+          "New chat"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-TOOLS-CHAIN: use the remote tools in order and report the final marker."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-TOOLS-CHAIN-DONE",
+        "timeoutMs": 180000,
+        "limit": 16000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 9,
+        "unknownRequests": 0,
+        "remoteToolCount": 13,
+        "toolCalls": 8,
+        "toolResults": 8,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 8,
+        "expectedResultCount": 8
+      }
+    },
+    {
+      "verb": "workspace.list",
+      "args": {
+        "path": "/tmp/waypoint-agent-tools-added"
+      },
+      "expect": {
+        "path": "/tmp/waypoint-agent-tools-added",
+        "present": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "agent-tools-model-tools"
+      }
+    }
+  ]
+}

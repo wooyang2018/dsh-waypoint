@@ -45,6 +45,7 @@ import { FAULT_VERBS } from './fault-verbs.mjs'
 import { FORWARD_VERBS } from './forward-verbs.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
 import { MODEL_FIXTURE_VERBS } from './model-fixture-verbs.mjs'
+import { LOCAL_MODEL_VERBS } from './local-model-verbs.mjs'
 import {
   agentPost,
   agentRoute,
@@ -96,6 +97,9 @@ import {
  *   previous step recorded; `compare: true` / `useNew` / `blank` are the three
  *   arguments that choose between those sources.
  * @property {import('../drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui`/`desktop` drivers.
+ * @property {import('../local-scripted-model.mjs').LocalScriptedModel | undefined} [localModel]
+ *   Present only when the scenario declares `requires.localScriptedModel: true`;
+ *   the in-process endpoint the local Host calls as its model.
  * @property {import('@playwright/test').Page | undefined} page Present under `ui` (a browser) and `desktop` (the shell).
  * @property {import('@playwright/test').Browser | undefined} [browser] The Playwright handle
  *   behind `page`. A verb that captures what a click opened needs the context, not
@@ -527,6 +531,10 @@ export const CORE_VERBS = {
     const hosts = Array.isArray(state.hosts) ? state.hosts : []
     /** @type {Record<string, unknown>} */
     const host = hosts[0] === undefined ? {} : { ...hosts[0] }
+    const hostId = String(host.id ?? '')
+    if (hostId !== '' && (typeof context.scratch.hostId !== 'string' || context.scratch.hostId === '')) {
+      context.scratch.hostId = hostId
+    }
     const forwards = Array.isArray(host.forwards) ? host.forwards : []
     exact(context.checks, `${context.step}.core.readable`, 'the plugin state answered', true,
       `${String(hosts.length)} host(s), ${String(forwards.length)} forward(s)`)
@@ -539,7 +547,9 @@ export const CORE_VERBS = {
     const phase = String(host.phase ?? '')
     return {
       hostCount: hosts.length,
+      hostId,
       hostIds: hosts.map(row => String((/** @type {Record<string, unknown>} */ (row)).id ?? '')),
+      hostLabels: hosts.map(row => String((/** @type {Record<string, unknown>} */ (row)).label ?? '')),
       hosts,
       phase,
       connected: phase === 'connected',
@@ -561,6 +571,42 @@ export const CORE_VERBS = {
       agentToolsSessions: (/** @type {Record<string, unknown>} */ (state.agentTools ?? {})).sessions === true,
       mirroredWorkspaceCount: Array.isArray(state.mirroredWorkspaceIds) ? state.mirroredWorkspaceIds.length : 0,
     }
+  },
+
+  /**
+   * Change the Agent tools switches through the plugin's own authenticated route.
+   *
+   * The Settings card's click path is covered by `settings-agent-tools`; this
+   * verb exists so a scenario can change one group and immediately ask the local
+   * model what the next request actually carried, without routing every assertion
+   * through the settings UI.
+   */
+  'agent-tools.set': async context => {
+    const api = requireApi(context)
+    /** @type {Record<string, boolean>} */
+    const patch = {}
+    for (const group of ['hosts', 'workspaces', 'sessions']) {
+      const value = context.args[group]
+      if (typeof value === 'boolean') patch[group] = value
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new Error('agent-tools.set needs at least one of args.hosts, args.workspaces or args.sessions as a boolean')
+    }
+    const saved = await api.call('agent-tools', patch)
+    /** @type {Record<string, boolean>} */
+    const result = {
+      hosts: saved.hosts === true,
+      workspaces: saved.workspaces === true,
+      sessions: saved.sessions === true,
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.saved`,
+      'the Agent tools endpoint returned the persisted switches',
+      Object.entries(patch).every(([group, wanted]) => result[group] === wanted),
+      `hosts=${String(result.hosts)}, workspaces=${String(result.workspaces)}, sessions=${String(result.sessions)}`,
+    )
+    return result
   },
 
   /**
@@ -1265,6 +1311,8 @@ export const VERBS = {
   ...FAULT_VERBS,
   // The model half: a scripted model endpoint on the remote loopback.
   ...MODEL_FIXTURE_VERBS,
+  // The local-model half: the in-process endpoint for tools on this Host.
+  ...LOCAL_MODEL_VERBS,
 }
 
 /**
@@ -1298,7 +1346,7 @@ export function assertNoVerbCollisions(parts, merged) {
   )
 }
 
-assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS, MODEL_FIXTURE_VERBS], VERBS)
+assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS, MODEL_FIXTURE_VERBS, LOCAL_MODEL_VERBS], VERBS)
 
 /**
  * Which registry owns which verb prefixes.
@@ -1318,7 +1366,7 @@ assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS, MODEL_
  * needs neither a page nor a process to kill.
  */
 export const VERB_OWNERSHIP = {
-  core: ['env', 'agent', 'state', 'workspace', 'remote', 'session', 'mirror', 'model'],
+  core: ['env', 'agent', 'state', 'agent-tools', 'workspace', 'remote', 'session', 'mirror', 'model'],
   ui: ['ui'],
   forward: ['forward', 'remote'],
   fault: ['fault', 'host'],

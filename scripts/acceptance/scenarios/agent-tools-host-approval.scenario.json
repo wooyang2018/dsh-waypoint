@@ -1,0 +1,717 @@
+{
+  "id": "agent-tools-host-approval",
+  "title": "A local model's five host-writing tools each raise a real approval card and run only after Allow once",
+  "requires": {
+    "agent": false,
+    "driver": "ui",
+    "fault": true,
+    "localScriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-agent-tools-approval/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-agent-tools-approval/global",
+      "remoteStart": "nohup",
+      "credentialProxy": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true,
+        "autoProvision": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-APPROVAL-AUTO-PROVISION",
+        "title": "Agent tools approval",
+        "reply": "WP-APPROVAL-AUTO-PROVISION-ALLOWED",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_gate_auto_provision",
+            "toolName": "remote_host_auto_provision",
+            "toolInput": {
+              "hostId": "{{hostId}}",
+              "enabled": false
+            },
+            "resultMustContain": "sshTarget"
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 1
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays",
+      "args": {
+        "waitMs": 5000
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建会话",
+          "New chat"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-APPROVAL-AUTO-PROVISION: call the host tool and wait for my decision."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "agent-tools-host-approval-card"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-approval-key] button",
+        "index": -1
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-AUTO-PROVISION-ALLOWED",
+        "timeoutMs": 120000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "unknownRequests": 0,
+        "toolCalls": 1,
+        "toolResults": 1,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 1,
+        "expectedResultCount": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true,
+        "autoProvision": false
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-APPROVAL-HOST-ADD",
+        "title": "Agent tools approval",
+        "reply": "WP-APPROVAL-HOST-ADD-ALLOWED",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_gate_host_add",
+            "toolName": "remote_host_add",
+            "toolInput": {
+              "sshTarget": "wp-tool-dummy.invalid",
+              "label": "wp-tool-dummy",
+              "autoConnect": false
+            },
+            "resultMustContain": "wp-tool-dummy"
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 1
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-APPROVAL-HOST-ADD: call the host tool and wait for my decision."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-approval-key] button",
+        "index": -1
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-HOST-ADD-ALLOWED",
+        "timeoutMs": 120000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "unknownRequests": 0,
+        "toolCalls": 1,
+        "toolResults": 1,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 1,
+        "expectedResultCount": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 2,
+        "hostLabels": {
+          "includes": [
+            "wp-tool-dummy"
+          ]
+        }
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-APPROVAL-HOST-CONNECT",
+        "title": "Agent tools approval",
+        "reply": "WP-APPROVAL-HOST-CONNECT-ALLOWED",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_gate_host_connect",
+            "toolName": "remote_host_connect",
+            "toolInput": {
+              "hostId": "{{hostId}}"
+            },
+            "resultMustContain": "sshTarget"
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 1
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-APPROVAL-HOST-CONNECT: call the host tool and wait for my decision."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-approval-key] button",
+        "index": -1
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-HOST-CONNECT-ALLOWED",
+        "timeoutMs": 180000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "unknownRequests": 0,
+        "toolCalls": 1,
+        "toolResults": 1,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 1,
+        "expectedResultCount": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "args": {
+        "until": {
+          "connected": true
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-APPROVAL-HOST-RESTART",
+        "title": "Agent tools approval",
+        "reply": "WP-APPROVAL-HOST-RESTART-ALLOWED",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_gate_host_restart",
+            "toolName": "remote_host_restart",
+            "toolInput": {
+              "hostId": "{{hostId}}"
+            },
+            "resultMustContain": "sshTarget"
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 1
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-APPROVAL-HOST-RESTART: call the host tool and wait for my decision."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-approval-key] button",
+        "index": -1
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-HOST-RESTART-ALLOWED",
+        "timeoutMs": 240000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "unknownRequests": 0,
+        "toolCalls": 1,
+        "toolResults": 1,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 1,
+        "expectedResultCount": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "args": {
+        "until": {
+          "connected": true
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-APPROVAL-HOST-PROVISION",
+        "title": "Agent tools approval",
+        "reply": "WP-APPROVAL-HOST-PROVISION-ALLOWED",
+        "toolCalls": [
+          {
+            "toolId": "toolu_wp_gate_host_provision",
+            "toolName": "remote_host_provision",
+            "toolInput": {
+              "hostId": "{{hostId}}"
+            },
+            "resultMustContain": "sshTarget"
+          }
+        ]
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 1
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-APPROVAL-HOST-PROVISION: call the host tool and wait for my decision."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-approval-key] button",
+        "index": -1
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-approval-key]",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-APPROVAL-HOST-PROVISION-ALLOWED",
+        "timeoutMs": 600000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 2,
+        "unknownRequests": 0,
+        "toolCalls": 1,
+        "toolResults": 1,
+        "toolResultErrors": 0,
+        "resultsMatchingExpected": 1,
+        "expectedResultCount": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "args": {
+        "until": {
+          "connected": true
+        },
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        },
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "agent-tools-host-approval-done"
+      }
+    }
+  ]
+}

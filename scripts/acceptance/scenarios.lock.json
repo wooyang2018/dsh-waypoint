@@ -1,6 +1,9 @@
 {
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
+    "agent-tools-host-approval.scenario.json": "73a272581aff27da5af0ddeda95bc10ddb788893a9072c4f902e014466519e0d",
+    "agent-tools-model-groups.scenario.json": "0dae28e6c7cfae5faed95bcdf826d411933c745a657aacf20765e56d964d246b",
+    "agent-tools-model-tools.scenario.json": "0aac0b8df64163d847472952de7742402ffbc24d66536ad61263d0287f50b862",
     "attachment-roundtrip.scenario.json": "c50fe67a4bf9b4e0b5f2c74b75fbddeb0649c71f68d837c8b57e3880e322be7a",
     "bash-omitted-description.scenario.json": "4d32487252b9219f5dfc33ef5535de61a0e3f29f6c2cfd2d00e5ae01c4c1303b",
     "blank-promotion.scenario.json": "8211b482431559e5674d39146887d5397753d081cf0134ec2cf1ab722310d27c",

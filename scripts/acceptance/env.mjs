@@ -384,6 +384,10 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [scriptedModel] The scenario talks to its own scripted
  *   model endpoint instead of a real provider, so no `--allow-model` gate applies.
+ * @property {boolean} [localScriptedModel] The scenario talks to the driver's
+ *   in-process scripted endpoint on the local Host's loopback, injected as the
+ *   throwaway profile's default model. Used for local model tools such as the
+ *   `remote_*` family; no real provider call and no `--allow-model` gate.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
  * @property {boolean} [noHost] Boot the driver's host **without registering the SSH
