@@ -738,7 +738,6 @@ function WorkspaceHostSection({ api, t, host, busy, setBusy, onHostChanged }: {
                 const regionId = `dshwp-workspace-sessions-${host.id}-${workspace.workspaceId}`
                 const sessionsState = sessionStates[workspace.workspaceId]
                 const workspaceSessions = sessionsState?.status === 'ready' ? sessionsState.result.sessions : undefined
-                const archivedCount = workspaceSessions?.filter(session => session.archived).length ?? 0
                 return (
                 <li
                   key={workspace.workspaceId}
@@ -863,12 +862,6 @@ function WorkspaceHostSection({ api, t, host, busy, setBusy, onHostChanged }: {
                               )
                             : (
                               <>
-                                <p className="dshwp-hint dshwp-workspace-sessions-summary">
-                                  {fill(t, 'settings.workspaceSessionsSummary', {
-                                    total: String(workspaceSessions?.length ?? 0),
-                                    archived: String(archivedCount),
-                                  })}
-                                </p>
                                 {(workspaceSessions?.length ?? 0) === 0
                                   ? <p className="dshwp-empty">{t('settings.workspaceSessionsEmpty')}</p>
                                   : (

@@ -543,7 +543,6 @@ describe('workspace rows in the real React panel', () => {
       assert.ok(rendered.includes('settings.workspaceSessionUnarchive'))
       assert.ok(rendered.includes('settings.workspaceSessionsUntitled'))
       assert.ok(rendered.includes('settings.workspaceSessionsSubagent'))
-      assert.ok(rendered.includes('settings.workspaceSessionsSummary'))
     } finally { await test.dispose() }
   })
 

@@ -1038,8 +1038,6 @@
   background: var(--dshwp-softer);
 }
 
-.dshwp-workspace-sessions-summary { margin: 0; }
-
 .dshwp-workspace-sessions-list {
   list-style: none;
   margin: 0;
