@@ -467,6 +467,44 @@ describe('terminal manager', () => {
     }
   })
 
+  it('arms the idle sweep with the first terminal and disarms it once the table is empty', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
+    const originalSetInterval = globalThis.setInterval
+    const originalClearInterval = globalThis.clearInterval
+    const armed: unknown[] = []
+    const cleared: unknown[] = []
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      const handle = originalSetInterval(...args)
+      armed.push(handle)
+      return handle
+    }) as typeof setInterval
+    globalThis.clearInterval = ((handle: unknown) => {
+      cleared.push(handle)
+      originalClearInterval(handle as never)
+    }) as typeof clearInterval
+    const manager = new RemoteTerminalManager({
+      spawnPty: () => fakePty().pty,
+      roots: async () => [dir],
+    })
+    try {
+      assert.equal(armed.length, 0, 'constructing the manager with no terminals creates no timer')
+      await manager.create({ id: 'timed', cwd: dir, cols: 80, rows: 24 })
+      assert.equal(armed.length, 1, 'the first terminal starts the sweep')
+      await manager.create({ id: 'timed', cwd: dir, cols: 80, rows: 24 })
+      assert.equal(armed.length, 1, 'an idempotent create does not add a second timer')
+      await manager.close('timed')
+      assert.equal(cleared.includes(armed[0]), true, 'closing the last terminal clears the sweep')
+      assert.equal(manager.list().length, 0)
+      await manager.create({ id: 'again', cwd: dir, cols: 80, rows: 24 })
+      assert.equal(armed.length, 2, 'a later terminal starts a fresh sweep')
+    } finally {
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('runs a login shell through the native binding', { skip: process.platform === 'win32' && 'requires a POSIX pty' }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
     const manager = new RemoteTerminalManager({ spawnPty, roots: async () => [dir] })
