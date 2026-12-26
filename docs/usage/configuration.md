@@ -158,7 +158,7 @@ profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyM
 | 偏好键（`security.*`） | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
 | `allowPortForwarding` | `true` | 是否允许发布远端 loopback 端口以打开 dev server 或远端 Web UI | 不需要逐端口转发时关闭；必须与 `portForwarding` 同时为真才生效 |
-| `allowRemoteTerminal` | `true` | 是否允许在镜像会话中创建、输入和 attach 远端 PTY | 不需要远端交互式终端时关闭；会关闭已跟踪的远端终端 |
+| `allowRemoteTerminal` | `true` | 是否允许在镜像会话中创建、输入和 attach 远端原生终端 | 不需要远端交互式终端时关闭；会结束本进程创建的远端终端并拒绝后续创建/输入/attach，本机终端与远端 DSH 自己开的终端不受影响 |
 | `allowLocalModelCredentials` | `true` | 是否允许运行本地模型代理，用本机 key 为远端请求作答 | 不希望本机 key 被远端请求使用时关闭；关闭后会停止本地代理并断开正在使用代理的主机，所有主机改为使用自己的模型凭据 |
 
 `portForwarding: false` 是配置层的硬约束，设置页无法绕过它。`allowLocalModelCredentials: false` 时，主机即使之前选过 Local proxy，连接也会继续但不再走本地代理，改用远端自身凭据；远端没有自有凭据时模型调用会失败。
@@ -212,12 +212,11 @@ profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyM
 
 ### 3.4 终端与 Git
 
+镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供（waypoint agent 只做代理），因此插件不再提供 `terminalIdleTimeoutMs`：终端保留、窗口 hold（`retain`）、空闲回收与配额由远端 DSH 的终端配置决定（0.3.0-rc.5 默认 `unattendedTimeoutMs` 2 小时、`maxTerminals` 8/会话、`maxAgentTerminals` 4/会话）。旧配置里遗留的 `terminalIdleTimeoutMs` 被当作未知键忽略，不再生效。
+
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `terminalIdleTimeoutMs` | `1800000`（30 分钟；0–86 400 000；`0` 关闭） | 远端终端多久没有客户端输入就关闭 | 有长时间只输出不输入的任务时上调。**只有输入会重置时钟**——一个只输出的流（`tail -f`、啰嗦的构建）不该让一个闲置 shell 永远活着，而按回车是唯一能保住它的动作 |
 | `gitCommand` | `git` | 只读 Git 桥跑的可执行文件，在**主机的**执行世界里解析 | 远端 PATH 上的 `git` 是包装脚本、或要用某个特定构建时 |
-
-`terminalIdleTimeoutMs` 的清扫间隔是 `idle/4`（钳到 10 ms–60 s），所以它不是一个精确的截止时刻：一个终端可能在空闲时间之后再多活最多四分之一的时长才被扫到。被关闭的终端会收到与 `POST /terminals/:id/close` 相同的末帧，并由 `info.reason`（`closed` 或 `idle`）说明是谁关的。
 
 ## 4. 常改与不该改
 
@@ -245,6 +244,6 @@ profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyM
 
 数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
 
-数字不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
+数字不会被拒绝的例外只剩一处：远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。终端几何与输入限额由远端原生终端控制器定义与校验。。
 
 相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)

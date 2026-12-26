@@ -47,9 +47,17 @@ import {
   directoryListPath,
   fileWatchPath,
   terminalAttachPath,
+  terminalActivityPath,
   terminalClosePath,
+  terminalEnvironmentPath,
+  terminalHandBackPath,
   terminalInputPath,
+  terminalListPath,
   terminalRenamePath,
+  terminalRetainPath,
+  terminalReadScreenPath,
+  terminalShellsPath,
+  terminalWatchPath,
   AGENT_ROUTES,
 } from './routes.ts'
 import { parseSseStream } from './sse.ts'
@@ -130,11 +138,20 @@ import type {
 } from './session-state.ts'
 import type { RemoteJobFollowFrame, RemoteJobListFrame } from './jobs.ts'
 import type {
+  RemoteTerminalActivity,
   RemoteTerminalCreateRequest,
+  RemoteTerminalEnvironment,
   RemoteTerminalFrame,
+  RemoteTerminalHandBackOutcome,
   RemoteTerminalInfo,
   RemoteTerminalInput,
+  RemoteTerminalInputBatch,
+  RemoteTerminalInputWindow,
   RemoteTerminalListResult,
+  RemoteTerminalRetentionFrame,
+  RemoteTerminalScreenPage,
+  RemoteTerminalScreenRequest,
+  RemoteTerminalShell,
 } from './terminal.ts'
 import type { RemoteGitRequest, RemoteGitResult } from './git.ts'
 import type {
@@ -224,7 +241,14 @@ import {
   isRemoteJobFollowFrame,
   isRemoteTerminalFrame,
   isRemoteTerminalInfo,
+  isRemoteTerminalActivityResult,
+  isRemoteTerminalEnvironment,
+  isRemoteTerminalHandBackResult,
   isRemoteTerminalListResult,
+  isRemoteTerminalRetentionFrame,
+  isRemoteTerminalRoster,
+  isRemoteTerminalScreenPage,
+  isRemoteTerminalShells,
 } from './validation.ts'
 import { isProtocolErrorCode } from './errors.ts'
 import {
@@ -1189,35 +1213,96 @@ export class RemoteAgentClient {
     yield* this.#openFrames(fileWatchPath(path), signal, isRemoteFileWatchFrame, 'file watch')
   }
 
-  /** Allocate one remote PTY. */
-  createTerminal(request: RemoteTerminalCreateRequest): Promise<RemoteTerminalInfo> {
-    return this.#request(AGENT_ROUTES.terminals, isRemoteTerminalInfo, { method: 'POST', body: request })
+  /** Allocate one terminal in a remote Session. */
+  createTerminal(sessionId: string, request: RemoteTerminalCreateRequest): Promise<RemoteTerminalInfo> {
+    return this.#request(terminalListPath(sessionId), isRemoteTerminalInfo, { method: 'POST', body: request })
   }
 
-  /** List remote PTYs owned by the agent. */
-  async listTerminals(): Promise<readonly RemoteTerminalInfo[]> {
-    const result: RemoteTerminalListResult = await this.#request(AGENT_ROUTES.terminals, isRemoteTerminalListResult)
+  /** List one remote Session's retained terminals. */
+  async listTerminals(sessionId: string): Promise<readonly RemoteTerminalInfo[]> {
+    const result: RemoteTerminalListResult = await this.#request(terminalListPath(sessionId), isRemoteTerminalListResult)
     return result.terminals
   }
 
-  /** Send input or resize to one remote PTY. */
-  async terminalInput(id: string, input: RemoteTerminalInput): Promise<void> {
-    await this.#request(terminalInputPath(id), isAcceptedResult, { method: 'POST', body: input })
+  /** Read one remote Session's current directory and native terminal limits. */
+  terminalEnvironment(sessionId: string): Promise<RemoteTerminalEnvironment> {
+    return this.#request(terminalEnvironmentPath(sessionId), isRemoteTerminalEnvironment)
   }
 
-  /** Rename one remote PTY. */
-  async renameTerminal(id: string, title: string): Promise<void> {
-    await this.#request(terminalRenamePath(id), isAcceptedResult, { method: 'POST', body: { title } })
+  /** Discover the shells available in one remote Session's execution environment. */
+  terminalShells(sessionId: string): Promise<readonly RemoteTerminalShell[]> {
+    return this.#request(terminalShellsPath(sessionId), isRemoteTerminalShells)
   }
 
-  /** Close one remote PTY. */
-  async closeTerminal(id: string): Promise<void> {
-    await this.#request(terminalClosePath(id), isAcceptedResult, { method: 'POST', body: {} })
+  /** Follow one remote Session's terminal roster stream. */
+  async *watchTerminals(sessionId: string, signal: AbortSignal): AsyncGenerator<readonly RemoteTerminalInfo[]> {
+    yield* this.#openFrames(terminalWatchPath(sessionId), signal, isRemoteTerminalRoster, 'terminal roster')
+  }
+
+  /** Send one ordered batch of input/resize commands to one attachment. */
+  async terminalInput(
+    sessionId: string,
+    id: string,
+    attachment: string,
+    commands: readonly RemoteTerminalInput[],
+  ): Promise<void> {
+    const body: RemoteTerminalInputBatch = { commands }
+    await this.#request(terminalInputPath(sessionId, id, attachment), isAcceptedResult, { method: 'POST', body })
+  }
+
+  /** Rename one remote terminal. */
+  async renameTerminal(sessionId: string, id: string, title: string): Promise<void> {
+    await this.#request(terminalRenamePath(sessionId, id), isAcceptedResult, { method: 'POST', body: { title } })
+  }
+
+  /** Close one remote terminal. */
+  async closeTerminal(sessionId: string, id: string): Promise<void> {
+    await this.#request(terminalClosePath(sessionId, id), isAcceptedResult, { method: 'POST', body: {} })
+  }
+
+  /** Hold one terminal for a window until the stream is cancelled. */
+  async *retainTerminal(sessionId: string, id: string, signal: AbortSignal): AsyncGenerator<RemoteTerminalRetentionFrame> {
+    yield* this.#openFrames(terminalRetainPath(sessionId, id), signal, isRemoteTerminalRetentionFrame, 'terminal retention')
   }
 
   /** Follow one terminal attachment stream. */
-  async *attachTerminal(id: string, signal: AbortSignal): AsyncGenerator<RemoteTerminalFrame> {
-    yield* this.#openFrames(terminalAttachPath(id), signal, isRemoteTerminalFrame, 'terminal')
+  async *attachTerminal(
+    sessionId: string,
+    id: string,
+    attachment: string,
+    signal: AbortSignal,
+    window?: RemoteTerminalInputWindow,
+  ): AsyncGenerator<RemoteTerminalFrame> {
+    yield* this.#openFrames(terminalAttachPath(sessionId, id, attachment, window), signal, isRemoteTerminalFrame, 'terminal')
+  }
+
+  /** Render one newest-relative screen page of a remote terminal. */
+  readTerminalScreen(
+    sessionId: string,
+    id: string,
+    request: RemoteTerminalScreenRequest,
+  ): Promise<RemoteTerminalScreenPage> {
+    return this.#request(terminalReadScreenPath(sessionId, id), isRemoteTerminalScreenPage, { method: 'POST', body: request })
+  }
+
+  /** Observe whether a remote terminal's shell is running a command. */
+  async terminalActivity(sessionId: string, id: string): Promise<RemoteTerminalActivity> {
+    const result = await this.#request(
+      terminalActivityPath(sessionId, id),
+      isRemoteTerminalActivityResult,
+      { method: 'POST', body: {} },
+    )
+    return result.activity
+  }
+
+  /** Return input control of a remote Agent terminal to its Agent. */
+  async terminalHandBack(sessionId: string, id: string, confirmed: boolean): Promise<RemoteTerminalHandBackOutcome> {
+    const result = await this.#request(
+      terminalHandBackPath(sessionId, id),
+      isRemoteTerminalHandBackResult,
+      { method: 'POST', body: { confirmed } },
+    )
+    return result.outcome
   }
 
   async #openStream(path: string, signal: AbortSignal): Promise<Response> {

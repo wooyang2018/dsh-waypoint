@@ -36,7 +36,7 @@ import {
   parseProtocolHeader,
   type ApiFailure,
   type ApiSuccess,
-  type RemoteTerminalFrame,
+  type RemoteTerminalInputWindow,
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
 import {
@@ -72,7 +72,9 @@ import {
   asSubagentStartRequest,
   asTeamModeRequest,
   asTerminalCreate,
-  asTerminalInput,
+  asTerminalHandBack,
+  asTerminalInputBatch,
+  asTerminalScreenRequest,
   asTerminalTitle,
   asWorkingDirectoryRequest,
   asWorkspaceRequest,
@@ -330,11 +332,11 @@ const AGENT_HANDLERS = {
     },
   }),
   terminals: entry('terminals', {
-    GET: (_route, { service, res }) => {
-      sendJson(res, { terminals: service.terminals.list() })
+    GET: async (_route, { service, res, url }) => {
+      sendJson(res, { terminals: await service.terminals.list(terminalSessionId(url)) })
     },
-    POST: async (_route, body, { service, res }) => {
-      sendJson(res, await service.terminals.create(asTerminalCreate(body)))
+    POST: async (_route, body, { service, res, url }) => {
+      sendJson(res, await service.terminals.create(terminalSessionId(url), asTerminalCreate(body)))
     },
   }),
   // ── Reads that answer a stream ─────────────────────────────────────────
@@ -354,8 +356,60 @@ const AGENT_HANDLERS = {
     },
   }),
   'terminal-attach': entry('terminal-attach', {
-    GET: async (route, { ctx, req, res, service }) => {
-      await streamTerminal(ctx, service, req, res, route.terminalId)
+    GET: async (route, { ctx, req, res, service, url }) => {
+      const sessionId = terminalSessionId(url)
+      const attachment = terminalAttachment(url)
+      const uplinkWindow = terminalUplinkWindow(url)
+      await streamTerminalFrames(ctx, service, req, res, `terminal ${route.terminalId}`, signal =>
+        service.terminals.attach({ sessionId, terminalId: route.terminalId, attachmentId: attachment, signal, uplinkWindow }))
+    },
+  }),
+  'terminal-environment': entry('terminal-environment', {
+    GET: async (_route, { service, res, url }) => {
+      sendJson(res, await service.terminals.environment(terminalSessionId(url)))
+    },
+  }),
+  'terminal-shells': entry('terminal-shells', {
+    GET: async (_route, { service, res, url }) => {
+      sendJson(res, await service.terminals.shells(terminalSessionId(url)))
+    },
+  }),
+  'terminal-watch': entry('terminal-watch', {
+    GET: async (_route, { ctx, req, res, service, url }) => {
+      const sessionId = terminalSessionId(url)
+      await streamTerminalFrames(ctx, service, req, res, 'terminal roster', signal => service.terminals.watch(sessionId, signal))
+    },
+  }),
+  'terminal-retain': entry('terminal-retain', {
+    GET: async (route, { ctx, req, res, service, url }) => {
+      const sessionId = terminalSessionId(url)
+      await streamTerminalFrames(ctx, service, req, res, `terminal ${route.terminalId} retention`, signal =>
+        service.terminals.retain(sessionId, route.terminalId, signal))
+    },
+  }),
+  'terminal-read-screen': entry('terminal-read-screen', {
+    POST: async (route, body, { service, res, url }) => {
+      sendJson(res, await service.terminals.readScreen(
+        terminalSessionId(url),
+        route.terminalId,
+        asTerminalScreenRequest(body),
+      ))
+    },
+  }),
+  'terminal-activity': entry('terminal-activity', {
+    POST: async (route, _body, { service, res, url }) => {
+      sendJson(res, { activity: await service.terminals.inspectActivity(terminalSessionId(url), route.terminalId) })
+    },
+  }),
+  'terminal-hand-back': entry('terminal-hand-back', {
+    POST: async (route, body, { service, res, url }) => {
+      sendJson(res, {
+        outcome: await service.terminals.handBack(
+          terminalSessionId(url),
+          route.terminalId,
+          asTerminalHandBack(body).confirmed,
+        ),
+      })
     },
   }),
   'session-assistant-events': entry('session-assistant-events', {
@@ -668,22 +722,27 @@ const AGENT_HANDLERS = {
     },
   }),
   'terminal-input': entry('terminal-input', {
-    POST: (route, body, { service, res }) => {
-      service.terminals.input(route.terminalId, asTerminalInput(body))
+    POST: (route, body, { service, res, url }) => {
+      service.terminals.input(
+        terminalSessionId(url),
+        route.terminalId,
+        terminalAttachment(url),
+        asTerminalInputBatch(body).commands,
+      )
       sendJson(res, { accepted: true })
     },
   }),
   'terminal-rename': entry('terminal-rename', {
-    POST: (route, body, { service, res }) => {
-      service.terminals.rename(route.terminalId, asTerminalTitle(body))
+    POST: async (route, body, { service, res, url }) => {
+      await service.terminals.rename(terminalSessionId(url), route.terminalId, asTerminalTitle(body))
       sendJson(res, { accepted: true })
     },
   }),
   // Awaited so the reply means the helper is gone, not merely asked to go: the
   // caller's next request may reopen the same id.
   'terminal-close': entry('terminal-close', {
-    POST: async (route, _body, { service, res }) => {
-      await service.terminals.close(route.terminalId)
+    POST: async (route, _body, { service, res, url }) => {
+      await service.terminals.close(terminalSessionId(url), route.terminalId)
       sendJson(res, { accepted: true })
     },
   }),
@@ -1319,37 +1378,90 @@ async function streamFileWatch(
 }
 
 /**
- * Stream one terminal attachment.
+ * Read one required Session query parameter from a terminal route.
+ *
+ * @param url - request URL carrying the decoded route.
+ * @returns the remote Session id.
+ */
+function terminalSessionId(url: URL): string {
+  const sessionId = url.searchParams.get('sessionId')?.trim() ?? ''
+  if (sessionId === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'sessionId query parameter is required' })
+  }
+  return sessionId
+}
+
+/**
+ * Read the attachment identity a terminal attach/input call addresses.
+ *
+ * @param url - request URL carrying the decoded route.
+ * @returns the client-generated attachment id.
+ */
+function terminalAttachment(url: URL): string {
+  const attachment = url.searchParams.get('attachment')?.trim() ?? ''
+  if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(attachment)) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'attachment query parameter must match [A-Za-z0-9._:-]{1,128}',
+    })
+  }
+  return attachment
+}
+
+/**
+ * Read the optional browser-carrier input window forwarded by the local Host.
+ *
+ * @param url - request URL carrying the decoded attach route.
+ * @returns the window the native snapshot should advertise, or undefined when absent.
+ */
+function terminalUplinkWindow(url: URL): RemoteTerminalInputWindow | undefined {
+  const maxBytes = url.searchParams.get('windowMaxBytes')
+  const frameOverheadBytes = url.searchParams.get('windowFrameOverheadBytes')
+  if (maxBytes === null && frameOverheadBytes === null) return undefined
+  const parsedMax = Number(maxBytes)
+  const parsedOverhead = Number(frameOverheadBytes)
+  if (maxBytes === null || frameOverheadBytes === null
+    || !Number.isSafeInteger(parsedMax) || parsedMax <= 0
+    || !Number.isSafeInteger(parsedOverhead) || parsedOverhead < 0) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'windowMaxBytes (positive integer) and windowFrameOverheadBytes (non-negative integer) must travel together',
+    })
+  }
+  return { maxBytes: parsedMax, frameOverheadBytes: parsedOverhead }
+}
+
+/**
+ * Stream frames produced by one native bridge source.
  *
  * The first frame is pulled **before** the headers are written, like every other
- * frame stream in this file: `attach` refuses an unknown or finished terminal at
- * that first pull, and a response that has already committed to `text/event-stream`
- * cannot report why. An `event: error` frame instead would be refused by every
- * terminal frame guard — so a host saying `terminal/unavailable` (409, a refusal the
- * caller can act on) would reach the local side as `request/invalid`,
- * "remote agent sent an unknown terminal frame". Everything after the first frame
- * is a drop, and the closed carrier is the honest report of it.
+ * frame stream in this file: a native refusal at the first pull (unknown or
+ * finished terminal, malformed attachment) can still be reported as an HTTP
+ * failure instead of an SSE stream that has already committed to a 200. After
+ * that, an error is a dropped stream and the closed response is the report.
  *
  * The event name stays `frame` rather than the frame's own `type`, which is what
  * docs/internals/protocol.md contracts.
  *
  * @param ctx - Host context, for the diagnostic log.
- * @param service - agent service owning the terminals.
+ * @param service - agent service carrying heartbeat and terminal bridge.
  * @param req - caller request, whose close event cancels the source.
  * @param res - response to write frames to.
- * @param id - terminal to attach.
+ * @param subject - short subject used in logs.
+ * @param produce - opens the source for one cancellation signal.
  */
-async function streamTerminal(
+async function streamTerminalFrames(
   ctx: Context,
   service: RemoteAgentService,
   req: IncomingMessage,
   res: ServerResponse,
-  id: string,
+  subject: string,
+  produce: (signal: AbortSignal) => AsyncIterable<unknown>,
 ): Promise<void> {
   const controller = new AbortController()
   const onClose = (): void => { controller.abort() }
-  const iterator = service.terminals.attach(id, controller.signal)[Symbol.asyncIterator]()
-  let first: IteratorResult<RemoteTerminalFrame>
+  const iterator = produce(controller.signal)[Symbol.asyncIterator]()
+  let first: IteratorResult<unknown>
   try {
     first = await iterator.next()
   } catch (error) {
@@ -1368,7 +1480,9 @@ async function streamTerminal(
     }
     sse.close()
   } catch (error) {
-    ctx.logger.warn('dsh-waypoint-agent: terminal %s stream failed: %s', id, String(error))
+    if (!controller.signal.aborted) {
+      ctx.logger.warn('dsh-waypoint-agent: %s stream failed: %s', subject, String(error))
+    }
     sse.close()
   } finally {
     req.off('close', onClose)

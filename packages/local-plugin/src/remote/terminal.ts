@@ -1,189 +1,309 @@
 /**
- * Remote PTY terminals for mirrored Sessions.
+ * Thin router/proxy for terminal requests on mirrored Sessions.
  *
- * The stock terminal controller spawns processes in the local execution
- * environment. For a mirror, this manager talks to the remote agent's PTY API
- * over the existing SSH tunnel and exposes the browser protocol the normal
- * terminal UI consumes.
+ * The native DSH terminal controller on the remote Host owns every PTY, screen
+ * buffer, acknowledgement, quota and retention timer. This module only maps a
+ * local Session to `{ hostId, remoteSessionId }` through `mirrorFor`, forwards
+ * each operation to that host's agent, and keeps two pieces of local state: a
+ * short-lived environment cache (the stock `environment()` method is
+ * synchronous) and the ids this process created (so the security switch can
+ * close exactly what this plugin opened).
  *
  * @module dsh-waypoint/remote/terminal
  */
-
-import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { TerminalFrame, TerminalInput, TerminalShell, WebTerminalInfo } from '@deepseek-ai/dsh-api-terminal-controller'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {
+  TerminalEnvironment,
+  TerminalFrame,
+  TerminalHandBackOutcome,
+  TerminalInput,
+  TerminalScreenPage,
+  TerminalScreenRequest,
+  TerminalShell,
+  WebTerminalInfo,
+} from '@deepseek-ai/dsh-api-terminal-controller'
 import {
-  AGENT_TERMINAL_BUFFER_BYTES,
-  AGENT_TERMINAL_MAX_COLS,
-  AGENT_TERMINAL_MAX_ROWS,
+  NATIVE_TERMINAL_DEFAULT_LIMITS,
   type RemoteAgentClient,
+  type RemoteTerminalEnvironment,
+  type RemoteTerminalInput,
+  type RemoteTerminalInputWindow,
+  type RemoteTerminalRetentionFrame,
+  type RemoteTerminalScreenRequest,
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { PathAttributionPort } from '../mirror/contracts.ts'
+import type { PathAttributionPort, SessionRoutingPort } from '../mirror/contracts.ts'
 
-interface AgentTerminalRecord {
-  readonly sessionId: string
-  /**
-   * Host whose agent owns the PTY.
-   *
-   * Terminal ids are namespaced by host, and this table is shared by every host,
-   * so the record has to carry its owner: one host's roster read must never prune
-   * another host's entries, and routing by `sessionId` alone strands a terminal
-   * as soon as its Session is closed.
-   */
-  readonly hostId: string
-  info: WebTerminalInfo
+/** Native limits cached per host; the cwd inside an environment entry is per Session. */
+type NativeLimits = Pick<RemoteTerminalEnvironment, 'maxInputBytes' | 'maxBufferedBytes' | 'maxCols' | 'maxRows' | 'scrollback'>
+
+interface WorkingDirectoryLike {
+  get(session: Agent['session']): string
 }
 
-/** Remote agent PTYs are user-owned; rc.2's WebTerminalInfo requires the ownership fields. */
-function userTerminal(info: WebTerminalInfo): WebTerminalInfo {
-  return { ...info, origin: 'user', control: 'user' }
+interface CachedEnvironment {
+  readonly environment: RemoteTerminalEnvironment
+  readonly at: number
 }
 
-/** One host-side terminal manager. */
+/** The slice of `SessionRoutingPort` + path attribution this router needs. */
+export type TerminalMirrors = PathAttributionPort & Pick<SessionRoutingPort, 'mirrorFor'>
+
+/** One host's side of the terminal bridge. */
 export class RemoteTerminals {
-  #ctx: Context
-  #hosts: RemoteHostsService
-  #mirrors: PathAttributionPort
-  #terminals = new Map<string, AgentTerminalRecord>()
+  readonly #ctx: Context
+  readonly #hosts: RemoteHostsService
+  readonly #mirrors: TerminalMirrors
+  /** Environment answers observed from the native controller, per local Session. */
+  readonly #environments = new Map<string, CachedEnvironment>()
+  /** Native limits per host, shared by all of its Sessions. */
+  readonly #knownLimits = new Map<string, NativeLimits>()
+  /** Environment refreshes already in flight, per local Session. */
+  readonly #refreshing = new Set<string>()
+  /** Terminal keys this process created through `create`, for the security switch. */
+  readonly #owned = new Set<string>()
+  /** Active proxy streams/holds this process opened, aborted by closeOwned/dispose. */
+  readonly #active = new Set<AbortController>()
 
-  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: PathAttributionPort) {
+  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: TerminalMirrors) {
     this.#ctx = ctx
     this.#hosts = hosts
     this.#mirrors = mirrors
   }
 
-  /** Whether this Session owns a mirrored workspace. */
-  isMirrored(sessionId: string): boolean {
-    return this.#context(sessionId) !== undefined
+  /** Whether this Session is a mirrored one (a draft mirror still counts). */
+  isMirrored(localSessionId: string): boolean {
+    return this.#mirrors.mirrorFor(localSessionId) !== undefined
   }
 
-  /** Return the remote cwd/limits for one Session. */
-  environment(sessionId: string): { cwd: string; maxInputBytes: number; maxBufferedBytes: number; maxCols: number; maxRows: number; scrollback: number } {
-    const context = this.#context(sessionId)
-    return {
-      cwd: context?.remoteRoot ?? '/',
-      maxInputBytes: 64 * 1024,
-      maxBufferedBytes: AGENT_TERMINAL_BUFFER_BYTES,
-      maxCols: AGENT_TERMINAL_MAX_COLS,
-      maxRows: AGENT_TERMINAL_MAX_ROWS,
-      scrollback: 4_000,
+  /**
+   * The stock `environment()` is synchronous and the native controller lives on
+   * the other side of an SSH tunnel. Return a cached native answer when one is
+   * available, otherwise synthesize from the Session's projected working
+   * directory and the host's last known native limits (DSH defaults before the
+   * first observation), and refresh from the native controller in the background.
+   */
+  environment(agent: Agent, _signal?: AbortSignal): TerminalEnvironment {
+    const localSessionId = String(agent.id)
+    const mirror = this.#mirror(localSessionId)
+    const cached = this.#environments.get(localSessionId)
+    const headerCwd = agent.session.header.cwd
+    const context = typeof headerCwd === 'string' ? this.#mirrors.remoteFileContext(headerCwd) : undefined
+    const remoteRoot = context?.remoteRoot ?? cached?.environment.cwd ?? '/'
+    const workingDirectory = this.#ctx.get('workingDirectory') as unknown as WorkingDirectoryLike | undefined
+    let projection: string | undefined
+    try {
+      projection = workingDirectory?.get(agent.session)
+    } catch {
+      projection = undefined
     }
+    const projectedRemote = typeof projection === 'string' && projection !== ''
+      && this.#mirrors.remoteFileContext(projection) === undefined
+      ? projection
+      : undefined
+    const cwd = projectedRemote ?? cached?.environment.cwd ?? remoteRoot
+    const limits = cached?.environment === undefined
+      ? this.#limitsFor(mirror.hostId)
+      : pickLimits(cached.environment)
+    void this.#refreshEnvironment(localSessionId, mirror)
+    return { cwd, ...limits }
   }
 
-  /** The remote user's login shell for one Session; bash when the host reports none. */
-  shells(sessionId?: string): TerminalShell[] {
+  /** Discover shells through the native controller on the owning host. */
+  async shells(localSessionId: string): Promise<TerminalShell[]> {
     if (!this.#allowed()) return []
-    const context = sessionId === undefined ? undefined : this.#context(sessionId)
-    const loginShell = context === undefined ? undefined : this.#hosts.hostInfoFor(context.hostId)?.loginShell
-    const path = loginShell !== undefined && loginShell.trim() !== '' ? loginShell.trim() : '/bin/bash'
-    return [{ path, name: basename(path), args: [] }]
+    const mirror = this.#route(localSessionId)
+    const remote = await this.#remote(mirror, client => client.terminalShells(mirror.remoteSessionId))
+    return remote as unknown as TerminalShell[]
   }
 
-  /** Terminals retained for one Session. */
-  async list(sessionId: string): Promise<WebTerminalInfo[]> {
+  /** List the native terminal roster of one mirrored Session. */
+  async list(localSessionId: string): Promise<WebTerminalInfo[]> {
     if (!this.#allowed()) return []
-    const context = this.#context(sessionId)
-    if (context === undefined) return []
-    const live = await this.#client(context.hostId).listTerminals()
-    const liveIds = new Set(live.map(info => info.id))
-    // `listTerminals` answers one host's whole roster, so only that host's
-    // records may be judged by it. Pruning every key is what emptied the other
-    // hosts' lists the moment this one polled, and the reload loop below only
-    // refreshes survivors, so nothing ever put them back.
-    for (const [id, record] of this.#terminals) {
-      if (record.hostId === context.hostId && !liveIds.has(id)) this.#terminals.delete(id)
-    }
-    for (const info of live) {
-      const tracked = this.#terminals.get(info.id)
-      if (tracked !== undefined) this.#terminals.set(info.id, { ...tracked, info: userTerminal(info as unknown as WebTerminalInfo) })
-    }
-    return [...this.#terminals.values()]
-      .filter(item => item.sessionId === sessionId)
-      .map(item => item.info)
+    const mirror = this.#route(localSessionId)
+    const remote = await this.#remote(mirror, client => client.listTerminals(mirror.remoteSessionId))
+    return remote as unknown as WebTerminalInfo[]
   }
 
-  /** Allocate a PTY through the agent API. */
-  async create(sessionId: string, request: { id?: string; shellPath?: string; cols?: number; rows?: number }): Promise<WebTerminalInfo> {
-    this.#assertAllowed()
-    const context = this.#context(sessionId)
-    if (context === undefined) throw new LocalError('agent/unavailable', 'terminal is only available for mirrored sessions')
-    const id = request.id ?? randomUUID()
-    const existing = this.#terminals.get(id)
-    if (existing !== undefined) {
-      // A caller-supplied id is unique only within one host's agent, so an id
-      // already tracked for a different host is a collision rather than a repeat
-      // `create`; returning that record would hand back another machine's PTY.
-      if (existing.hostId !== context.hostId) {
-        throw new LocalError('request/invalid', `terminal ${id} already exists on another host`, {
-          retryable: false,
-        })
+  /** Stream the native roster of one mirrored Session. */
+  async *watch(localSessionId: string, signal: AbortSignal): AsyncGenerator<WebTerminalInfo[]> {
+    if (!this.#allowed()) return
+    const mirror = this.#route(localSessionId)
+    const client = this.#client(mirror.hostId)
+    const control = new AbortController()
+    this.#active.add(control)
+    const combined = AbortSignal.any([signal, control.signal])
+    try {
+      try {
+        for await (const roster of client.watchTerminals(mirror.remoteSessionId, combined)) {
+          yield roster as unknown as WebTerminalInfo[]
+        }
+      } catch (error) {
+        if (combined.aborted) return
+        throw translateError(error)
       }
-      // A finished shell is not a terminal: the agent keeps one for a refresh, so
-      // this record may outlive the process it names. Asking again replaces the
-      // record below, while a running one stays a repeat.
-      if (existing.info.state === 'running') return existing.info
+    } finally {
+      this.#active.delete(control)
     }
-    const info = userTerminal(await this.#client(context.hostId).createTerminal({
+  }
+
+  /** Allocate one native terminal in the Session's owning host. */
+  async create(localSessionId: string, request: { readonly id?: unknown; readonly cols?: number; readonly rows?: number; readonly shellPath?: string }): Promise<WebTerminalInfo> {
+    this.#assertAllowed()
+    const mirror = this.#route(localSessionId)
+    const id = String(request.id ?? '')
+    if (!/^[\w-]{1,128}$/u.test(id)) {
+      throw new LocalError('request/invalid', `terminal ${JSON.stringify(id)} is not a valid terminal id`, { retryable: false })
+    }
+    if (request.cols === undefined || request.rows === undefined) {
+      throw new LocalError('request/invalid', 'terminal dimensions are required', { retryable: false })
+    }
+    const created = await this.#remote(mirror, client => client.createTerminal(mirror.remoteSessionId, {
       id,
-      cwd: context.remoteRoot,
-      title: `Remote · ${context.remoteRoot.split('/').at(-1) ?? context.remoteRoot}`,
+      cols: request.cols as number,
+      rows: request.rows as number,
       ...request.shellPath === undefined ? {} : { shellPath: request.shellPath },
-      cols: request.cols ?? 80,
-      rows: request.rows ?? 24,
-    }) as unknown as WebTerminalInfo)
-    this.#terminals.set(id, { sessionId, hostId: context.hostId, info })
-    return info
+    }))
+    this.#owned.add(ownedKey(mirror.hostId, mirror.remoteSessionId, id))
+    return created as unknown as WebTerminalInfo
   }
 
-  /** Feed input/resize into one remote PTY. */
-  async input(id: string, input: TerminalInput): Promise<void> {
+  /** Forward one ordered batch of browser commands and sequence numbers. */
+  async input(
+    localSessionId: string,
+    id: string,
+    attachmentId: string,
+    commands: readonly TerminalInput[],
+  ): Promise<void> {
     this.#assertAllowed()
-    const record = this.#terminals.get(id)
-    if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    await this.#client(record.hostId).terminalInput(id, input.type === 'write'
-      ? { type: 'write', data: input.data }
-      : { type: 'resize', cols: input.cols, rows: input.rows })
+    const mirror = this.#route(localSessionId)
+    await this.#remote(mirror, client => client.terminalInput(
+      mirror.remoteSessionId,
+      id,
+      attachmentId,
+      commands as unknown as readonly RemoteTerminalInput[],
+    ))
   }
 
-  /** Rename a retained terminal. */
-  async rename(id: string, title: string): Promise<void> {
-    this.#assertAllowed()
-    const record = this.#terminals.get(id)
-    if (record === undefined) return
-    await this.#client(record.hostId).renameTerminal(id, title)
-    this.#terminals.set(id, { ...record, info: { ...record.info, title } })
+  /** Rename a native terminal on its owning host. */
+  async rename(localSessionId: string, id: string, title: string): Promise<void> {
+    const mirror = this.#route(localSessionId)
+    await this.#remote(mirror, client => client.renameTerminal(mirror.remoteSessionId, id, title))
   }
 
-  /** Close one terminal. */
-  async close(id: string): Promise<void> {
-    const record = this.#terminals.get(id)
-    if (record === undefined) return
-    this.#terminals.delete(id)
-    await this.#hosts.agentFor(record.hostId).closeTerminal(id).catch(() => {})
+  /** Close a native terminal on its owning host. */
+  async close(localSessionId: string, id: string): Promise<void> {
+    const mirror = this.#route(localSessionId)
+    await this.#remote(mirror, client => client.closeTerminal(mirror.remoteSessionId, id))
+    this.#owned.delete(ownedKey(mirror.hostId, mirror.remoteSessionId, id))
   }
 
-  /** Stream frames for one attachment. */
-  async *attach(id: string, signal: AbortSignal): AsyncGenerator<TerminalFrame> {
-    this.#assertAllowed()
-    const record = this.#terminals.get(id)
-    if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    for await (const frame of this.#client(record.hostId).attachTerminal(id, signal)) {
-      // The agent's `info.reason` (`closed` / `idle`) rides inside `info`
-      // untouched. `WebTerminalInfo` has no such field, and a property it does
-      // not declare is carried rather than rejected.
-      yield frame as unknown as TerminalFrame
+  /** Hold a native terminal for one window until the signal is cancelled. */
+  async *retain(localSessionId: string, id: string, signal: AbortSignal): AsyncGenerator<RemoteTerminalRetentionFrame> {
+    if (!this.#allowed()) return
+    const mirror = this.#route(localSessionId)
+    const client = this.#client(mirror.hostId)
+    const control = new AbortController()
+    this.#active.add(control)
+    const combined = AbortSignal.any([signal, control.signal])
+    try {
+      try {
+        for await (const frame of client.retainTerminal(mirror.remoteSessionId, id, combined)) {
+          yield frame
+        }
+      } catch (error) {
+        if (combined.aborted) return
+        throw translateError(error)
+      }
+    } finally {
+      this.#active.delete(control)
     }
   }
 
-  /** Dispose every remote process. */
-  async dispose(): Promise<void> {
-    await Promise.allSettled([...this.#terminals].map(async ([id, terminal]) => {
-      await this.#hosts.agentFor(terminal.hostId).closeTerminal(id)
+  /** Stream one native attachment, preserving native frames (ack included). */
+  async *attach(
+    localSessionId: string,
+    id: string,
+    attachmentId: string,
+    signal: AbortSignal,
+    window?: RemoteTerminalInputWindow,
+  ): AsyncGenerator<TerminalFrame> {
+    this.#assertAllowed()
+    const mirror = this.#route(localSessionId)
+    const client = this.#client(mirror.hostId)
+    const control = new AbortController()
+    this.#active.add(control)
+    const combined = AbortSignal.any([signal, control.signal])
+    try {
+      try {
+        for await (const frame of client.attachTerminal(mirror.remoteSessionId, id, attachmentId, combined, window)) {
+          yield frame as unknown as TerminalFrame
+        }
+      } catch (error) {
+        if (combined.aborted) return
+        throw translateError(error)
+      }
+    } finally {
+      this.#active.delete(control)
+    }
+  }
+
+  /** Render a terminal screen page through the remote native controller. */
+  async readScreen(localSessionId: string, id: string, request: TerminalScreenRequest): Promise<TerminalScreenPage> {
+    this.#assertAllowed()
+    const mirror = this.#route(localSessionId)
+    const page = await this.#remote(mirror, client => client.readTerminalScreen(
+      mirror.remoteSessionId,
+      id,
+      request as unknown as RemoteTerminalScreenRequest,
+    ))
+    return page as unknown as TerminalScreenPage
+  }
+
+  /** Observe shell activity through the remote native controller. */
+  async inspectActivity(localSessionId: string, id: string): Promise<'idle' | 'busy' | 'unknown'> {
+    this.#assertAllowed()
+    const mirror = this.#route(localSessionId)
+    return await this.#remote(mirror, client => client.terminalActivity(mirror.remoteSessionId, id))
+  }
+
+  /** Return input control of an Agent terminal to its Agent. */
+  async handBack(localSessionId: string, id: string, confirmed: boolean): Promise<TerminalHandBackOutcome> {
+    this.#assertAllowed()
+    const mirror = this.#route(localSessionId)
+    return await this.#remote(mirror, client => client.terminalHandBack(mirror.remoteSessionId, id, confirmed))
+  }
+
+  /**
+   * Security switch turned off: abort every proxy stream and close only the
+   * native terminals this plugin process created. Terminals opened by the
+   * remote DSH itself (including its Agent) are not ours to kill.
+   */
+  async closeOwned(): Promise<void> {
+    const owned = [...this.#owned]
+    this.#owned.clear()
+    this.abortActive()
+    await Promise.allSettled(owned.map(async key => {
+      const [hostId, remoteSessionId, id] = key.split('\u0000')
+      if (hostId === undefined || remoteSessionId === undefined || id === undefined) return
+      await this.#hosts.agentFor(hostId).closeTerminal(remoteSessionId, id)
     }))
-    this.#terminals.clear()
+  }
+
+  /** Plugin unload: drop proxy streams and caches; native terminals keep their own lifetime. */
+  dispose(): void {
+    this.abortActive()
+    this.#owned.clear()
+    this.#environments.clear()
+    this.#knownLimits.clear()
+    this.#refreshing.clear()
+  }
+
+  private abortActive(): void {
+    for (const control of this.#active) control.abort()
+    this.#active.clear()
   }
 
   /** Whether the local security policy still allows remote terminals. */
@@ -201,38 +321,108 @@ export class RemoteTerminals {
     )
   }
 
+  #mirror(localSessionId: string): { hostId: string; remoteSessionId: string } {
+    const mirror = this.#mirrors.mirrorFor(localSessionId)
+    if (mirror === undefined) {
+      throw new LocalError('agent/unavailable', `session ${localSessionId} is not a mirrored session`, { retryable: false })
+    }
+    return mirror
+  }
+
+  #route(localSessionId: string): { hostId: string; remoteSessionId: string } {
+    const mirror = this.#mirror(localSessionId)
+    if (mirror.remoteSessionId === '') {
+      throw new LocalError(
+        'terminal/unavailable',
+        'this mirrored Session has no remote Session yet; send its first message before opening a terminal',
+        { retryable: false },
+      )
+    }
+    return mirror
+  }
+
   #client(hostId: string): RemoteAgentClient {
-    if (!this.#hosts.supportsAgent(hostId, 'terminal')) {
-      // Two causes, and they need different sentences. An agent older than the
-      // terminal contract is the reinstall case. But the same capability is also
-      // withheld by a *current* agent whose host has no prebuilt
-      // `@lydell/node-pty` for its platform — there the reinstall advice is a
-      // dead end, so the refusal names the platform instead. `hostInfo` is what
-      // tells them apart: a host that answers `host.info` is at least as new as
-      // this client, so a missing `terminal` on it is the PTY's absence.
+    if (!this.#hosts.supportsAgent(hostId, 'terminal.native')) {
       const knowsCapabilities = this.#hosts.supportsAgent(hostId, 'host.info')
-      if (knowsCapabilities) {
-        throw new LocalError(
-          'agent/unavailable',
-          `the remote host ${hostId} has no prebuilt node-pty for its platform, so it serves no terminal; `
-            + 'install a build for that OS/arch or use a shell there directly',
-          { retryable: false, ui: { key: 'error.remoteTerminalUnavailable' } },
-        )
-      }
       throw new LocalError(
         'agent/unavailable',
-        'remote agent does not advertise terminal; reinstall it',
-        { retryable: false, ui: { key: 'error.agentOutdated' } },
+        knowsCapabilities
+          ? `remote agent for ${hostId} does not offer the native terminal bridge; update/reinstall it, or enable the terminal controller on that host`
+          : 'remote agent does not advertise terminal.native; reinstall it',
+        { retryable: false, ui: { key: knowsCapabilities ? 'error.remoteTerminalUnavailable' : 'error.agentOutdated' } },
       )
     }
     return this.#hosts.agentFor(hostId)
   }
 
-  #context(sessionId: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    const sessions = this.#ctx.get('sessions')
-    const session = sessions?.get(sessionId as never)
-    const cwd = session?.header.cwd
-    if (cwd === undefined) return undefined
-    return this.#mirrors.remoteFileContext(cwd)
+  async #remote<T>(
+    mirror: { hostId: string; remoteSessionId: string },
+    call: (client: RemoteAgentClient) => Promise<T>,
+  ): Promise<T> {
+    const client = this.#client(mirror.hostId)
+    try {
+      return await call(client)
+    } catch (error) {
+      throw translateError(error)
+    }
   }
+
+  #limitsFor(hostId: string): NativeLimits {
+    return this.#knownLimits.get(hostId) ?? NATIVE_TERMINAL_DEFAULT_LIMITS
+  }
+
+  /** Refresh one Session's native environment in the background. */
+  async #refreshEnvironment(localSessionId: string, mirror: { hostId: string; remoteSessionId: string }): Promise<void> {
+    if (mirror.remoteSessionId === '' || this.#refreshing.has(localSessionId)) return
+    this.#refreshing.add(localSessionId)
+    try {
+      const client = this.#client(mirror.hostId)
+      const environment = await client.terminalEnvironment(mirror.remoteSessionId)
+      this.#environments.set(localSessionId, { environment, at: Date.now() })
+      this.#knownLimits.set(mirror.hostId, pickLimits(environment))
+    } catch (error) {
+      this.#ctx.logger.debug('dsh-waypoint: terminal environment refresh failed: %s', String(error))
+    } finally {
+      this.#refreshing.delete(localSessionId)
+    }
+  }
+}
+
+function pickLimits(environment: NativeLimits): NativeLimits {
+  return {
+    maxInputBytes: environment.maxInputBytes,
+    maxBufferedBytes: environment.maxBufferedBytes,
+    maxCols: environment.maxCols,
+    maxRows: environment.maxRows,
+    scrollback: environment.scrollback,
+  }
+}
+
+function ownedKey(hostId: string, remoteSessionId: string, id: string): string {
+  return `${hostId}\u0000${remoteSessionId}\u0000${id}`
+}
+
+/**
+ * Make a remote terminal failure speak DSH's own vocabulary for the two codes
+ * the gateway maps specially; anything else is passed through unchanged.
+ */
+function translateError(error: unknown): unknown {
+  if (error instanceof LocalError) return error
+  const code = typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined
+  const message = error instanceof Error ? error.message : String(error)
+  if (code === 'terminal/unavailable') {
+    return new LocalError('terminal/unavailable', message, { retryable: false, cause: error })
+  }
+  if (code === 'terminal/limit-reached') {
+    const raw = typeof error === 'object' && error !== null ? (error as { details?: unknown }).details : undefined
+    const limit = typeof raw === 'object' && raw !== null ? (raw as { limit?: unknown }).limit : undefined
+    return new LocalError('terminal/limit-reached', message, {
+      retryable: false,
+      cause: error,
+      ...typeof limit === 'number' ? { details: { limit } } : {},
+    })
+  }
+  return error
 }

@@ -79,18 +79,6 @@ export const AGENT_PROMPT_BODY_BYTES = 12 * 1024 * 1024
 export const MAX_ATTACHMENT_READ_BYTES = 32 * 1024 * 1024
 
 /**
- * Largest terminal attach buffer, in bytes of buffered output.
- *
- * The agent trims one terminal's retained history to this size, and the local
- * adapter asks the host's terminal controller for the same `maxBufferedBytes`, so
- * the cap only holds if both ends mean the same number. Two literals here fail
- * quietly in both directions: a smaller local value drops screen output the agent
- * still holds, a larger one lets the local buffer grow past the ceiling the agent
- * enforces.
- */
-export const AGENT_TERMINAL_BUFFER_BYTES = 512 * 1024
-
-/**
  * What one path is, on the wire.
  *
  * Not exported: it names one union three exported shapes already spell out, and

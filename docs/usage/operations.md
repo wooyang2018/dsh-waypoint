@@ -173,7 +173,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 **Workspace files** 与 **New terminal** 面板是会话作用域的：
 
 - 本地会话：原生的本地工作区文件与本地 PTY；
-- 镜像会话：工作区的文件、搜索、Git 与一个 PTY 都由远端 agent 经既有 SSH 隧道提供。更老的 agent 被拒绝并给出重装指引，而不是另开多余的 SSH 连接。
+- 镜像会话：工作区的文件、搜索、Git 由远端 agent 经既有 SSH 隧道提供；终端由远端 DSH 原生 `terminal-controller` 持有，agent 只做转发。更老的 agent（没有 `terminal.native` 能力）被明确拒绝并给出更新指引，而不是另开多余的 SSH 连接或退回本地终端。
 
 安装脚本不为终端多加一行 profile：原生 `terminal-controller` 行继续提供该服务，插件按会话替换那个服务上的方法。这是 profile 本地的；`app.asar` 不被触碰。
 

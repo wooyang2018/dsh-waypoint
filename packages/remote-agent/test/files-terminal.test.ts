@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from '../src/files.ts'
-import { RemoteTerminalManager } from '../src/terminal.ts'
-import { spawnPty } from '../src/pty.ts'
 
 describe('remote files', () => {
   it('stats, reads, lists, and watches a file', async () => {
@@ -134,59 +132,6 @@ describe('remote files', () => {
         (error: any) => error.code === 'workspace-file/not-regular-file',
       )
     } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-})
-
-describe('remote terminal', () => {
-  // The remote terminal forks a POSIX login shell, so it cannot allocate a
-  // session on Windows. Skip rather than weaken the assertions: what the test
-  // proves is only meaningful on POSIX.
-  const posix = process.platform !== 'win32'
-
-  it('allocates a PTY, sends input, and streams output', { skip: !posix && 'requires a POSIX pty' }, async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
-    const manager = new RemoteTerminalManager({ spawnPty, roots: async () => [dir] })
-    const controller = new AbortController()
-    try {
-      const info = await manager.create({ id: 't1', cwd: dir, cols: 80, rows: 24 })
-      assert.equal(info.state, 'running')
-      const output: string[] = []
-      const reader = (async () => {
-        for await (const frame of manager.attach('t1', controller.signal)) {
-          if (frame.type === 'output') output.push(frame.data)
-        }
-      })()
-      await new Promise(resolve => setTimeout(resolve, 250))
-      manager.input('t1', { type: 'write', data: 'printf "dsh-terminal-ok\\n"\n' })
-      await new Promise(resolve => setTimeout(resolve, 700))
-      assert.ok(output.join('').includes('dsh-terminal-ok'))
-      manager.input('t1', { type: 'resize', cols: 100, rows: 30 })
-      await manager.close('t1')
-      controller.abort()
-      await reader
-    } finally {
-      // `close` and `dispose` wait for the children, so the directory can be
-      // removed without racing a stream error from a process nobody watches.
-      await manager.dispose()
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('waits for the child when a terminal is closed', { skip: !posix && 'requires a POSIX pty' }, async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-drain-'))
-    const manager = new RemoteTerminalManager({ spawnPty, roots: async () => [dir] })
-    try {
-      await manager.create({ id: 'drain', cwd: dir, cols: 80, rows: 24 })
-      const started = Date.now()
-      await manager.close('drain')
-      // The reply means the child is gone, not merely asked to go.
-      assert.ok(Date.now() - started < 2_000, 'close must not fall through to the backstop')
-      // A closed terminal stops being offered, so nothing above can reach it.
-      assert.deepEqual(manager.list(), [])
-    } finally {
-      await manager.dispose()
       await rm(dir, { recursive: true, force: true })
     }
   })

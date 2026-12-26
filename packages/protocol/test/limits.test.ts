@@ -3,17 +3,16 @@
  *
  * Each used to be written once per side, so nothing made the copies agree: the
  * prompt body cap existed only in the agent and the local forwarding limit was a
- * hand-derived second literal, and the terminal buffer was stated in the agent's
- * history trim and again in the local controller's `maxBufferedBytes`. These
- * cases pin the values and the arithmetic the local side derives from them, so a
- * raise that forgets one side fails here instead of on a user's attachment.
+ * hand-derived second literal. These cases pin the values and the arithmetic the
+ * local side derives from them, so a raise that forgets one side fails here
+ * instead of on a user's attachment.
  *
  * @module test/limits
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { AGENT_PROMPT_BODY_BYTES, AGENT_TERMINAL_BUFFER_BYTES } from '../src/index.ts'
+import { AGENT_PROMPT_BODY_BYTES } from '../src/index.ts'
 
 const MIB = 1024 * 1024
 
@@ -45,7 +44,4 @@ describe('protocol wire limits', () => {
     assert.ok(base64Length(10 * MIB) > AGENT_PROMPT_BODY_BYTES)
   })
 
-  it('caps a terminal attach buffer at 512 KiB', () => {
-    assert.equal(AGENT_TERMINAL_BUFFER_BYTES, 512 * 1024)
-  })
 })

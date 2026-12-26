@@ -118,7 +118,7 @@ node scripts/dev/install-local.mjs
 失败了看哪页：
 
 - 文件树是空的、或某个操作静默没反应 → 多半是远端 agent 版本比本地旧，卡片会写 **Agent 较旧 · 重装后可启用文件/终端 API**；点 **Reinstall remote agent**。
-- 终端打不开、或很快自己关掉 → 远端 `terminalIdleTimeoutMs` 到期会关，另有故障表里的「终端」相关行。
+- 终端打不开、或很快自己关掉 → 镜像终端由远端 DSH 的原生 `terminal-controller` 提供：先确认远端启用了该控制器且 agent 已更新到带 `terminal.native` 能力的版本；终端被关通常来自远端 DSH 自己的保留/空闲策略（`unattendedTimeoutMs`、`retain`），另有故障表里的「终端」相关行。
 - 转发没生效、HMR 不动 → [port-forwarding.md](../internals/port-forwarding.md) 讲了它怎么判定可用地址。
 
 ## 6. 出错时先看哪页

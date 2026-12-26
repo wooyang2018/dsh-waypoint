@@ -45,15 +45,15 @@ describe('port-forwarding security switch', () => {
 describe('remote-terminal security switch', () => {
   it('withdraws the terminal capability from the connected host when disabled', async () => {
     const fixture = await hostServiceFixture({
-      capabilities: ['health', 'file.watch', 'web.url', 'terminal'],
+      capabilities: ['health', 'file.watch', 'web.url', 'terminal.native'],
     })
     try {
       await fixture.service.connect(fixture.hostId)
-      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), true)
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal.native'), true)
       await fixture.service.setSecuritySettings({ allowRemoteTerminal: false })
-      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), false)
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal.native'), false)
       await fixture.service.setSecuritySettings({ allowRemoteTerminal: true })
-      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal'), true)
+      assert.equal(fixture.service.supportsAgent(fixture.hostId, 'terminal.native'), true)
     } finally {
       await fixture.close()
     }
@@ -70,17 +70,17 @@ describe('remote-terminal security switch', () => {
       agentFor: () => { throw new Error('security refusal must happen before contacting the agent') },
     }
     const terminals = new RemoteTerminals({} as never, hosts as never, {} as never)
-    assert.deepEqual(terminals.shells('session-1'), [])
+    assert.deepEqual(await terminals.shells('session-1'), [])
     assert.deepEqual(await terminals.list('session-1'), [])
     await assert.rejects(
-      terminals.create('session-1', {}),
+      terminals.create('session-1', { id: 't1', cols: 80, rows: 24 }),
       (error: { code?: string }) => error.code === 'terminal/disabled',
     )
     await assert.rejects(
-      terminals.input('terminal-1', { type: 'write', sequence: 1, data: 'ls\n' }),
+      terminals.input('session-1', 'terminal-1', 'att-1', [{ type: 'write', sequence: 1, data: 'ls\n', typed: true }]),
       (error: { code?: string }) => error.code === 'terminal/disabled',
     )
-    const frames = terminals.attach('terminal-1', new AbortController().signal)
+    const frames = terminals.attach('session-1', 'terminal-1', 'att-1', new AbortController().signal)
     await assert.rejects(
       frames.next(),
       (error: { code?: string }) => error.code === 'terminal/disabled',

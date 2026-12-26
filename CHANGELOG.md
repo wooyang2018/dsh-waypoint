@@ -13,6 +13,15 @@
 
 ### Changed
 
+- **Mirrored terminals now run on the remote DSH instance's native terminal controller.** The waypoint
+  agent becomes a thin proxy (`terminal.native`) over the process-local `typertGateway` and
+  `terminalController`: PTYs, serialized screen snapshots, `ack`/`inputWindow`, writer ownership,
+  quotas and `retain`/idle reclamation are native. Each browser attachment gets its own native
+  attachment and ordered input queue; `terminalIdleTimeoutMs`, the agent's `@lydell/node-pty`
+  dependency and the self-managed PTY/history/sweep code are removed. Locally-initiated Agent
+  terminals for mirrored Sessions are refused; the remote Agent's own native terminals remain
+  listable and attachable. The old `terminal` capability is retired, so mixed-version terminals fail
+  closed until both ends are updated.
 - **Model credentials are two per-host modes, with no profile-level seed.** Hosts that never chose a
   source now use the hardcoded `DEFAULT_MODEL_SOURCE = 'proxy'` (local proxy), so `DEEPSEEK_API_KEY`
   stays on this machine by default; configuring a local key is required before a local-proxy host

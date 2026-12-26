@@ -88,6 +88,12 @@ const ALLOWED = new Map([
       + 'boundary here, and the service is the one place they are re-branded',
   ],
   [
+    'packages/remote-agent/src/terminal.ts',
+    'reaches DSH\'s optional `connection`, `typertGateway` and `terminalController` services through '
+      + '`ctx.get`, which Cordis types as unknown; the local interfaces name only the carrier-independent '
+      + 'gateway, peer and controller members this bridge calls',
+  ],
+  [
     'packages/remote-agent/src/workspace-changes.ts',
     'same `ctx.get` crossing as catalog.ts, for `workspaceChanges` and `sessions`',
   ],

@@ -231,6 +231,14 @@ export type AgentCapability =
   | 'llm.catalog'
   | 'terminal'
   /**
+   * The agent forwards mirror terminals to its own DSH Host's native
+   * `terminalController` (frames include native acknowledgements and screen
+   * snapshots). Distinct from the retired self-managed `terminal` surface, so a
+   * client never sends native-bridge shapes to an agent that only serves the old
+   * manager.
+   */
+  | 'terminal.native'
+  /**
    * The agent admits prompt `file` parts into its own attachment store.
    *
    * Advertised separately from `session.unarchive` rather than folded into

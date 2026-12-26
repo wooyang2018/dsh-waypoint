@@ -318,148 +318,145 @@ describe('remote directory picker over the agent', () => {
 
 import { RemoteTerminals } from '../../src/remote/terminal.ts'
 
+const shellInfo = {
+  id: 't1', title: 'bash', shell: { path: '/bin/bash', name: 'bash', args: [] },
+  cwd: '/remote/work', cols: 80, rows: 24, state: 'running' as const, exitCode: null,
+  origin: 'user' as const, control: 'user' as const,
+}
+
+function terminalHarness() {
+  const calls: string[] = []
+  const client = {
+    async createTerminal(sessionId: string, request: { id: string; cols: number; rows: number }) {
+      calls.push(`create:${sessionId}:${request.id}`)
+      return { ...shellInfo, id: request.id }
+    },
+    async listTerminals(sessionId: string) { calls.push(`list:${sessionId}`); return [shellInfo] },
+    async terminalEnvironment(sessionId: string) {
+      calls.push(`environment:${sessionId}`)
+      return { cwd: '/remote/current', maxInputBytes: 2048, maxBufferedBytes: 4096, maxCols: 120, maxRows: 40, scrollback: 500 }
+    },
+    async terminalShells(sessionId: string) { calls.push(`shells:${sessionId}`); return [{ path: '/bin/zsh', name: 'zsh', args: [] }] },
+    async *watchTerminals(sessionId: string) { calls.push(`watch:${sessionId}`); yield [shellInfo] },
+    async terminalInput(sessionId: string, id: string, attachment: string, commands: { type: string }[]) {
+      calls.push(`input:${sessionId}:${id}:${attachment}:${commands.map(command => command.type).join(',')}`)
+    },
+    async renameTerminal(sessionId: string, id: string, title: string) { calls.push(`rename:${sessionId}:${id}:${title}`) },
+    async closeTerminal(sessionId: string, id: string) { calls.push(`close:${sessionId}:${id}`) },
+    async *retainTerminal(sessionId: string, id: string) { calls.push(`retain:${sessionId}:${id}`); yield { type: 'retained' as const } },
+    async *attachTerminal(sessionId: string, id: string, attachment: string) {
+      calls.push(`attach:${sessionId}:${id}:${attachment}`)
+      yield { type: 'snapshot' as const, sequence: 0, screen: '', info: shellInfo, writable: true }
+      yield { type: 'ack' as const, sequence: 1 }
+    },
+    async readTerminalScreen(sessionId: string, id: string) {
+      calls.push(`readScreen:${sessionId}:${id}`)
+      return { text: 'hello', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }
+    },
+    async terminalActivity(sessionId: string, id: string) { calls.push(`activity:${sessionId}:${id}`); return 'busy' as const },
+    async terminalHandBack(sessionId: string, id: string, confirmed: boolean) {
+      calls.push(`handBack:${sessionId}:${id}:${String(confirmed)}`)
+      return 'returned' as const
+    },
+  }
+  const hosts = {
+    securityState: () => ({ effective: { allowRemoteTerminal: true } }),
+    supportsAgent: (_hostId: string, capability: string) => capability === 'terminal.native' || capability === 'host.info',
+    agentFor: () => client,
+  }
+  const mirrors = {
+    mirrorFor: (localSessionId: string) => localSessionId === 's1' ? { hostId: 'h', remoteSessionId: 'remote-s1' } : undefined,
+    remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote/work' }),
+  }
+  const workingDirectory = { get: () => '/anchor/work' }
+  const ctx = { get: (name: string) => name === 'workingDirectory' ? workingDirectory : undefined, logger: { debug() {} } }
+  return {
+    calls,
+    terminals: new RemoteTerminals(ctx as never, hosts as never, mirrors as never),
+    hosts,
+    mirrors,
+  }
+}
+
 describe('remote terminal over the agent', () => {
-  it('creates, lists, inputs, attaches, and closes through the agent client', async () => {
-    const calls: string[] = []
-    const info = {
-      id: 't1',
-      title: 'T',
-      shell: { path: '/bin/bash', name: 'bash', args: [] },
-      cwd: '/remote/work',
-      cols: 80,
-      rows: 24,
-      state: 'running' as const,
-      exitCode: null,
-    }
-    const client = {
-      async createTerminal(request: { id?: string }) { calls.push(`create:${request.id ?? ''}`); return info },
-      async listTerminals() { return [info] },
-      async terminalInput(id: string, input: { type: string }) { calls.push(`input:${id}:${input.type}`) },
-      async renameTerminal(id: string, title: string) { calls.push(`rename:${id}:${title}`) },
-      async closeTerminal(id: string) { calls.push(`close:${id}`) },
-      async *attachTerminal() {
-        yield { type: 'snapshot' as const, sequence: 0, screen: '', info, writable: true }
-        yield { type: 'output' as const, sequence: 1, data: 'hello' }
-      },
-    }
-    const hosts = {
-      supportsAgent: () => true,
-      agentFor: () => client,
-      hostInfoFor: () => ({ loginShell: '/bin/zsh' }),
-    }
-    const sessions = { get: () => ({ header: { cwd: '/anchor/work' } }) }
-    const ctx = { get: (name: string) => name === 'sessions' ? sessions : undefined }
-    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote/work' }) }
-    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never)
-    assert.equal(terminals.shells('s1')[0]?.path, '/bin/zsh')
-    const created = await terminals.create('s1', { id: 't1' })
+  it('routes every native terminal operation by mirrorFor and forwards native frames unchanged', async () => {
+    const { calls, terminals } = terminalHarness()
+    assert.deepEqual(await terminals.shells('s1'), [{ path: '/bin/zsh', name: 'zsh', args: [] }])
+    const created = await terminals.create('s1', { id: 't1', cols: 80, rows: 24 })
     assert.equal(created.id, 't1')
     assert.equal(created.origin, 'user')
-    assert.equal(created.control, 'user')
-    const listed = (await terminals.list('s1'))[0]
-    assert.equal(listed?.id, 't1')
-    assert.equal(listed?.origin, 'user')
-    assert.equal(listed?.control, 'user')
-    await terminals.input('t1', { type: 'write', sequence: 1, data: 'echo hi\n' })
-    await terminals.rename('t1', 'new')
+    assert.equal((await terminals.list('s1'))[0]?.id, 't1')
+    const watched = []
+    for await (const roster of terminals.watch('s1', new AbortController().signal)) watched.push(roster)
+    assert.equal(watched[0]?.[0]?.id, 't1')
+    const retained = []
+    for await (const frame of terminals.retain('s1', 't1', new AbortController().signal)) retained.push(frame)
+    assert.deepEqual(retained, [{ type: 'retained' }])
+    assert.deepEqual(await terminals.readScreen('s1', 't1', { offset: 0, count: 10, maxBytes: 100 }), { text: 'hello', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false })
+    assert.equal(await terminals.inspectActivity('s1', 't1'), 'busy')
+    assert.equal(await terminals.handBack('s1', 't1', true), 'returned')
+    await terminals.input('s1', 't1', 'att-1', [
+      { type: 'write', sequence: 1, data: 'echo hi\n', typed: true } as never,
+      { type: 'resize', sequence: 2, cols: 100, rows: 30 } as never,
+    ])
+    await terminals.rename('s1', 't1', 'renamed')
     const frames = []
-    for await (const frame of terminals.attach('t1', new AbortController().signal)) frames.push(frame.type)
-    assert.deepEqual(frames, ['snapshot', 'output'])
-    await terminals.close('t1')
-    assert.deepEqual(calls, ['create:t1', 'input:t1:write', 'rename:t1:new', 'close:t1'])
+    for await (const frame of terminals.attach('s1', 't1', 'att-1', new AbortController().signal)) frames.push(frame.type)
+    assert.deepEqual(frames, ['snapshot', 'ack'], 'native acknowledgements pass through unchanged')
+    await terminals.close('s1', 't1')
+    assert.deepEqual(calls, [
+      'shells:remote-s1',
+      'create:remote-s1:t1',
+      'list:remote-s1',
+      'watch:remote-s1',
+      'retain:remote-s1:t1',
+      'readScreen:remote-s1:t1',
+      'activity:remote-s1:t1',
+      'handBack:remote-s1:t1:true',
+      'input:remote-s1:t1:att-1:write,resize',
+      'rename:remote-s1:t1:renamed',
+      'attach:remote-s1:t1:att-1',
+      'close:remote-s1:t1',
+    ])
   })
 
-  it('asks the agent again when a reused id belongs to a finished terminal', async () => {
-    // The agent keeps a finished terminal for a refresh, so this side can hold a
-    // record whose shell is gone. Returning it made `create` answer with a dead
-    // terminal, and the caller's next `input` failed against it.
-    const calls: string[] = []
-    const infoFor = (state: 'running' | 'exited') => ({
-      id: 't1',
-      title: 'T',
-      shell: { path: '/bin/bash', name: 'bash', args: [] },
-      cwd: '/remote/work',
-      cols: 80,
-      rows: 24,
-      state,
-      exitCode: null,
-    })
-    const client = {
-      async createTerminal(request: { id?: string }) {
-        calls.push(`create:${request.id ?? ''}`)
-        return infoFor(calls.length === 1 ? 'exited' : 'running')
-      },
-      async listTerminals() { return [] },
-    }
-    const hosts = { supportsAgent: () => true, agentFor: () => client, hostInfoFor: () => undefined }
-    const sessions = { get: () => ({ header: { cwd: '/anchor/work' } }) }
-    const ctx = { get: (name: string) => name === 'sessions' ? sessions : undefined }
-    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote/work' }) }
-    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never)
-    assert.equal((await terminals.create('s1', { id: 't1' })).state, 'exited')
-    assert.equal((await terminals.create('s1', { id: 't1' })).state, 'running')
-    assert.deepEqual(calls, ['create:t1', 'create:t1'])
+  it('synthesizes a synchronous environment and refreshes it from the native controller', async () => {
+    const { terminals } = terminalHarness()
+    const agent = { id: 's1', session: { header: { cwd: '/anchor/work' } } }
+    const first = terminals.environment(agent as never)
+    assert.equal(first.cwd, '/remote/work')
+    assert.equal(first.maxCols, 500, 'DSH native defaults before the first observation')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const refreshed = terminals.environment(agent as never)
+    assert.equal(refreshed.cwd, '/remote/current')
+    assert.equal(refreshed.maxInputBytes, 2048)
+    assert.equal(refreshed.maxCols, 120)
+    assert.equal(refreshed.scrollback, 500)
   })
 
-  it('prunes one host\'s roster without touching another host\'s terminals', async () => {
-    // `listTerminals` answers one host's whole roster, so only that host's
-    // records may be judged by it. Pruning every key is what emptied the other
-    // host's list the moment this one polled, and the reload loop only refreshes
-    // survivors, so nothing ever put them back.
-    const calls: string[] = []
-    const infoFor = (host: string, id: string) => ({
-      id,
-      title: `${host} ${id}`,
-      shell: { path: '/bin/bash', name: 'bash', args: [] },
-      cwd: `/remote/${host}`,
-      cols: 80,
-      rows: 24,
-      state: 'running' as const,
-      exitCode: null,
-    })
-    const clients: Record<string, unknown> = {
-      'host-a': {
-        async createTerminal(request: { id?: string }) {
-          calls.push(`a:create:${request.id ?? ''}`)
-          return infoFor('host-a', request.id ?? '')
-        },
-        async listTerminals() { calls.push('a:list'); return [infoFor('host-a', 'a1')] },
-        async terminalInput(id: string) { calls.push(`a:input:${id}`) },
-        async closeTerminal(id: string) { calls.push(`a:close:${id}`) },
-      },
-      'host-b': {
-        async createTerminal(request: { id?: string }) {
-          calls.push(`b:create:${request.id ?? ''}`)
-          return infoFor('host-b', request.id ?? '')
-        },
-        async listTerminals() { calls.push('b:list'); return [infoFor('host-b', 'b1')] },
-        async terminalInput(id: string) { calls.push(`b:input:${id}`) },
-        async closeTerminal(id: string) { calls.push(`b:close:${id}`) },
-      },
-    }
-    const sessions = { get: (id: string) => ({ header: { cwd: `/anchor/${id}` } }) }
-    const ctx = { get: (name: string) => name === 'sessions' ? sessions : undefined }
-    const mirrors = {
-      remoteFileContext: (cwd: string) => cwd.endsWith('s-a')
-        ? { hostId: 'host-a', remoteRoot: '/remote/host-a', anchor: '/anchor/s-a' }
-        : { hostId: 'host-b', remoteRoot: '/remote/host-b', anchor: '/anchor/s-b' },
-    }
-    const hosts = {
-      supportsAgent: () => true,
-      agentFor: (hostId: string) => clients[hostId],
-      hostInfoFor: () => ({ loginShell: '/bin/bash' }),
-    }
-    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never)
-    await terminals.create('s-a', { id: 'a1' })
-    await terminals.create('s-b', { id: 'b1' })
+  it('refuses a draft mirror and an agent without the native terminal capability', async () => {
+    const { terminals: draft } = terminalHarness()
+    assert.equal(draft.isMirrored('s1'), true)
+    assert.equal(draft.isMirrored('local'), false)
+    // A draft mirror has a host but no remote Session yet.
+    const mirrors = { mirrorFor: () => ({ hostId: 'h', remoteSessionId: '' }), remoteFileContext: () => undefined }
+    const ctx = { get: () => undefined, logger: { debug() {} } }
+    const draftTerminals = new RemoteTerminals(ctx as never, { supportsAgent: () => true } as never, mirrors as never)
+    await assert.rejects(() => draftTerminals.list('draft'), (error: any) => error.code === 'terminal/unavailable')
+    const oldCtx = { get: () => undefined, logger: { debug() {} } }
+    const oldMirrors = { mirrorFor: () => ({ hostId: 'h', remoteSessionId: 'rs' }), remoteFileContext: () => undefined }
+    const oldHosts = { securityState: () => ({ effective: { allowRemoteTerminal: true } }), supportsAgent: (_h: string, cap: string) => cap === 'host.info' }
+    const oldTerminals = new RemoteTerminals(oldCtx as never, oldHosts as never, oldMirrors as never)
+    await assert.rejects(() => oldTerminals.list('s1'), (error: any) => error.code === 'agent/unavailable' && /native terminal bridge/u.test(error.message))
+  })
 
-    const listed = await terminals.list('s-a')
-    assert.deepEqual(listed.map(item => item.id), ['a1'], 'only this Session\'s roster is returned')
-    assert.ok(!listed.some(item => item.id === 'b1'), 'another host\'s terminal never leaks into the answer')
-
-    // The other host's record survived the prune, so its PTY is still addressable
-    // even though its Session is not the one asking.
-    await terminals.input('b1', { type: 'write', sequence: 2, data: 'echo hi\n' })
-    assert.ok(calls.includes('b:input:b1'), 'the surviving record still routes input')
+  it('closes only the terminals this process created when the security switch turns off', async () => {
+    const { calls, terminals } = terminalHarness()
+    await terminals.create('s1', { id: 'owned', cols: 80, rows: 24 })
+    await terminals.closeOwned()
+    assert.deepEqual(calls.filter(call => call.startsWith('close:')), ['close:remote-s1:owned'])
+    calls.length = 0
+    terminals.dispose()
+    assert.deepEqual(calls, [], 'plugin unload must not close native terminals')
   })
 })

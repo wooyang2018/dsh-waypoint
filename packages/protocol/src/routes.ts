@@ -9,6 +9,7 @@
  */
 
 import { AGENT_API_PREFIX } from './version.ts'
+import type { RemoteTerminalInputWindow } from './terminal.ts'
 
 /** Fixed agent routes. */
 export const AGENT_ROUTES = {
@@ -33,6 +34,9 @@ export const AGENT_ROUTES = {
   changesSummary: `${AGENT_API_PREFIX}/workspace-changes/summary`,
   changesDiff: `${AGENT_API_PREFIX}/workspace-changes/diff`,
   terminals: `${AGENT_API_PREFIX}/terminals`,
+  terminalEnvironment: `${AGENT_API_PREFIX}/terminals/environment`,
+  terminalShells: `${AGENT_API_PREFIX}/terminals/shells`,
+  terminalWatch: `${AGENT_API_PREFIX}/terminals/watch`,
   modelCatalog: `${AGENT_API_PREFIX}/llm/catalog`,
   attachmentRead: `${AGENT_API_PREFIX}/attachments/read`,
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
@@ -126,10 +130,17 @@ export type AgentRoute =
   | { readonly kind: 'schedule-delivery-limits' }
   | { readonly kind: 'schedule-events' }
   | { readonly kind: 'terminals' }
+  | { readonly kind: 'terminal-environment' }
+  | { readonly kind: 'terminal-shells' }
+  | { readonly kind: 'terminal-watch' }
   | { readonly kind: 'terminal-attach'; readonly terminalId: string }
   | { readonly kind: 'terminal-input'; readonly terminalId: string }
   | { readonly kind: 'terminal-rename'; readonly terminalId: string }
   | { readonly kind: 'terminal-close'; readonly terminalId: string }
+  | { readonly kind: 'terminal-retain'; readonly terminalId: string }
+  | { readonly kind: 'terminal-read-screen'; readonly terminalId: string }
+  | { readonly kind: 'terminal-activity'; readonly terminalId: string }
+  | { readonly kind: 'terminal-hand-back'; readonly terminalId: string }
 
 /** Path of the session list for one workspace. */
 export function workspaceSessionsPath(workspaceId: string): string {
@@ -470,24 +481,82 @@ export function directoryListPath(path: string): string {
   return `${AGENT_ROUTES.directories}?path=${encodeURIComponent(path)}`
 }
 
-/** Path of one terminal attachment stream. */
-export function terminalAttachPath(id: string): string {
-  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/attach`
+/** Append the Session identity (and optional extras) a terminal route needs. */
+function terminalQuery(sessionId: string, extras: Readonly<Record<string, string | undefined>> = {}): string {
+  const query = new URLSearchParams({ sessionId })
+  for (const [key, value] of Object.entries(extras)) {
+    if (value !== undefined) query.set(key, value)
+  }
+  return `?${query.toString()}`
 }
 
-/** Path that accepts terminal input or resize. */
-export function terminalInputPath(id: string): string {
-  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/input`
+/** Path of one Session's terminal roster. */
+export function terminalListPath(sessionId: string): string {
+  return `${AGENT_ROUTES.terminals}${terminalQuery(sessionId)}`
+}
+
+/** Path of one Session's terminal environment. */
+export function terminalEnvironmentPath(sessionId: string): string {
+  return `${AGENT_ROUTES.terminalEnvironment}${terminalQuery(sessionId)}`
+}
+
+/** Path of the shells discovered in one Session's execution environment. */
+export function terminalShellsPath(sessionId: string): string {
+  return `${AGENT_ROUTES.terminalShells}${terminalQuery(sessionId)}`
+}
+
+/** Path of one Session's terminal roster stream. */
+export function terminalWatchPath(sessionId: string): string {
+  return `${AGENT_ROUTES.terminalWatch}${terminalQuery(sessionId)}`
+}
+
+/** Path of one terminal attachment stream. */
+export function terminalAttachPath(
+  sessionId: string,
+  id: string,
+  attachment: string,
+  window?: RemoteTerminalInputWindow,
+): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/attach${terminalQuery(sessionId, {
+    attachment,
+    windowMaxBytes: window === undefined ? undefined : String(window.maxBytes),
+    windowFrameOverheadBytes: window === undefined ? undefined : String(window.frameOverheadBytes),
+  })}`
+}
+
+/** Path that accepts one or more ordered terminal input/resize commands. */
+export function terminalInputPath(sessionId: string, id: string, attachment: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/input${terminalQuery(sessionId, { attachment })}`
 }
 
 /** Path that renames one terminal. */
-export function terminalRenamePath(id: string): string {
-  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/rename`
+export function terminalRenamePath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/rename${terminalQuery(sessionId)}`
 }
 
 /** Path that closes one terminal. */
-export function terminalClosePath(id: string): string {
-  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/close`
+export function terminalClosePath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/close${terminalQuery(sessionId)}`
+}
+
+/** Path of one terminal's window-hold stream. */
+export function terminalRetainPath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/retain${terminalQuery(sessionId)}`
+}
+
+/** Path that renders one page of a terminal's screen. */
+export function terminalReadScreenPath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/read-screen${terminalQuery(sessionId)}`
+}
+
+/** Path that observes whether one terminal's shell is running a command. */
+export function terminalActivityPath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/activity${terminalQuery(sessionId)}`
+}
+
+/** Path that returns input control of an Agent terminal to its Agent. */
+export function terminalHandBackPath(sessionId: string, id: string): string {
+  return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/hand-back${terminalQuery(sessionId)}`
 }
 
 /** Encode a path segment after validating it is not empty. */
@@ -562,6 +631,9 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.scheduleDeliveryLimits]: { kind: 'schedule-delivery-limits' },
   [AGENT_ROUTES.scheduleEvents]: { kind: 'schedule-events' },
   [AGENT_ROUTES.terminals]: { kind: 'terminals' },
+  [AGENT_ROUTES.terminalEnvironment]: { kind: 'terminal-environment' },
+  [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },
+  [AGENT_ROUTES.terminalWatch]: { kind: 'terminal-watch' },
 } as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
 
 /**
@@ -598,6 +670,10 @@ function matchTerminalRoute(pathname: string): AgentRoute | undefined {
   if (parts[1] === 'input') return { kind: 'terminal-input', terminalId }
   if (parts[1] === 'rename') return { kind: 'terminal-rename', terminalId }
   if (parts[1] === 'close') return { kind: 'terminal-close', terminalId }
+  if (parts[1] === 'retain') return { kind: 'terminal-retain', terminalId }
+  if (parts[1] === 'read-screen') return { kind: 'terminal-read-screen', terminalId }
+  if (parts[1] === 'activity') return { kind: 'terminal-activity', terminalId }
+  if (parts[1] === 'hand-back') return { kind: 'terminal-hand-back', terminalId }
   return undefined
 }
 

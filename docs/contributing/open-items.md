@@ -22,7 +22,7 @@
 |---|---|---|---|---|---|
 | 1 | ~~超过 `mirrorMaxEvents` 的远端会话只镜像尾部~~ | — | **已关闭**：`GET /sessions/:id/event-page` 分页读 + `#deepenSeedWindow`，窗口由配置决定而非一次回复的大小 | 两条用例：可服务的主机只被索取缺口量；老 agent 不请求任何页 | — |
 | 2 | ~~冷会话没有事件流，只能轮询~~ | — | **已关闭**：`assertCanFollow` 先 resume；触发点是既有的可见性信号（`isVisible`），所以挂载不 resume、打开才 resume | 三条远端 + 三条本地用例，含「重复上报不重复开流」 | — |
-| 14 | ~~远端终端需要一个有 `node-pty` 预编译的 OS~~ | — | **已关闭（决定了不降级）**：`terminal` 能力现在按 `probePty()` 广告，缺预编译时不给按钮；本地拒绝改说「这台主机没有预编译 node-pty」而不是「重装 agent」 | 三条用例：能开时广告、不能开时不广告、其余能力不受影响 | — |
+| 14 | ~~远端终端需要一个有 `node-pty` 预编译的 OS~~ | — | **已关闭（方案替换）**：waypoint agent 不再自带 `node-pty`/自管 PTY；镜像终端改走远端 DSH 原生 `terminalController`，能力名 `terminal.native` 只在原生三服务存在时广告，旧 `terminal` 能力退场 | 探针 20 项直连真实原生 controller；`terminal-capability.test.ts` 三条；`terminal-remote`/`terminal-input` 真机验收 | — |
 | 20 | ~~转发命令的结果可能晚于它自己的请求超时~~ | — | **已关闭**：超时不再报失败，改为 `running` + 一条点名命令与秒数的通知；慢与卡死因此可区分（前者终有 `command/done`）。准入即答不可行——`commandId` 在 registry 私有的 `mintCommandId` 里，只有结算才可见 | 三条用例：超时→running+通知、真失败仍失败、用户取消仍拒绝 | — |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
 

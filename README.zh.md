@@ -116,7 +116,7 @@
 
 **远端：** 带 SSH 服务的 Linux 或 macOS。[Node.js 22.19+](https://nodejs.org/en/download) 通过该账号自己的 shell 发现，因此 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 都能答上。部署**不会**自己安装运行时：选版本是你的决定，机器上第二个运行时常是两条命令打架的起点。缺 Node.js 或版本过低会中止安装，并说明它查到的东西。想交给插件做时，主机 `⋯` 菜单提供**安装远端 Node.js**：一次点击，先探测，只在需要时装 nvm 与最新 LTS（`nvm install --lts`），绝不改 shell 启动文件，并把结果作为卡片上的一行报告出来。不支持 Windows 远端。
 
-远端终端运行在 agent 进程内：由 `@lydell/node-pty` fork shell，包内自带 Linux（x64/arm64，glibc）与 macOS 的预编译二进制，所以**新建终端**不需要远端有 `python3`，也不需要编译器。除此之外没有任何东西依赖它：平台没有预编译二进制的主机照样能安装、连接、提供会话/提示/文件/转录——只有**新建终端**失败，并报出平台名。终端只会在已注册工作区或会话工作目录里打开，启动登录 shell（或某个知名 POSIX shell），30 分钟无输入后关闭（可用 agent 的 `terminalIdleTimeoutMs` 调整；每次打开、拒绝、退出、关闭都会带 pid 与路径写日志）。
+镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供，waypoint agent 只做代理（能力名 `terminal.native`），不再随包携带 `@lydell/node-pty`，也不自己管理 PTY。PTY 可用性、shell 发现、屏幕缓冲、配额、`retain` 窗口保持与空闲回收都属于远端 DSH 的终端配置；新终端开在远端 Session 的当前工作目录。远端没有原生终端服务（或 agent 过旧）时，不广告镜像终端能力并明确拒绝相关操作，绝不退回本地 shell。
 
 `pnpm` 与 `@deepseek-ai/dsh` 安装到 **全局**，也就是 `npm prefix -g` 报告的前缀，因此插件启动的 `dsh` 和你自己敲的 `dsh` 是同一个文件、同一个版本。当 npm 的答案不是你要的，用 `remoteGlobalPrefix` 覆盖；不存在备用位置，因为被静默挪走的 `dsh` 恰好就是这里要消除的分歧。若该前缀不在登录 shell 的 `PATH` 里，安装日志会打印唯一那条要加的 `export PATH=…`——安装器从不改你的 shell 启动文件。npm 写不进去的前缀会让安装以 npm 自己的错误失败，而不是装到别处；注意 npm 写的是 `<prefix>/lib/node_modules` 与 `<prefix>/bin`，一台机器可能一个可写一个不可写，这正是安装器的 `doctor` 子命令要回答的（`node packages/installer/lib/cli.js doctor --target <host>`）。
 
@@ -231,7 +231,7 @@ node scripts/dev/install-local.mjs --profile web
 - SSH 是传输层；隧道只绑 `127.0.0.1`。
 - 主机 key 默认 TOFU（`accept-new`）；严格的校验请用 `yes` 加准备好的 `known_hosts`。
 - 远端 agent 只监听 loopback 并做 bearer 认证。该 token 等价于远端账号的 shell 访问：agent 分配终端、运行 Git、执行被转发的命令（`/commands/execute` 通过远端命令注册表执行命令行）、接收附件字节，并能读该账号可读的任何文件。提示还可以让远端 DSH 在远端沙箱与审批策略下使用它自己的工具。
-- 远端终端只在已注册工作区或会话工作目录内准入，显式指定 shell 时必须是登录 shell 或某个知名 POSIX shell。每次打开、拒绝、退出、关闭都会带 pid、cwd 与 shell 写日志；没人输入的终端在 agent 的 `terminalIdleTimeoutMs`（默认 30 分钟）后关闭。
+- 镜像终端是远端 DSH Host 上的原生终端，仍走同一个 bearer-token 边界；准入、shell 发现、保留与配额由远端终端控制器负责。agent 只转发请求、不保存终端历史；本地 Host 对镜像会话上本地发起的 Agent 终端保持拒绝（远端 Agent 自己开的原生终端仍可列出和 attach）。
 - 主机默认走**本地代理**，模型 key 留在本机，模型流量经反向 SSH 隧道回到本机。代理请求需要每主机独立的 token，远端无关本地用户无法复用该凭据端点。**远端直连**从不接收本地 key，只使用那台主机自己配置的凭据。
 - 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据存在 `0600` 文件里，从不返回浏览器。
 - 文件树、预览、目录选择器与终端流量都走已认证 SSH 隧道内的远端 agent API；每个文件或终端操作都不会另开 SSH 连接。
@@ -262,7 +262,7 @@ node scripts/dev/install-local.mjs --profile web
     portForwarding: true
 ```
 
-[docs/usage/operations.md](docs/usage/operations.md) 列出每个键及其默认值——包括重连与超时、安装代理 bypass 列表、`mirrorLocalProviders`/`mirrorProviderIds`，以及远端 agent 自己的 `questionTimeoutMs`、`approvalTimeoutMs`、`terminalIdleTimeoutMs`。权威定义是 `packages/local-plugin/src/config.ts` 里的 schema。
+[docs/usage/operations.md](docs/usage/operations.md) 列出每个键及其默认值——包括重连与超时、安装代理 bypass 列表、`mirrorLocalProviders`/`mirrorProviderIds`，以及远端 agent 自己的 `questionTimeoutMs`、`approvalTimeoutMs`。权威定义是 `packages/local-plugin/src/config.ts` 里的 schema。
 
 ## 已知限制
 

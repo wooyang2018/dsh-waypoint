@@ -48,13 +48,6 @@ export interface Config {
    */
   readonly questionTimeoutMs?: number
   /**
-   * How long a remote terminal may sit without client input before it closes.
-   * `0` disables the timeout. Only input resets the clock: an output-only stream
-   * (a `tail -f`, a verbose build) must not keep a dormant shell alive forever,
-   * and pressing Enter is the one thing a person can do to keep it.
-   */
-  readonly terminalIdleTimeoutMs?: number
-  /**
    * How long a bridged approval waits before answering `unavailable`. `0` — the
    * default — waits indefinitely, matching `dsh-user-approval`.
    *
@@ -75,7 +68,6 @@ export const CONFIG_DEFAULTS = {
   heartbeatMs: 15_000,
   gitCommand: 'git',
   questionTimeoutMs: 0,
-  terminalIdleTimeoutMs: 1_800_000,
   approvalTimeoutMs: 0,
 } as const
 
@@ -85,7 +77,6 @@ type NumericConfigKey =
   | 'maxSnapshotEvents'
   | 'heartbeatMs'
   | 'questionTimeoutMs'
-  | 'terminalIdleTimeoutMs'
   | 'approvalTimeoutMs'
 
 /** Inclusive numeric ranges shared by the loader schema and `resolveConfig`. */
@@ -94,7 +85,6 @@ export const CONFIG_BOUNDS = {
   maxSnapshotEvents: { min: 1, max: 10_000 },
   heartbeatMs: { min: 1_000, max: 300_000 },
   questionTimeoutMs: { min: 0, max: 86_400_000 },
-  terminalIdleTimeoutMs: { min: 0, max: 86_400_000 },
   approvalTimeoutMs: { min: 0, max: 86_400_000 },
 } as const satisfies Record<NumericConfigKey, { readonly min: number; readonly max: number }>
 
@@ -120,10 +110,6 @@ export const Config: z<Config> = z.object({
     .min(CONFIG_BOUNDS.questionTimeoutMs.min)
     .max(CONFIG_BOUNDS.questionTimeoutMs.max)
     .default(CONFIG_DEFAULTS.questionTimeoutMs),
-  terminalIdleTimeoutMs: z.number()
-    .min(CONFIG_BOUNDS.terminalIdleTimeoutMs.min)
-    .max(CONFIG_BOUNDS.terminalIdleTimeoutMs.max)
-    .default(CONFIG_DEFAULTS.terminalIdleTimeoutMs),
   approvalTimeoutMs: z.number()
     .min(CONFIG_BOUNDS.approvalTimeoutMs.min)
     .max(CONFIG_BOUNDS.approvalTimeoutMs.max)
@@ -140,7 +126,6 @@ export interface ResolvedConfig {
   readonly heartbeatMs: number
   readonly gitCommand: string
   readonly questionTimeoutMs: number
-  readonly terminalIdleTimeoutMs: number
   readonly approvalTimeoutMs: number
 }
 
@@ -190,11 +175,6 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
       'questionTimeoutMs',
       config.questionTimeoutMs,
       CONFIG_DEFAULTS.questionTimeoutMs,
-    ),
-    terminalIdleTimeoutMs: boundedNumber(
-      'terminalIdleTimeoutMs',
-      config.terminalIdleTimeoutMs,
-      CONFIG_DEFAULTS.terminalIdleTimeoutMs,
     ),
     approvalTimeoutMs: boundedNumber(
       'approvalTimeoutMs',

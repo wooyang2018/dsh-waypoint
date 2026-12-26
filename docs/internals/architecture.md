@@ -123,7 +123,7 @@
 | 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 同上 |
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 只在远端能 fork 时被广告 |
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | 卡在 DSH 客户端：`sessionLogDownload` 在已安装依赖里**根本不存在**（运行时才注册），而 `ui.*` 只解析主文档。路由在我们手里，消费方不在 |
-| 远端终端只在有预编译 `node-pty` 的平台上可用 | `@lydell/node-pty` 的预编译平台集由该包决定，本仓库造不出缺的那一份。它能做的是**说清楚**：`terminal` 能力按 `probePty()` 广告，于是缺预编译的主机根本不显示终端按钮，而本地拒绝点名「这台主机没有预编译 node-pty」而不是让人去重装一个没问题的 agent |
+| 镜像终端需要远端 DSH 的终端控制器 | waypoint agent 不再自带 PTY 或 `node-pty`；它把终端转发给同一个远端 DSH 进程里的原生 `terminalController`，所以 `terminal.native` 能力只在那三个原生服务都在时广告。缺少时既不显示可用的镜像终端，也不偷偷退回本地终端；远端 Linux 的 PTY 可用性由远端 DSH 自己的 subprocess provider 决定，由真机验收兜底 |
 
 **这张表有几行，数一遍即可**，不写死数字：行数会随每一次得到结论的边界变化，而写死的数会在下次加一行时安静地过期。
 
@@ -146,7 +146,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 镜像会话转发实时工具结果（`toolResults/watch`） | 明确不做：镜像转写已经重放持久化的 `tool/result`，工具卡片本来就会显示结果；`watch` 只是 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久，也不是历史。所以对镜像会话它仍以空流结束，这是决定而不是未完成 |
 | 给 fork 拒绝的两个残余情形补动作 | 两个可操作 code（`session/fork-unavailable`、`session/migration-required`）已由 `mirror/refusals.ts` 保留，侧栏按它们分支。残余的是 DSH 自己的文案表——仓库外那半改不动，仓库内那半不值一个补丁 |
 | 支持 Windows 远端 | 明确不支持，不是待办：bootstrap 只渲染 POSIX bash、`node.ts` 的 `uname` 白名单只收 Linux/macOS、`StartMode` 只有 POSIX 的 `systemd|nohup|none`、远端路径命名空间也是 POSIX 的。这里没有可重复的 Windows 远端验证环境，也不会再建第二份渲染器 |
-| 没有预编译 PTY 时降级成 pipe 模式 | 那会造出一个"看起来是终端、实际没有行编辑与颜色"的东西，比明说更糟。现在的行为是具名拒绝且不广告能力，代价是那台主机没有终端——用户知道为什么 |
+| 原生终端控制器缺席时回退到本地终端或自管 PTY | 回退到本地会把镜像会话的 shell 放到错误机器上；自管 PTY 正是这次迁移删除的第二套语义（ack、屏幕、所有权、配额都曾漂移）。现在的行为是能力不广告、镜像终端操作明确拒绝，`openForAgent` 在本地镜像会话上总是拒绝——远端 Agent 自己的原生终端仍由远端 DSH 负责 |
 
 
 ## 6. 想改某处行为看哪里

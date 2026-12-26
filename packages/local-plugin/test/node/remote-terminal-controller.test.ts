@@ -4,12 +4,19 @@ import { describe, it } from 'node:test'
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from '../../src/remote/terminal-controller.ts'
 import { checkStockShape, TERMINAL_CONTROLLER_METHOD_SIGNATURES } from '../../src/remote/patch-contract.ts'
 
+const localInfo = {
+  id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] },
+  cwd: '/local', cols: 80, rows: 24, state: 'running' as const, exitCode: null,
+  origin: 'user' as const, control: 'user' as const,
+}
+const remoteInfo = {
+  id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'Remote Bash', args: [] },
+  cwd: '/remote', cols: 80, rows: 24, state: 'running' as const, exitCode: null,
+  origin: 'user' as const, control: 'user' as const,
+}
+
 function fakeController() {
   const calls: string[] = []
-  const info = {
-    id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] },
-    cwd: '/local', cols: 80, rows: 24, state: 'running' as const, exitCode: null,
-  }
   const controller: any = {
     ctx: {},
     environment(agent: any) {
@@ -22,55 +29,91 @@ function fakeController() {
       calls.push(`local:watch:${sessionId}`)
       return (async function* () { yield [] })()
     },
-    create() { calls.push('local:create'); return Promise.resolve(info) },
+    create() { calls.push('local:create'); return Promise.resolve(localInfo) },
     retain() { calls.push('local:retain'); return (async function* () { yield { type: 'retained' } })() },
-    attach() { calls.push('local:attach'); return (async function* () { yield { type: 'state', sequence: 0, info, writable: true } })() },
+    attach() { calls.push('local:attach'); return (async function* () { yield { type: 'state', sequence: 0, info: localInfo, writable: true } })() },
     rename() { calls.push('local:rename') },
     close() { calls.push('local:close'); return Promise.resolve() },
-    // Handing a terminal back to the remote's own UI. The double records the
-    // call so a case can prove the mirror forwarded it rather than closing the
-    // terminal locally.
-    handBack() { calls.push('local:handBack'); return Promise.resolve('handed-back' as const) },
+    handBack() { calls.push('local:handBack'); return Promise.resolve('returned' as const) },
     openForAgent() { calls.push('local:openForAgent'); return Promise.resolve({ id: 'local-agent' }) },
     readScreen() { calls.push('local:readScreen'); return Promise.resolve({ text: 'local screen', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }) },
     inspectActivity() { calls.push('local:inspectActivity'); return Promise.resolve('idle' as const) },
   }
-  return { controller, calls, info }
+  return { controller, calls }
 }
 
-function fakeTerminals() {
+function fakeTerminals(overrides: {
+  input?: (sessionId: string, id: string, attachment: string, commands: any[]) => Promise<void>
+  attach?: (sessionId: string, id: string, attachment: string, signal: AbortSignal, window?: any) => AsyncIterable<any>
+} = {}) {
   const calls: string[] = []
-  const inputs: any[] = []
-  const info = {
-    id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'Remote Bash', args: [] },
-    cwd: '/remote', cols: 80, rows: 24, state: 'running' as const, exitCode: null,
-  }
+  const inputs: { sessionId: string; id: string; attachment: string; commands: any[] }[] = []
   const terminals: any = {
     isMirrored: (id: string) => id === 'mirror',
-    environment: (id: string) => {
-      calls.push(`remote:environment:${id}`)
-      return { cwd: '/remote', maxInputBytes: 1, maxBufferedBytes: 1, maxCols: 80, maxRows: 24, scrollback: 0 }
+    environment: (agent: any) => {
+      calls.push(`remote:environment:${agent.id}`)
+      return { cwd: '/remote', maxInputBytes: 2048, maxBufferedBytes: 4096, maxCols: 120, maxRows: 40, scrollback: 500 }
     },
-    shells: () => { calls.push('remote:shells'); return [{ path: '/bin/bash', name: 'Remote Bash', args: [] }] },
-    list: async (id: string) => { calls.push(`remote:list:${id}`); return [info] },
-    create: async (id: string, request: any) => { calls.push(`remote:create:${id}:${request.id}`); return info },
-    input: async (id: string, input: any) => { calls.push(`remote:input:${id}`); inputs.push(input) },
-    rename: async (id: string, title: string) => { calls.push(`remote:rename:${id}:${title}`) },
-    close: async (id: string) => { calls.push(`remote:close:${id}`) },
-    attach: async function* (id: string) {
-      calls.push(`remote:attach:${id}`)
-      yield { type: 'state', sequence: 0, info, writable: true }
+    shells: async (sessionId: string) => { calls.push(`remote:shells:${sessionId}`); return [{ path: '/bin/bash', name: 'Remote Bash', args: [] }] },
+    list: async (sessionId: string) => { calls.push(`remote:list:${sessionId}`); return [remoteInfo] },
+    create: async (sessionId: string, request: any) => { calls.push(`remote:create:${sessionId}:${request.id}`); return remoteInfo },
+    input: async (sessionId: string, id: string, attachment: string, commands: any[]) => {
+      calls.push(`remote:input:${sessionId}:${id}:${attachment}`)
+      inputs.push({ sessionId, id, attachment, commands })
+      if (overrides.input !== undefined) await overrides.input(sessionId, id, attachment, commands)
+    },
+    rename: async (sessionId: string, id: string, title: string) => { calls.push(`remote:rename:${sessionId}:${id}:${title}`) },
+    close: async (sessionId: string, id: string) => { calls.push(`remote:close:${sessionId}:${id}`) },
+    readScreen: async (sessionId: string, id: string) => {
+      calls.push(`remote:readScreen:${sessionId}:${id}`)
+      return { text: 'remote screen', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }
+    },
+    inspectActivity: async (sessionId: string, id: string) => { calls.push(`remote:inspectActivity:${sessionId}:${id}`); return 'busy' as const },
+    handBack: async (sessionId: string, id: string, confirmed: boolean) => {
+      calls.push(`remote:handBack:${sessionId}:${id}:${String(confirmed)}`)
+      return 'returned' as const
+    },
+    async *watch(sessionId: string, signal: AbortSignal) {
+      calls.push(`remote:watch:${sessionId}`)
+      yield [remoteInfo]
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+    },
+    async *retain(sessionId: string, id: string, signal: AbortSignal) {
+      calls.push(`remote:retain:${sessionId}:${id}`)
+      yield { type: 'retained' as const }
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+    },
+    attach: (sessionId: string, id: string, attachment: string, signal: AbortSignal, window?: any) => {
+      calls.push(`remote:attach:${sessionId}:${id}:${attachment}${window === undefined ? '' : `:window=${window.maxBytes}`}`)
+      if (overrides.attach !== undefined) return overrides.attach(sessionId, id, attachment, signal, window)
+      return (async function* () {
+        yield { type: 'snapshot', sequence: 0, screen: 'PS> ', info: remoteInfo, writable: true }
+        // Give the input pump a deterministic moment to deliver the browser command.
+        const deadline = Date.now() + 500
+        while (inputs.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 2))
+        yield { type: 'ack', sequence: 1 }
+      })()
     },
   }
-  return { terminals, calls, inputs, info }
+  return { terminals, calls, inputs }
+}
+
+function invocation(commands: any[], window?: { maxBytes: number; frameOverheadBytes: number }) {
+  return {
+    ctx: {
+      invocation: {
+        uplink: () => (async function* () { yield* commands })(),
+        ...(window === undefined ? {} : { uplinkWindow: window }),
+      },
+    },
+  }
 }
 
 describe('gateway terminal routing', () => {
-  it('routes mirrored Sessions to the remote terminal manager and keeps local Sessions local', async () => {
+  it('routes mirrored Sessions to the remote terminal bridge and keeps local Sessions local', async () => {
     const { controller, calls: localCalls } = fakeController()
-    const { terminals, calls: remoteCalls, inputs, info } = fakeTerminals()
-    const warnings: string[] = []
-    const ctx = { logger: { warn: (...args: unknown[]) => { warnings.push(args.join(' ')) } } }
+    const { terminals, calls: remoteCalls, inputs } = fakeTerminals()
+    const ctx = { logger: { warn() {} } }
     const restore = installRemoteTerminalController(ctx as never, controller as never, terminals as never)
     const signal = new AbortController().signal
     const mirror = { id: 'mirror' }
@@ -78,8 +121,8 @@ describe('gateway terminal routing', () => {
 
     assert.equal(controller.environment(mirror, signal).cwd, '/remote')
     assert.deepEqual(await controller.shells(mirror, signal), [{ path: '/bin/bash', name: 'Remote Bash', args: [] }])
-    assert.deepEqual(await controller.list('mirror'), [info])
-    assert.deepEqual(await controller.create(mirror, { id: 't1', cols: 80, rows: 24 }, signal), info)
+    assert.deepEqual(await controller.list('mirror'), [remoteInfo])
+    assert.deepEqual(await controller.create(mirror, { id: 't1', cols: 80, rows: 24 }, signal), remoteInfo)
 
     const retention = new AbortController()
     const retainIterator = controller.retain('mirror', 't1', retention.signal)[Symbol.asyncIterator]()
@@ -87,169 +130,170 @@ describe('gateway terminal routing', () => {
     retention.abort()
     assert.equal((await retainIterator.next()).done, true)
 
-    controller.ctx = {
-      invocation: {
-        uplink: () => (async function* () {
-          yield { type: 'write', sequence: 1, data: 'x' }
-        })(),
-      },
-    }
+    Object.assign(controller, invocation([{ type: 'write', sequence: 1, data: 'x', typed: true }], { maxBytes: 1024, frameOverheadBytes: 12 }))
     const frames: any[] = []
     for await (const frame of controller.attach(mirror, 't1', signal)) frames.push(frame)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    assert.equal(frames.length, 1)
-    assert.deepEqual(inputs, [{ type: 'write', sequence: 1, data: 'x' }])
+    assert.deepEqual(frames.map(frame => frame.type), ['snapshot', 'ack'])
+    assert.equal(frames[0].screen, 'PS> ')
+    assert.equal(inputs.length, 1)
+    assert.equal(inputs[0]!.sessionId, 'mirror')
+    assert.equal(inputs[0]!.id, 't1')
+    assert.match(inputs[0]!.attachment, /^[0-9a-f-]{36}$/u)
+    assert.deepEqual(inputs[0]!.commands, [{ type: 'write', sequence: 1, data: 'x', typed: true }])
+    assert.ok(remoteCalls.includes(`remote:attach:mirror:t1:${inputs[0]!.attachment as string}:window=1024`))
 
-    await controller.rename(mirror, 't1', 'renamed')
-    await controller.close(mirror, 't1')
+    await controller.rename(mirror, 't1' as never, 'renamed')
+    assert.deepEqual(await controller.readScreen(mirror, 't1' as never, { offset: 0, count: 10, maxBytes: 100 } as never), { text: 'remote screen', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false })
+    assert.equal(await controller.inspectActivity(mirror, 't1' as never), 'busy')
+    assert.equal(await controller.handBack(mirror, 't1' as never, true), 'returned')
+    await controller.close(mirror, 't1' as never)
+
     assert.deepEqual(remoteCalls, [
       'remote:environment:mirror',
-      'remote:shells',
+      'remote:shells:mirror',
       'remote:list:mirror',
       'remote:create:mirror:t1',
-      'remote:attach:t1',
-      'remote:input:t1',
-      'remote:rename:t1:renamed',
-      'remote:close:t1',
+      'remote:retain:mirror:t1',
+      `remote:attach:mirror:t1:${inputs[0]!.attachment as string}:window=1024`,
+      `remote:input:mirror:t1:${inputs[0]!.attachment as string}`,
+      'remote:rename:mirror:t1:renamed',
+      'remote:readScreen:mirror:t1',
+      'remote:inspectActivity:mirror:t1',
+      'remote:handBack:mirror:t1:true',
+      'remote:close:mirror:t1',
     ])
-    assert.deepEqual(localCalls, [])
 
     assert.deepEqual(controller.environment(local, signal).cwd, '/local')
     assert.deepEqual(await controller.shells(local, signal), [])
     assert.deepEqual(controller.list('local'), [])
-    assert.deepEqual(localCalls, ['local:environment:local', 'local:shells', 'local:list'])
-    assert.deepEqual(warnings, [])
+    const localFrames = []
+    for await (const frame of controller.watch('local', new AbortController().signal)) localFrames.push(frame)
+    assert.deepEqual(localFrames, [[]])
+    assert.deepEqual(localCalls, ['local:environment:local', 'local:shells', 'local:list', 'local:watch:local'])
 
     restore()
     assert.deepEqual(controller.environment(local, signal).cwd, '/local')
   })
 
-  it('routes the rc.2 terminal roster stream by Session', async () => {
+  it('routes the mirrored roster stream through the native bridge and ends it on abort', async () => {
     const { controller } = fakeController()
-    const { terminals, calls: remoteCalls, info } = fakeTerminals()
-    const ctx = { logger: { warn: () => {} } }
-    const restore = installRemoteTerminalController(ctx as never, controller as never, terminals as never)
-
+    const { terminals, calls: remoteCalls } = fakeTerminals()
+    const restore = installRemoteTerminalController({ logger: { warn() {} } } as never, controller as never, terminals as never)
     const mirror = new AbortController()
     const iterator = controller.watch('mirror', mirror.signal)[Symbol.asyncIterator]()
-    assert.deepEqual((await iterator.next()).value, [info])
+    assert.deepEqual((await iterator.next()).value, [remoteInfo])
     mirror.abort()
     assert.equal((await iterator.next()).done, true)
-
-    const localFrames: any[] = []
-    for await (const roster of controller.watch('local', new AbortController().signal)) localFrames.push(roster)
-    assert.deepEqual(localFrames, [[]])
-    assert.deepEqual(remoteCalls, ['remote:list:mirror'])
+    assert.deepEqual(remoteCalls, ['remote:watch:mirror'])
     restore()
   })
 
-  it('routes the Agent terminal methods and reports the screen gap honestly', async () => {
+  it('refuses locally-initiated Agent terminals for mirrors and proxies the other Agent methods', async () => {
     const { controller, calls: localCalls } = fakeController()
-    const { terminals, calls: remoteCalls, inputs } = fakeTerminals()
-    const ctx = { logger: { warn: () => {} } }
-    const restore = installRemoteTerminalController(ctx as never, controller as never, terminals as never)
+    const { terminals, calls: remoteCalls } = fakeTerminals()
+    const restore = installRemoteTerminalController({ logger: { warn() {} } } as never, controller as never, terminals as never)
     const signal = new AbortController().signal
     const mirror = { id: 'mirror' }
     const local = { id: 'local' }
 
-    // Opening for an Agent allocates through the remote agent.
-    const handle = await controller.openForAgent(mirror, {
-      title: '  build  ', cols: 100, rows: 30, policy: 'danger-full-access' as never, preferredShells: [],
-    } as never, signal)
-    assert.equal(String(handle.id), 't1')
-    assert.ok(remoteCalls.includes('remote:create:mirror:undefined'), 'the remote PTY is allocated for the mirror')
+    await assert.rejects(
+      controller.openForAgent(mirror, { title: 'build', cols: 100, rows: 30, policy: 'danger-full-access', preferredShells: [] } as never, signal),
+      (error: { code?: string, details?: { reason?: string } }) =>
+        error.code === 'terminal/unavailable' && error.details?.reason === 'remote-agent-terminal-unavailable',
+    )
 
-    // Input and close have remote meaning and are wired through.
-    await handle.write('ls\n')
-    assert.deepEqual(inputs.at(-1), { type: 'write', sequence: 1, data: 'ls\n' })
-    await handle.close()
-    assert.ok(remoteCalls.includes('remote:close:t1'))
+    assert.equal(await controller.inspectActivity(mirror, 't1' as never), 'busy')
+    assert.equal(await controller.handBack(mirror, 't1' as never, false), 'returned')
+    assert.equal((await controller.readScreen(mirror, 't1' as never, { offset: 0, count: 10, maxBytes: 100 } as never)).text, 'remote screen')
 
-    // The screen lives on the host that owns the PTY, so reading it must refuse
-    // rather than return a blank page an Agent would read as "no output".
-    assert.throws(() => handle.read({ offset: 0, count: 10, maxBytes: 1024 } as never), /remote workspace is not available/u)
-    assert.throws(() => handle.mark(), /remote workspace is not available/u)
-    await assert.rejects(handle.signal('SIGINT' as never), /remote workspace is not available/u)
-    await assert.rejects(controller.readScreen(mirror, 't1' as never, { offset: 0, count: 10, maxBytes: 1024 } as never), /remote workspace is not available/u)
-
-    // `unknown` keeps retention conservative; claiming `idle` would let the Host
-    // reclaim a shell that is still doing work on the remote machine.
-    assert.equal(await controller.inspectActivity(mirror, 't1' as never), 'unknown')
-
-    // Local Sessions keep every one of these behaviours.
+    // Local Sessions keep every stock behaviour.
     await controller.openForAgent(local, { title: 'x', cols: 80, rows: 24 } as never, signal)
-    assert.deepEqual(await controller.inspectActivity(local, 't1' as never), 'idle')
-    await controller.readScreen(local, 't1' as never, { offset: 0, count: 1, maxBytes: 64 } as never)
-    assert.deepEqual(localCalls.filter(call => /openForAgent|readScreen|inspectActivity/u.test(call)), [
+    assert.equal(await controller.inspectActivity(local, 't1' as never), 'idle')
+    assert.equal((await controller.readScreen(local, 't1' as never, { offset: 0, count: 1, maxBytes: 64 } as never)).text, 'local screen')
+    assert.equal(await controller.handBack(local, 't1' as never, false), 'returned')
+    assert.deepEqual(localCalls.filter(call => /openForAgent|readScreen|inspectActivity|handBack/u.test(call)), [
       'local:openForAgent',
       'local:inspectActivity',
       'local:readScreen',
+      'local:handBack',
     ])
-
+    assert.deepEqual(remoteCalls, [
+      'remote:inspectActivity:mirror:t1',
+      'remote:handBack:mirror:t1:false',
+      'remote:readScreen:mirror:t1',
+    ])
     restore()
   })
 
-  /**
-   * The Gateway does not call a service method on the instance it patched: it
-   * applies it to a per-call view built with `extend({ invocation })`. The stock
-   * `attach` reads `this.ctx.invocation.uplink` for terminal input, so a
-   * delegate that closes over the install-time receiver binds a context where
-   * `invocation` is undefined — and a purely local terminal fails with
-   * "Terminal attachment requires a Remote invocation".
-   *
-   * This test gives the delegate a receiver whose `ctx.invocation` exists and
-   * asserts the local path still reaches it. Capturing `.bind(controller)` at
-   * install time fails here even though every routing assertion above passes.
-   */
-  it('forwards the call-time receiver, so the stock attach still sees its invocation', async () => {
-    const calls: string[] = []
-    // A controller that behaves like the stock one: it needs the call context.
-    const controller: any = {
-      ctx: {},
-      attach(this: any) {
-        const invocation = this.ctx?.invocation
-        if (invocation === undefined) throw new Error('Terminal attachment requires a Remote invocation')
-        calls.push('local:attach:with-invocation')
-        return (async function* () { yield { type: 'state', sequence: 0, writable: true } })()
+  it('batches commands that arrive while a POST is in flight and keeps sequence and typed fields', async () => {
+    const gates: (() => void)[] = []
+    const { controller } = fakeController()
+    const { terminals, inputs } = fakeTerminals({
+      input: async () => { await new Promise<void>(resolve => { gates.push(resolve) }) },
+      attach: async function* (_s, _id, _att, signal) {
+        yield { type: 'snapshot', sequence: 0, screen: '', info: remoteInfo, writable: true }
+        while (inputs.length < 2 && !signal.aborted) await new Promise(resolve => setTimeout(resolve, 2))
+        yield { type: 'ack', sequence: 1 }
+        yield { type: 'ack', sequence: 2 }
+        yield { type: 'ack', sequence: 3 }
       },
-      environment: () => ({ cwd: '/local', maxInputBytes: 1, maxBufferedBytes: 1, maxCols: 80, maxRows: 24, scrollback: 0 }),
-      shells: () => Promise.resolve([]),
-      list: () => [],
-      watch: () => (async function* () { yield [] })(),
-      create: () => Promise.resolve({}),
-      retain: () => (async function* () { yield { type: 'retained' } })(),
-      rename: () => {},
-      close: () => Promise.resolve(),
-      openForAgent: () => Promise.resolve({}),
-      readScreen: () => Promise.resolve({}),
-      inspectActivity: () => Promise.resolve('idle' as const),
+    })
+    installRemoteTerminalController({ logger: { warn() {} } } as never, controller as never, terminals as never)
+    const commands = [
+      { type: 'write', sequence: 1, data: 'a', typed: true },
+      { type: 'write', sequence: 2, data: 'b' },
+      { type: 'resize', sequence: 3, cols: 100, rows: 30 },
+    ]
+    Object.assign(controller, invocation(commands))
+    const iterator = controller.attach({ id: 'mirror' }, 't1' as never, new AbortController().signal)[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value.type, 'snapshot')
+    while (inputs.length < 1) await new Promise(resolve => setTimeout(resolve, 2))
+    assert.equal(inputs.length, 1, 'first command flushes immediately')
+    assert.deepEqual(inputs[0]!.commands, [commands[0]])
+    // Let the reader drain the remaining uplink items while the first POST is in flight.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    gates.shift()?.()
+    while (inputs.length < 2) await new Promise(resolve => setTimeout(resolve, 2))
+    assert.deepEqual(inputs[1]!.commands, [commands[1], commands[2]], 'commands arriving during the POST become one ordered batch')
+    gates.shift()?.()
+    const acks = []
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done === true) break
+      if (next.value.type === 'ack') acks.push(next.value.sequence)
     }
-    const { terminals } = fakeTerminals()
-    const restore = installRemoteTerminalController(
-      { logger: { warn: () => {} } } as never,
-      controller as never,
-      terminals as never,
-    )
+    assert.deepEqual(acks, [1, 2, 3])
+    assert.equal(inputs.length, 2, 'no replay after success')
+  })
 
-    // What `prepareInvocation` hands the method: a view, not the raw instance.
-    const callReceiver = {
-      ctx: { invocation: { uplink: () => (async function* () {})() } },
-      attach: controller.attach,
-    }
-    const frames: any[] = []
-    for await (const frame of callReceiver.attach({ id: 'local' }, 't1', new AbortController().signal)) frames.push(frame)
-
-    assert.deepEqual(calls, ['local:attach:with-invocation'])
-    assert.equal(frames.length, 1)
-    restore()
+  it('aborts the attachment on an input failure without retrying the command', async () => {
+    const warnings: string[] = []
+    let attempts = 0
+    const { controller } = fakeController()
+    let aborted = false
+    const { terminals } = fakeTerminals({
+      input: async () => { attempts += 1; throw new Error('tunnel down') },
+      attach: async function* (_s, _id, _att, signal) {
+        signal.addEventListener('abort', () => { aborted = true }, { once: true })
+        yield { type: 'snapshot', sequence: 0, screen: '', info: remoteInfo, writable: true }
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      },
+    })
+    installRemoteTerminalController({ logger: { warn: (...args: unknown[]) => warnings.push(args.join(' ')) } } as never, controller as never, terminals as never)
+    Object.assign(controller, invocation([{ type: 'write', sequence: 1, data: 'a', typed: true }]))
+    const ac = new AbortController()
+    const iterator = controller.attach({ id: 'mirror' }, 't1' as never, ac.signal)[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value.type, 'snapshot')
+    while (!aborted) await new Promise(resolve => setTimeout(resolve, 2))
+    const next = await iterator.next()
+    assert.equal(next.done, true, 'the attachment ends so the browser can reconnect with a fresh sequence')
+    assert.equal(attempts, 1, 'a failed command is never replayed')
+    assert.ok(warnings.some(line => line.includes('tunnel down')), warnings.join('\n'))
   })
 })
 
 describe('terminal patch coverage', () => {
   it('replaces every method the Host exposes on the terminal Remote face', async () => {
-    // The list comes from the Host's own generated face, so a DSH release that
-    // adds a terminal method fails here instead of silently serving that method
-    // from the local PTY for a mirrored Session.
     const face = await import('@deepseek-ai/dsh-api-terminal-controller/typert').then(
       module => (module as { TYPERT?: { model?: { services?: { members?: { name?: string }[] }[] } } }).TYPERT,
       () => undefined,
@@ -258,18 +302,11 @@ describe('terminal patch coverage', () => {
       (name): name is string => typeof name === 'string',
     )
     assert.ok(members !== undefined && members.length > 0, 'the Host must expose a terminal service model')
-
     const missing = members.filter(name => !(PATCHED_TERMINAL_METHODS as readonly string[]).includes(name))
     assert.deepEqual(missing, [], 'every Host terminal method must be patched')
   })
 
   it('declares the stock shapes of every patched terminal method', async () => {
-    // `handBack` was declared `returnsPromise: true`, but DSH 0.3 writes it as a
-    // plain method that returns a promise instead of using the `async` keyword.
-    // `checkStockShape` measures the keyword, so the mismatch bypassed the whole
-    // terminal adapter and a mirrored Session opened a local shell. Check the
-    // declaration against the live class the Host actually installs, so the
-    // adapter cannot be disabled by a shape that is only wrong on paper.
     const module = await import('@deepseek-ai/dsh-api-terminal-controller').catch(() => undefined)
     const controller = module?.TerminalController
     assert.ok(controller !== undefined, 'the Host terminal controller must be importable for the shape check')
@@ -278,17 +315,13 @@ describe('terminal patch coverage', () => {
   })
 
   it('restores every patched method, so unloading cannot leave a stale route', async () => {
-    // The declared list is only meaningful if it matches the assignments; a name
-    // added to the list but never patched would satisfy coverage while leaving
-    // that method on the local implementation.
     const { controller } = fakeController()
     const { terminals } = fakeTerminals()
-    const restore = installRemoteTerminalController({ logger: { warn: () => {} } } as never, controller as never, terminals as never)
+    const restore = installRemoteTerminalController({ logger: { warn() {} } } as never, controller as never, terminals as never)
     const patched = PATCHED_TERMINAL_METHODS.filter(
       name => typeof (controller as unknown as Record<string, unknown>)[name] === 'function',
     )
     assert.equal(patched.length, PATCHED_TERMINAL_METHODS.length, 'each declared method exists on the controller')
-
     const afterInstall = new Map(PATCHED_TERMINAL_METHODS.map(name => [name, (controller as unknown as Record<string, unknown>)[name]]))
     restore()
     const unpatched = PATCHED_TERMINAL_METHODS.filter(
