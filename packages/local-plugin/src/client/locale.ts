@@ -141,6 +141,8 @@ export const zh = {
     '远端会话的预设由宿主管理，请新建一个会话来换预设。',
   'error.mirrorExportUnsupported':
     '导出读取的是远端会话日志，镜像会话在本地没有这份日志；请在远端 DSH 网页（{host}）里导出这个会话。',
+  'error.mirrorWorktreeUnsupported':
+    '镜像会话的 Git 工作树由远端主机管理，当前不支持在本地创建、切换或恢复。请在远端主机或远端终端里运行 git worktree。',
   'error.mirrorForkFailed':
     '远端主机已经分叉出这个会话，但这个分支无法在本地建立镜像。它仍可在远端 DSH 网页里继续。',
   'error.operationFailed': '操作失败',
@@ -148,6 +150,7 @@ export const zh = {
   'error.internal': '插件内部错误',
   'error.unknown': '操作失败，请查看日志',
   'toast.remoteUnavailable': '远端工作区当前不可用，未创建本地会话。请先恢复远端连接。',
+  'toast.portForwardNotOpened': '端口转发已建立，但当前页面没有可接收新标签的侧栏窗口；请重新点击链接。',
   'toast.createSessionFailed': '无法在远端工作区创建会话',
   'toast.openSessionFailed': '会话已创建，但无法打开它。请从侧边栏打开该草稿。',
   'settings.localTunnel': '本地隧道',
@@ -198,6 +201,7 @@ export const zh = {
   'ports.openFailed': '无法打开地址',
   'ports.unpublish': '取消发布',
   'ports.unpublished': '已取消发布 {remote}：重连后不会再自动重建这条转发。',
+  'ports.unpublishFailed': '取消发布失败，这个端口仍保持发布状态。',
   'settings.remoteModelsEmpty': '远端没有可用的模型 provider。',
   'settings.remoteModelsSummary': '{providers} 个 provider · {models} 个模型',
   'settings.showAllModels': '显示全部 {count} 个',
@@ -490,6 +494,8 @@ export const en: Record<CopyKey, string> = {
     'A remote Session\'s preset belongs to the host. Start a new Session to run under a different preset.',
   'error.mirrorExportUnsupported':
     'Export reads the Session log on the machine that owns the Session, which a mirrored Session does not have here. Open the Session in the remote DSH web UI ({host}) to export it.',
+  'error.mirrorWorktreeUnsupported':
+    'Git worktrees for a mirrored Session belong to the remote host. Creating, entering, or restoring one is not supported here; run git worktree on the remote host or in its terminal.',
   'error.mirrorForkFailed':
     'The host forked this Session, but its branch could not be mirrored here. It is still available in the remote DSH web UI.',
   'error.operationFailed': 'Operation failed',
@@ -497,6 +503,7 @@ export const en: Record<CopyKey, string> = {
   'error.internal': 'Plugin internal error',
   'error.unknown': 'Operation failed; check the logs',
   'toast.remoteUnavailable': 'The remote workspace is unavailable; no local session was created. Restore the remote connection first.',
+  'toast.portForwardNotOpened': 'The port forward is listening, but the page had no usable sidebar tab to receive it. Click the link again.',
   'toast.createSessionFailed': 'Could not create a session on the remote workspace',
   'toast.openSessionFailed': 'The session was created but could not be opened. Open the draft from the sidebar.',
   'settings.localTunnel': 'Local tunnel',
@@ -546,6 +553,7 @@ export const en: Record<CopyKey, string> = {
   'ports.openFailed': 'Could not open the address',
   'ports.unpublish': 'Stop publishing',
   'ports.unpublished': 'Stopped publishing {remote}: a reconnect will not rebuild this forward.',
+  'ports.unpublishFailed': 'Could not stop publishing this port; it is still published.',
   'settings.remoteModelsEmpty': 'This host advertises no model provider.',
   'settings.remoteModelsSummary': '{providers} providers · {models} models',
   'settings.showAllModels': 'Show all {count}',

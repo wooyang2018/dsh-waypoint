@@ -127,7 +127,10 @@ export interface PortForwardRuntime {
    */
   readonly url: string | null
   readonly phase: 'idle' | 'listening' | 'error'
+  /** Raw diagnostic, for logs/tooltips; never the primary localized UI text. */
   readonly error: string | null
+  /** Localized reason for an error row, null when there is no failure. */
+  readonly errorUi: UiText | null
 }
 
 /**
@@ -399,7 +402,7 @@ export function forwardUrl(localHost: string, localPort: number): string {
 
 /** One runtime row for a listening forward. */
 export function listeningForward(remotePort: number, localHost: string, localPort: number): PortForwardRuntime {
-  return { remotePort, localHost, localPort, url: forwardUrl(localHost, localPort), phase: 'listening', error: null }
+  return { remotePort, localHost, localPort, url: forwardUrl(localHost, localPort), phase: 'listening', error: null, errorUi: null }
 }
 
 /**
@@ -408,7 +411,11 @@ export function listeningForward(remotePort: number, localHost: string, localPor
  * @param error - the reason it is not listening, or null while it is merely
  *   waiting for a connection.
  */
-export function idleForward(remotePort: number, error: string | null = null): PortForwardRuntime {
+export function idleForward(
+  remotePort: number,
+  error: string | null = null,
+  errorUi: UiText | null = null,
+): PortForwardRuntime {
   return {
     remotePort,
     localHost: null,
@@ -416,5 +423,6 @@ export function idleForward(remotePort: number, error: string | null = null): Po
     url: null,
     phase: error === null ? 'idle' : 'error',
     error,
+    errorUi,
   }
 }

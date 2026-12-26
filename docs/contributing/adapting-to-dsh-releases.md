@@ -79,7 +79,7 @@ node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 才告警。运行时安装器会在替换前同时核对方法名、stock 形状与替换函数形状，不一致就不打补丁并记录
 `bypassed`。
 
-**`search` 是当前支持线的必需方法。** 0.3.0-rc.1 与 rc.2 的 `WorkspaceFiles` 都暴露 `search(scope, request, signal)`，所以它列在 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 里；缺少它的 Host 会在启动契约检查里被报成 bypassed，而不是被补一个合成方法。
+**`search` 是当前支持线的必需方法。** 目标 rc.5 的 `WorkspaceFiles` 暴露 `search(scope, request, signal)`，所以它列在 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 里；缺少它的 Host 会在启动契约检查里被报成 bypassed，而不是被补一个合成方法。
 
 所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档往返（远端归档成功后本地影子被删除，在远端 DSH 取消归档后下一趟同步重建影子），而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
 
@@ -109,11 +109,11 @@ zh: '其会话将显示在“未分组”下。'
 
 `engines.dsh`、`dsh.compatibility.dsh` 与每一条 `@deepseek-ai/dsh*` peer 都写着同一个单段范围：
 
-    >=0.3.0-rc.1 <0.4.0-0
+    >=0.3.0-rc.5 <0.4.0-0
 
-DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入从 0.3 线起才存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定，也钉住 `cordis`（`>=4.2.0 <4.3.0`）与 `schemastery`（`>=3.20.0 <4.0.0`）在两个 manifest 里的默认范围及接受/拒绝版本。
+DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.5`，rc.1–rc.4 被明确拒绝。0.2.x 也不在范围内。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对目标的判定，也钉住 `cordis`（`>=4.2.0 <4.3.0`）与 `schemastery`（`>=3.20.0 <4.0.0`）在两个 manifest 里的默认范围及接受/拒绝版本。
 
-支持范围的下界与正文基线是两个东西：本线内的 rc.1 仍在范围内，所以删除“旧 Host 回退”前要核实 rc.1 与 rc.2 运行时有相同的方法与形状。例如 `workspaceFiles.search` 在 rc.1 已存在，可以按当前契约收紧；`.github/workflows/ci.yml` 的 `DSH_TARGET` 则继续固定当前测试目标 rc.4。`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
+支持范围的下界就是当前基线 rc.5；本仓库不再为 rc.1–rc.4 保留旧 Host 回退或旧事件分支。`.github/workflows/ci.yml` 的 `DSH_TARGET` 固定在 rc.5，`scripts/dev/capture-stock-shapes.mjs <version>` 可以按指定 rc 包出形状表作对照。
 
 ## 5. 挪动目标
 

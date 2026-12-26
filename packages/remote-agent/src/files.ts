@@ -10,6 +10,7 @@
  */
 
 import { createReadStream } from 'node:fs'
+import { watch as fsWatch } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -30,7 +31,8 @@ import {
 const MAX_LINE = 32 * 1024
 const MAX_PAGE = 1024 * 1024
 const MAX_DIRECTORY_ENTRIES = 500
-const WATCH_INTERVAL_MS = 2_000
+/** Debounce window for one filesystem event burst. */
+const WATCH_DEBOUNCE_MS = 80
 
 /**
  * Expand a leading `~` against the *user's* home directory.
@@ -321,38 +323,122 @@ export async function listDirectories(rawPath = '~'): Promise<RemoteDirectoryLis
   }
 }
 
-/** Poll one target and emit current invalidation frames. */
+/** Current version of a watched file or directory listing. */
+async function watchedVersion(path: string): Promise<string> {
+  const info = await stat(path, { bigint: true })
+  if (info.isFile()) return statVersion(info)
+  if (!info.isDirectory()) throw notRegularFile(path, 'other')
+  const listing = await listFile(path)
+  return `${listing.truncated ? 'cut' : 'full'}:${listing.entries.map(entry => `${entry.name}:${entry.type}:${entry.size ?? ''}`).join(',')}`
+}
+
+/**
+ * Watch one target through the OS watcher and emit invalidation frames.
+ *
+ * rc5's own workspace watch is event-driven; polling a directory every two
+ * seconds only made a large workspace pay for a full listing on a timer. The
+ * stream still yields `ready` before any change and never synthesizes a change
+ * for the snapshot that existed when it opened.
+ */
 export async function* watchFile(path: string, signal: AbortSignal): AsyncGenerator<RemoteFileWatchFrame> {
-  yield { kind: 'ready' }
-  let last = ''
-  let absent = false
-  while (!signal.aborted) {
-    let version: string | undefined
+  let last: string | null = await watchedVersion(path)
+  let watcher: ReturnType<typeof fsWatch>
+  try {
+    watcher = fsWatch(path, { persistent: false })
+  } catch (error) {
+    throw new RemoteProtocolError({
+      code: 'workspace-file/watch-unsupported',
+      message: `could not initialize a filesystem watch: ${error instanceof Error ? error.message : String(error)}`,
+      details: { path },
+      retryable: false,
+      cause: error,
+    })
+  }
+  const queue: Array<string | null> = []
+  let wake: (() => void) | undefined
+  let timer: NodeJS.Timeout | undefined
+  let closed = false
+  let failure: Error | undefined
+  let sampling = false
+  let again = false
+  const push = (value: string | null): void => {
+    if (closed) return
+    last = value
+    queue.push(value)
+    wake?.()
+    wake = undefined
+  }
+  const sample = async (): Promise<void> => {
+    if (closed) return
+    if (sampling) {
+      again = true
+      return
+    }
+    sampling = true
     try {
-      const info = await stat(path, { bigint: true })
-      if (info.isFile()) version = statVersion(info)
-      else {
-        const listing = await listFile(path)
-        version = `${listing.entries.length}:${listing.entries.map(entry => `${entry.name}:${entry.size ?? ''}`).join(',')}`
+      const next = await watchedVersion(path).catch(error => {
+        const code = (error as { code?: unknown }).code
+        if (code === 'workspace-file/not-found' || code === 'ENOENT') return null
+        throw error
+      })
+      if (next !== last) push(next)
+    } catch (error) {
+      if (closed) return
+      failure = error instanceof Error ? error : new Error(String(error))
+      wake?.()
+      wake = undefined
+    } finally {
+      sampling = false
+      if (again && !closed) {
+        again = false
+        schedule()
       }
-    } catch {
-      // Every failure reads as "not readable now". `absent` is the only
-      // invalidation shape this frame has, and it does not carry a reason, so a
-      // watcher cannot distinguish a deleted path from a denied one. A caller
-      // that needs the reason asks the file route, which now does.
-      version = undefined
     }
-    if (version === undefined) {
-      if (!absent) {
-        absent = true
-        last = ''
-        yield { kind: 'change', change: { absolutePath: path, absent: true } }
+  }
+  const schedule = (): void => {
+    if (closed) return
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      void sample()
+    }, WATCH_DEBOUNCE_MS)
+    timer.unref?.()
+  }
+  const onEvent = (): void => { schedule() }
+  const onError = (error: Error): void => {
+    if (closed) return
+    failure = error
+    wake?.()
+    wake = undefined
+  }
+  watcher.on('change', onEvent)
+  watcher.on('error', onError)
+  const aborted = new Promise<void>(resolve => {
+    if (signal.aborted) resolve()
+    else signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+  try {
+    if (signal.aborted) return
+    yield { kind: 'ready' }
+    for (;;) {
+      if (signal.aborted) break
+      if (failure !== undefined) throw failure
+      const next = queue.shift()
+      if (next !== undefined) {
+        yield next === null
+          ? { kind: 'change', change: { absolutePath: path, absent: true } }
+          : { kind: 'change', change: { absolutePath: path, version: next } }
+        continue
       }
-    } else if (version !== last) {
-      absent = false
-      last = version
-      yield { kind: 'change', change: { absolutePath: path, version } }
+      if (closed) break
+      await Promise.race([aborted, new Promise<void>(resolve => { wake = resolve })])
+      wake = undefined
     }
-    await new Promise(resolvePromise => setTimeout(resolvePromise, WATCH_INTERVAL_MS))
+  } finally {
+    closed = true
+    if (timer !== undefined) clearTimeout(timer)
+    watcher.off('change', onEvent)
+    watcher.off('error', onError)
+    watcher.close()
   }
 }

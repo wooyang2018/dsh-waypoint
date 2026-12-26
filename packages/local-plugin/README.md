@@ -105,7 +105,7 @@ This plugin targets the official **DSH Desktop** application. Supported versions
   without one loses only **New terminal**, and the error names it.
 
 Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
-supports the DSH 0.3 line (`0.3.0-rc.5` tested, range `>=0.3.0-rc.1 <0.4.0-0`); new remote installs
+supports the DSH 0.3 line (`0.3.0-rc.5` tested, range `>=0.3.0-rc.5 <0.4.0-0`); new remote installs
 follow the local DSH runtime version.
 
 ## What it does

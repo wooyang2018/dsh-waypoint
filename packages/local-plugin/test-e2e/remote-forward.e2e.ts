@@ -396,7 +396,8 @@ cleanup.push(async () => {
   check('the first local port is released on disconnect', await portClosed(localA))
   check('the second local port is released on disconnect', await portClosed(localB))
   check('the relocated port is released on disconnect', await portClosed(relocated.localPort ?? 0))
-  check('the rows are gone', service.forwards(added.id).length === 0, JSON.stringify(service.forwards(added.id)))
+  const remaining = service.view(added.id).forwards
+  check('the rows are gone', remaining.length === 0, JSON.stringify(remaining))
 }
 
 /** Whether nothing is listening on one loopback port. */

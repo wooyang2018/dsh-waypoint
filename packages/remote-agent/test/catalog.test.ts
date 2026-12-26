@@ -377,6 +377,35 @@ describe('remote skill catalog', () => {
     }
   })
 
+  it('falls back to the global skill registry when a cold Session\'s preset is gone', async () => {
+    const h = host()
+    ;(h.ctx as unknown as { agents: unknown }).agents = { get: () => undefined }
+    const originalList = h.ctx.skills.list.bind(h.ctx.skills)
+    h.ctx.skills.list = async (options: { scope?: unknown }) => [
+      ...options.scope === undefined
+        ? [{ name: 'global-skill', description: 'Global', invocation: { modelInvocable: true, userInvocable: true } }]
+        : [],
+      ...await originalList(options),
+    ]
+    h.ctx.agentPresets.acquireScope = async () => { throw new Error('preset removed') }
+    const service = await agentFor(h)
+    const listed = await service.catalog.skills({ sessionId: 'session-remote' })
+    assert.ok(listed.skills.some(skill => skill.name === 'global-skill'))
+  })
+
+  it('reports an unknown Session as not-found instead of using the default directory', async () => {
+    const h = host()
+    ;(h.ctx as unknown as { agents: unknown }).agents = { get: () => undefined }
+    h.ctx.sessionQuery.observeSession = async () => {
+      throw Object.assign(new Error('missing session'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+    }
+    const service = await agentFor(h)
+    await assert.rejects(
+      () => service.catalog.skills({ sessionId: 'missing-session' }),
+      (error: any) => error.code === 'session/not-found',
+    )
+  })
+
   it('resumes a cold Session so a forwarded command reaches its owner', async () => {
     // The command registry appends its lifecycle to the Session, so execution
     // needs the live Agent — but "cold" is the ordinary state after a remote
@@ -548,6 +577,7 @@ describe('capabilities', () => {
     const service = await agentFor(h)
     const capabilities = service.hostInfo('h').capabilities
     assert.ok(capabilities.includes('session.catalog'))
+    assert.ok(capabilities.includes('session.catalog-events'))
     assert.ok(capabilities.includes('session.command'))
   })
 
@@ -565,6 +595,7 @@ describe('capabilities', () => {
     const service = await agentFor({ ...h, ctx: patched as never })
     const capabilities = service.hostInfo('h').capabilities
     assert.equal(capabilities.includes('session.catalog'), false)
+    assert.equal(capabilities.includes('session.catalog-events'), false)
     assert.equal(capabilities.includes('session.command'), false)
   })
 })

@@ -303,7 +303,7 @@ export const UNMEASURABLE_STOCK_SHAPES: Readonly<Record<string, string>> = {
  */
 export const REQUIRED_SUBPROCESS_METHODS = ['resolveExecutable', 'spawn'] as const
 
-/** Stock shapes of `LocalSubprocessRuntime.resolveExecutable/spawn`, captured from rc.4. */
+/** Stock shapes of `LocalSubprocessRuntime.resolveExecutable/spawn`, captured from rc.5. */
 export const SUBPROCESS_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   resolveExecutable: { arity: 3, returnsPromise: true },
   spawn: { arity: 1, returnsPromise: false },
@@ -317,7 +317,7 @@ export const SUBPROCESS_SIGNATURES: Readonly<Record<string, StockMethodSignature
  */
 export const REQUIRED_SANDBOX_METHODS = ['confine'] as const
 
-/** Stock shape of `LocalSandboxProvider.confine`, captured from rc.4. */
+/** Stock shape of `LocalSandboxProvider.confine`, captured from rc.5. */
 export const SANDBOX_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   confine: { arity: 3, returnsPromise: true },
 }
@@ -341,7 +341,7 @@ export const REQUIRED_FS_METHODS = [
   'listDir',
 ] as const
 
-/** Stock shapes of `SandboxedFileSystem` read methods, captured from rc.4. */
+/** Stock shapes of `SandboxedFileSystem` read methods, captured from rc.5. */
 export const FS_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   // The composed methods return promises without being `async`; keyword shape is omitted.
   resolve: { arity: 2 },
@@ -419,7 +419,7 @@ export const REQUIRED_SKILL_CATALOG_METHODS = ['list'] as const
  */
 export const REQUIRED_WORKING_DIRECTORY_METHODS = ['ensure', 'get', 'set'] as const
 
-/** Stock shapes of `WorkingDirectoryService`, captured from rc.4. */
+/** Stock shapes of `WorkingDirectoryService`, captured from rc.5. */
 export const WORKING_DIRECTORY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   ensure: { arity: 2 },
   get: { arity: 1, returnsPromise: false },
@@ -506,7 +506,7 @@ export const REQUIRED_GOAL_METHODS = [
   'block',
 ] as const
 
-/** Stock shapes of `GoalService` mutations, captured from rc.4. */
+/** Stock shapes of `GoalService` mutations, captured from rc.5. */
 export const GOAL_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   create: { arity: 2, returnsPromise: false },
   remoteExportCreate: { arity: 2, returnsPromise: false },
@@ -528,7 +528,7 @@ export const GOAL_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
  */
 export const REQUIRED_JOB_CONTROLLER_METHODS = ['list', 'follow', 'kill'] as const
 
-/** Stock shapes of `JobController`, captured from rc.4. */
+/** Stock shapes of `JobController`, captured from rc.5. */
 export const JOB_CONTROLLER_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   list: { arity: 2, returnsPromise: false },
   follow: { arity: 2, returnsPromise: false },

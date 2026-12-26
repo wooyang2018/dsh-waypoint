@@ -650,6 +650,7 @@ export class RemoteAgentService {
         // can use a menu whose commands it cannot run; a forwarded line it cannot
         // run is a dead end.
         ...this.catalog.available ? ['session.catalog' as const] : [],
+        ...this.catalog.available ? ['session.catalog-events' as const] : [],
         ...this.catalog.available ? ['session.command' as const] : [],
         ...this.#goalsService() === undefined ? [] : ['session.goals' as const],
         // The read half of the same route, advertised separately because each
@@ -1243,7 +1244,7 @@ export class RemoteAgentService {
    * Change one Session's working directory on this host.
    *
    * The directory belongs to the execution world: this host resolves it,
-   * validates it, and appends `working-directory/change`, which the mirror
+   * validates it, and appends `workspace-root/change`, which the mirror
    * replays. A change committed on the local side instead would rewrite that
    * side's projection while this host kept running elsewhere.
    * @param sessionId - Session whose directory changes.
@@ -3617,7 +3618,7 @@ export async function resolveLiveAgent(ctx: Context, sessionId: string): Promise
  * Change one Session's working directory on this host.
  *
  * The owning working-directory service resolves the path against the Session's
- * current directory, validates it, and appends `working-directory/change` —
+ * current directory, validates it, and appends `workspace-root/change` —
  * which the mirror replays. Separated from the route so the forwarding and its
  * translations can be exercised without booting Cordis.
  *

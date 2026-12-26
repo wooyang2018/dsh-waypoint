@@ -79,6 +79,8 @@ interface Harness {
   readonly tick: () => Promise<void>
   /** Change what `sessionMirror` answers, as a promotion would. */
   readonly setHostId: (hostId: string | null) => void
+  /** Change the on-screen Session during a delayed publish. */
+  readonly setSessionId: (sessionId: string) => void
 }
 
 const originalElement = (globalThis as { Element?: unknown }).Element
@@ -146,11 +148,14 @@ function harness(options: {
   readonly desktop?: boolean
   /** When present, answers the security capability snapshot used by the interceptor. */
   readonly allowPortForwarding?: boolean
+  /** Holds the publish round trip open so a test can switch Sessions mid-flight. */
+  readonly publishGate?: Promise<void>
 } = {}): Harness {
   const calls: string[] = []
   const windows: FakeWindow[] = []
   const listeners: Listener[] = []
   let currentHostId: string | null = options.hostId === undefined ? 'host-1' : options.hostId
+  let currentSession = options.sessionId ?? SESSION
   /** The scheduled poll callback, captured instead of ever firing. */
   let poll: (() => void) | undefined
 
@@ -199,6 +204,7 @@ function harness(options: {
     publishPort: async (host: string, remotePort: number) => {
       calls.push(`publish:${host}:${String(remotePort)}`)
       if (options.publishThrows === true) throw new Error('local port 5173 is already in use')
+      if (options.publishGate !== undefined) await options.publishGate
       const localPort = options.localPort === undefined ? remotePort : options.localPort
       const localHost = options.localHost === undefined ? '127.0.0.1' : options.localHost
       return {
@@ -209,6 +215,7 @@ function harness(options: {
           url: localPort === null ? null : `http://${localHost ?? '127.0.0.1'}:${String(localPort)}/`,
           phase: localPort === null ? 'error' as const : 'listening' as const,
           error: localPort === null ? 'local port 5173 is already in use' : null,
+          errorUi: localPort === null ? { key: 'error.portForwardFailed' as const } : null,
         },
       }
     },
@@ -226,17 +233,19 @@ function harness(options: {
   /** Services reachable through `ctx.get`, which does not require `inject`. */
   const services: Record<string, unknown> = {}
   const ctx: Record<string, unknown> = {
-    uiSession: { adapter: { current: { getSnapshot: () => ({ key: options.sessionId ?? SESSION }) } } },
     effect: (callback: () => unknown) => callback(),
     get: (name: string) => services[name],
   }
-  if (options.sidebar === true) {
-    services.sidebarRight = {
-      openTab: (_kind: string, tabOptions?: { readonly params?: Record<string, unknown> }) => {
-        calls.push(`sidebar:openTab:${String(tabOptions?.params?.url)}`)
-        if (options.openTabThrows === true) throw new Error('no browser tab type is registered')
-      },
-    }
+  services.sidebarRight = {
+    mounted: { getSnapshot: () => currentSession },
+    ...options.sidebar === true
+      ? {
+          openTab: (_kind: string, tabOptions?: { readonly params?: Record<string, unknown> }) => {
+            calls.push(`sidebar:openTab:${String(tabOptions?.params?.url)}`)
+            if (options.openTabThrows === true) throw new Error('no browser tab type is registered')
+          },
+        }
+      : {},
   }
   if (options.browserTab === true) {
     services.sidebarRightTabs = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
@@ -268,7 +277,7 @@ function harness(options: {
     configurable: true,
   })
   try {
-    installLoopbackLinkRouting(ctx as never, api as never)
+    installLoopbackLinkRouting(ctx as never, api as never, ((key: string) => key) as never)
   } finally {
     Object.defineProperty(globalThis, 'setTimeout', { value: originalSetTimeout, configurable: true })
   }
@@ -287,6 +296,7 @@ function harness(options: {
       await settle()
     },
     setHostId: hostId => { currentHostId = hostId },
+    setSessionId: sessionId => { currentSession = sessionId },
   }
 }
 
@@ -473,10 +483,9 @@ describe('the window a click is forwarded in', () => {
     assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no placeholder is created')
   })
 
-  it('claims once for a sidebar that has not proved itself, then stops', async () => {
-    // A profile whose registry cannot be read needs one observation before the
-    // next click may skip the placeholder. The first click closes it after the
-    // sidebar takes the address; the second click never creates one.
+  it('claims a placeholder until the tab registry reports the browser type', async () => {
+    // A sidebar whose registry cannot answer needs a placeholder on every click;
+    // an earlier successful delivery is not proof that the type still exists.
     const h = harness({ sidebar: true })
     await h.settle()
     h.fire(click('http://localhost:5173/app').event)
@@ -492,9 +501,11 @@ describe('the window a click is forwarded in', () => {
     await h.settle()
     const second = steps(h).slice(4)
     assert.deepEqual(second, [
+      'window.open:',
       'publish:host-1:5173',
       'sidebar:openTab:http://127.0.0.1:5173/app',
-    ], 'a proven sidebar needs no placeholder')
+      'window.close',
+    ], 'without a registered browser type every click keeps a fallback window')
   })
 
   it('steers the claimed window when the sidebar refuses the tab', async () => {
@@ -827,7 +838,7 @@ describe('the carrier decisions', () => {
     const registry = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
     const noBrowser = { get: () => undefined }
     const carrier = (sidebar: unknown, tabs: unknown, newTab = false): ForwardCarrier =>
-      ({ sidebar, tabs, newTab })
+      ({ sidebar, tabs, newTab, expectedSessionId: SESSION })
 
     // A face counts as a sidebar only when `openTab` is callable; the claim
     // decision is wrong in both directions if this is loosened.
@@ -836,20 +847,38 @@ describe('the carrier decisions', () => {
     assert.equal(sidebarCanOpen({ openTab: 'not callable' }), false)
     assert.equal(sidebarCanOpen(face), true)
 
-    assert.equal(forwardNeedsWindow(carrier(undefined, undefined), false), true,
+    assert.equal(forwardNeedsWindow(carrier(undefined, undefined)), true,
       'no sidebar at all: the click owns the tab')
-    assert.equal(forwardNeedsWindow(carrier({ openTab: 'not callable' }, registry), false), true,
+    assert.equal(forwardNeedsWindow(carrier({ openTab: 'not callable' }, registry)), true,
       'a face without a callable openTab is no sidebar')
-    assert.equal(forwardNeedsWindow(carrier(face, undefined), false), true,
+    assert.equal(forwardNeedsWindow(carrier(face, undefined)), true,
       'an unreadable registry has proved nothing yet')
-    assert.equal(forwardNeedsWindow(carrier(face, undefined), true), false,
-      'one successful open is proof enough')
-    assert.equal(forwardNeedsWindow(carrier(face, registry), false), false,
+    assert.equal(forwardNeedsWindow(carrier(face, registry)), false,
       'a registered browser type needs no placeholder')
-    assert.equal(forwardNeedsWindow(carrier(face, noBrowser), false), true,
+    assert.equal(forwardNeedsWindow(carrier(face, noBrowser)), true,
       'a Web profile has the column but no browser type')
-    assert.equal(forwardNeedsWindow(carrier(face, registry, true), true), true,
+    assert.equal(forwardNeedsWindow(carrier(face, registry, true)), true,
       'a tab of the click\'s own is always claimed')
+  })
+})
+
+describe('a Session switch during a delayed publish', () => {
+  it('does not open the forwarded URL in the new Session\'s sidebar', async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const h = harness({ sidebar: true, browserTab: true, publishGate: gate })
+    try {
+      h.fire(click('http://localhost:5173/app').event)
+      await h.settle()
+      assert.ok(h.calls.some(call => call.startsWith('publish:host-1:5173')))
+      h.setSessionId('another-session')
+      release?.()
+      await h.settle()
+      assert.ok(!h.calls.some(call => call.startsWith('sidebar:openTab:')),
+        'the old click must not open a tab in the new on-screen Session')
+    } finally {
+      release?.()
+    }
   })
 })
 

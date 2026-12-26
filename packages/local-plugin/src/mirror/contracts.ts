@@ -42,6 +42,7 @@
 
 import type {
   RemoteCommandExecuteResult,
+  RemoteCommandAttachment,
   RemoteGoalRequest,
   RemoteGoalResult,
   RemoteGoalView,
@@ -172,7 +173,10 @@ export interface SessionRoutingPort {
     localSessionId: string,
     line: string,
     signal?: AbortSignal,
+    attachments?: readonly RemoteCommandAttachment[],
   ): Promise<RemoteCommandExecuteResult>
+  /** Map one remote sequence number into this mirror's local log numbering. */
+  mapRemoteEventSeq(localSessionId: string, remoteSeq: number): number | undefined
   /** Apply one queue mutation on the host that owns the Session. */
   applyMirrorQueueMutation(
     runtime: MirrorRuntime,

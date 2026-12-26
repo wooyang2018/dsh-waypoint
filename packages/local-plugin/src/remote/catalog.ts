@@ -33,6 +33,7 @@ import type {
   AgentCapability,
   RemoteCommandAttachment,
   RemoteCommandCatalogResult,
+  RemoteCommandDescriptor,
   RemoteSkillCatalogResult,
 } from '@dsh-waypoint/protocol'
 import { isRemoteCommandAttachmentList } from '@dsh-waypoint/protocol'
@@ -68,6 +69,9 @@ const MIRROR_REFUSED_TEXT: Readonly<Record<'export', string>> = {
   export: 'the Session log download reads the log from the machine that owns this Session, '
     + 'and a mirrored Session does not keep one here; open this Session in the remote DSH web UI to export it',
 }
+
+/** Stable rc5 definition identity of the Session log export command. */
+const MIRROR_EXPORT_DEFINITION_ID = '@deepseek-ai/dsh-session-log-export'
 
 /** How long one resolved catalog answer is reused, in milliseconds. */
 const CATALOG_TTL_MS = 5_000
@@ -208,6 +212,7 @@ export function installRemoteCatalog(
   hosts: RemoteHostsService,
   config: ResolvedConfig,
   service: 'commands' | 'sessionSkillCatalog',
+  onInvalidator?: (invalidate: (sessionId?: string, hostId?: string) => void) => () => void,
 ): () => void {
   const commands = service === 'commands' ? ctx.get('commands') as unknown as CommandsLike | undefined : undefined
   const skills = service === 'sessionSkillCatalog'
@@ -232,6 +237,39 @@ export function installRemoteCatalog(
    */
   const commandFlights = new Map<string, Promise<RemoteCommandCatalogResult>>()
   const skillFlights = new Map<string, Promise<RemoteSkillCatalogResult>>()
+  const eventStreams = new Map<string, AbortController>()
+
+  const invalidate = (_sessionId?: string, hostId?: string): void => {
+    const prefix = hostId === undefined ? undefined : `${hostId}\u0000`
+    const drop = (map: Map<string, unknown>): void => {
+      if (prefix === undefined) map.clear()
+      else for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key)
+    }
+    drop(catalogCache as unknown as Map<string, unknown>)
+    drop(skillCache as unknown as Map<string, unknown>)
+    drop(lastSignature as unknown as Map<string, unknown>)
+    if (commands !== undefined) emitCommandsChange(ctx)
+    if (skills !== undefined) emitPluginManagerChanged(ctx)
+  }
+
+  const ensureInvalidationStream = (hostId: string): void => {
+    if (eventStreams.has(hostId)) return
+    const controller = new AbortController()
+    eventStreams.set(hostId, controller)
+    void (async () => {
+      try {
+        for await (const frame of hosts.agentFor(hostId).followCatalogEvents(controller.signal)) {
+          if (frame.type === 'changed') invalidate(undefined, hostId)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          ctx.logger.debug('dsh-waypoint: catalog event stream for %s ended: %s', hostId, String(error))
+        }
+      } finally {
+        if (eventStreams.get(hostId) === controller) eventStreams.delete(hostId)
+      }
+    })()
+  }
 
   /**
    * Resolve the address to forward for, or undefined to delegate.
@@ -247,6 +285,8 @@ export function installRemoteCatalog(
     const address = mirrors.catalogAddressFor(sessionId)
     if (address === undefined) return undefined
     requireCapability(address.hostId, capability)
+    requireCapability(address.hostId, 'session.catalog-events')
+    ensureInvalidationStream(address.hostId)
     return address
   }
 
@@ -277,6 +317,21 @@ export function installRemoteCatalog(
   if (commands !== undefined) {
     const originalList = commands.list.bind(commands)
     const originalExecute = commands.execute.bind(commands)
+    const readCommands = async (address: CatalogAddress): Promise<RemoteCommandCatalogResult> =>
+      await readThroughCatalogCache({
+        cache: catalogCache,
+        flights: commandFlights,
+        key: cacheKey(address),
+        fetch: () => agentFor(address.hostId, 'session.catalog').commandCatalog(requestFor(address)),
+        onFetched: fetched => {
+          const key = cacheKey(address)
+          const signature = descriptorSignature(fetched.commands)
+          if (lastSignature.get(key) !== undefined && lastSignature.get(key) !== signature) {
+            emitCommandsChange(ctx)
+          }
+          lastSignature.set(key, signature)
+        },
+      })
 
     restorers.push(replaceMethods(commands as unknown as object, {
       /**
@@ -293,29 +348,9 @@ export function installRemoteCatalog(
           ? undefined
           : addressOf(sessionId, 'session.catalog')
         if (address === undefined || sessionId === undefined) return originalList(agent)
-        const key = cacheKey(address)
         // The cache holds `commandCatalog`'s whole result while `list` promises the
         // command array, so both the hit and the fetch are unwrapped here.
-        const result = await readThroughCatalogCache({
-            cache: catalogCache,
-            flights: commandFlights,
-            key,
-            fetch: () => agentFor(address.hostId, 'session.catalog').commandCatalog(requestFor(address)),
-            // The client caches a Session's catalog and invalidates it on
-            // `commands/change`, `agent-preset/selected`, and `connection/reset` —
-            // none of which a remote plugin install produces. Announcing a change
-            // ourselves is what makes a menu opened after that install show the new
-            // entries without a page reload. Only a genuine difference is announced:
-            // emitting on every refresh would re-render the menu while the user is
-            // reading it.
-            onFetched: fetched => {
-              const signature = descriptorSignature(fetched.commands)
-              if (lastSignature.get(key) !== undefined && lastSignature.get(key) !== signature) {
-                emitCommandsChange(ctx)
-              }
-              lastSignature.set(key, signature)
-            },
-        })
+        const result = await readCommands(address)
         return result.commands
       },
 
@@ -339,20 +374,24 @@ export function installRemoteCatalog(
         const sessionId = sessionIdOf(agent)
         if (sessionId === undefined) return originalExecute(agent, line, attachments, signal)
         const name = submittedCommandName(line)
+        const mirror = mirrors.mirrorFor(sessionId)
+        const materialized = mirror !== undefined && mirror.remoteSessionId !== ''
         if (name !== undefined && MIRROR_REFUSED_COMMANDS.has(name)) {
-          // The refusal is gated on a *materialized* mirror, not on the catalog
-          // toggle or the agent capability: the wrong log is a local fact about
-          // this Session, not something a negotiation can make right. A draft
-          // has no remote Session yet, so its own log is the one these commands
-          // describe and it keeps the local behaviour.
-          const mirror = mirrors.mirrorFor(sessionId)
-          if (mirror !== undefined && mirror.remoteSessionId !== '') {
-            return refuseMirroredCommand(name as 'export')
-          }
-          return originalExecute(agent, line, attachments, signal)
+          return materialized
+            ? refuseMirroredCommand(name as 'export')
+            : originalExecute(agent, line, attachments, signal)
         }
         const address = addressOf(sessionId, 'session.command')
         if (address === undefined) return originalExecute(agent, line, attachments, signal)
+        if (name !== undefined && materialized) {
+          requireCapability(address.hostId, 'session.catalog')
+          const cached = catalogCache.get(cacheKey(address))
+          const commands = cached !== undefined ? cached.value.commands : (await readCommands(address)).commands
+          const descriptor = commands.find(command => command.name === name)
+          if (descriptor?.definitionId === MIRROR_EXPORT_DEFINITION_ID) {
+            return refuseMirroredCommand('export')
+          }
+        }
         if (attachments.length > 0 && name !== undefined) {
           // Refuse a submission the command cannot use before reading any bytes:
           // the remote would answer the same way, but only after the attachment
@@ -365,8 +404,10 @@ export function installRemoteCatalog(
           // driven by `result`, and the real id for this command never exists
           // because nothing ran. Only a cached catalog can answer this, so an
           // uncatalogued command forwards and lets the remote decide.
-          const known = catalogCache.get(cacheKey(address))?.value.commands
-            .find(command => command.name === name)
+          const cached = catalogCache.get(cacheKey(address))
+          const known = cached !== undefined && cached.expires > Date.now()
+            ? cached.value.commands.find(command => command.name === name)
+            : (await readCommands(address)).commands.find(command => command.name === name)
           if (known !== undefined && known.input?.attachments !== true) {
             return {
               commandId: `refused-${name}`,
@@ -380,36 +421,28 @@ export function installRemoteCatalog(
         // admission must not leave a remote Session behind: the protocol has no
         // route to delete one. The parts never depend on the remote id.
         const parts = await commandAttachments(ctx, address.hostId, hosts, agent, attachments)
-        const remoteSessionId = await mirrors.remoteSessionForCommand(sessionId)
-        const answered = await agentFor(address.hostId, 'session.command').executeCommand(
-          {
-            sessionId: remoteSessionId,
-            line,
-            ...parts.length === 0 ? {} : { attachments: parts },
-          },
-          signal,
-          config.mirrorCommandTimeoutMs,
-        )
+        requireCapability(address.hostId, 'session.command')
+        const answered = await mirrors.executeCommandOnHost(sessionId, line, signal, parts)
         // `unknown` is the remote's admission miss: no such command, or a line
         // that does not parse. The browser turns an `undefined` execution into
         // its own composer notice, and treating it as a failure here would
         // instead throw away a draft the user can still fix.
         if (answered.kind === 'unknown') return undefined
-        // `running`: the line reached the host and is still working. This Host's
-        // command outcome is `success | error` with no in-progress state, so
-        // there is no shape to translate it into — and `undefined` would be read
-        // as "it did not run", the one reading that loses work. The mirror already
-        // reported the fact through the notice channel, so this call declines to
-        // add a second, wrong answer.
-        if (answered.kind === 'running') return undefined
+        // The remote is still working past the composer's wait. The mirror has
+        // already raised "still running"; return a success-shaped result so rc5's
+        // composer consumes the draft instead of reporting a malformed command.
+        if (answered.kind === 'running') {
+          return { commandId: `running-${name ?? 'command'}`, result: { kind: 'success' as const } }
+        }
+        const sourceEventSeq = answered.result.kind === 'success' && answered.result.sourceEventSeq !== undefined
+          ? mirrors.mapRemoteEventSeq(sessionId, answered.result.sourceEventSeq)
+          : undefined
         return {
           commandId: answered.commandId,
           result: {
             kind: answered.result.kind,
             ...answered.result.text === undefined ? {} : { text: answered.result.text },
-            ...answered.result.kind === 'success' && answered.result.sourceEventSeq !== undefined
-              ? { sourceEventSeq: answered.result.sourceEventSeq }
-              : {},
+            ...sourceEventSeq === undefined ? {} : { sourceEventSeq },
           },
         }
       },
@@ -438,15 +471,19 @@ export function installRemoteCatalog(
           cache: skillCache,
           flights: skillFlights,
           key: cacheKey(address),
-          fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal),
+          fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address)),
           signal,
         })
       },
     } as unknown as Record<string, unknown>))
   }
 
+  const unregister = onInvalidator?.(invalidate)
   return () => {
+    for (const controller of eventStreams.values()) controller.abort()
+    eventStreams.clear()
     for (const restore of restorers) restore()
+    unregister?.()
   }
 }
 
@@ -666,8 +703,14 @@ function submittedCommandName(line: string): string | undefined {
  * composer's placeholder and is worth an invalidation, while a reordered array
  * would otherwise look like a change on every read.
  */
-function descriptorSignature(commands: readonly { readonly name: string; readonly description: string }[]): string {
-  return commands.map(command => `${command.name}\u0001${command.description}`).join('\u0000')
+function descriptorSignature(commands: readonly RemoteCommandDescriptor[]): string {
+  return commands.map(command => [
+    command.definitionId ?? '',
+    command.name,
+    command.description,
+    command.input?.hint ?? '',
+    command.input?.attachments === true ? '1' : '0',
+  ].join('\u0001')).join('\u0000')
 }
 
 /**
@@ -681,5 +724,14 @@ function emitCommandsChange(ctx: Context): void {
     ;(ctx.emit as unknown as (name: string) => void).call(ctx, 'commands/change')
   } catch (error) {
     ctx.logger.debug('dsh-waypoint: commands/change announcement failed: %s', String(error))
+  }
+}
+
+/** Invalidate the client's skill cache through rc5's plugin-change event. */
+function emitPluginManagerChanged(ctx: Context): void {
+  try {
+    ;(ctx.emit as unknown as (name: string, payload: unknown) => void).call(ctx, 'plugin-manager/changed', { reason: 'remote' })
+  } catch (error) {
+    ctx.logger.debug('dsh-waypoint: plugin-manager/changed announcement failed: %s', String(error))
   }
 }

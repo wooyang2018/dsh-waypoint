@@ -454,13 +454,13 @@ describe('compaction in a mirrored Session', () => {
   })
 
   it('drops the notice a forwarded directory change injects, but keeps the change', async () => {
-    // The remote `working-directory.set` appends `working-directory/change` and
+    // The remote `workingDirectory.set` appends `workspace-root/change` and
     // injects a user notice beside it. The notice is model context, not a human
     // turn, so the mirror must drop it; the change itself is a projection fact
     // the mirror keeps.
     const events: RawEvent[] = [
       start(1, 0), say(1, 1),
-      { seq: 2, type: 'working-directory/change', data: { cwd: '/srv/project/sub' } },
+      { seq: 2, type: 'workspace-root/change', data: { cwd: '/srv/project/sub' } },
       {
         seq: 3,
         type: 'user/message',
@@ -480,7 +480,7 @@ describe('compaction in a mirrored Session', () => {
         'the injected notice is not a transcript node',
       )
       assert.ok(
-        test.local.snapshotEvents().some(event => event.type === 'working-directory/change'),
+        test.local.snapshotEvents().some(event => event.type === 'workspace-root/change'),
         'the committed directory still replays',
       )
     } finally {

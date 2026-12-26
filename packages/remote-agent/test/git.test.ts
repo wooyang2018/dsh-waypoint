@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { childEnv, runGit } from '../src/git.ts'
@@ -169,6 +172,24 @@ describe('remote git bridge', () => {
     assert.equal(prefixed.stdout, bare.stdout)
   })
 
+  it('accepts the literal-pathspecs prefix and write-tree used by Forge local writes', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'dsh-waypoint-git-write-'))
+    try {
+      await runGit({ gitCommand: 'git' }, { cwd: repo, args: ['init'] })
+      await writeFile(join(repo, 'file with space.txt'), 'x')
+      const added = await runGit({ gitCommand: 'git' }, {
+        cwd: repo,
+        args: [...FORGE_PREFIX, '--literal-pathspecs', 'add', '--', 'file with space.txt'],
+      })
+      assert.equal(added.exitCode, 0, added.stderr)
+      const tree = await runGit({ gitCommand: 'git' }, { cwd: repo, args: ['write-tree'] })
+      assert.equal(tree.exitCode, 0, tree.stderr)
+      assert.match(tree.stdout.trim(), /^[0-9a-f]{40,64}$/u)
+    } finally {
+      await rm(repo, { recursive: true, force: true })
+    }
+  })
+
   it('accepts the inline -c form and a value-bearing diff argv', async () => {
     const result = await runGit({ gitCommand: 'git' }, {
       cwd: CWD,
@@ -237,6 +258,8 @@ describe('remote git bridge', () => {
       ['forge', ['show-ref', '--verify', '--quiet', 'refs/heads/main']],
       ['forge', ['rev-list', '--count', 'HEAD']],
       ['forge', ['ls-files', '--others', '--exclude-standard', '-z']],
+      ['forge', ['write-tree']],
+      ['forge', ['--literal-pathspecs', 'add', '--', 'file']],
       ['worktree', ['check-ref-format', 'refs/heads/x']],
       ['worktree', ['rev-parse', '--git-path', 'modules']],
       ['worktree', ['symbolic-ref', 'HEAD']],
@@ -328,5 +351,20 @@ describe('the environment a git child inherits', () => {
     const env = childEnv({ GIT_AUTHOR_NAME: 'maintainer' }, ambient)
     assert.equal(env['GIT_AUTHOR_NAME'], 'maintainer')
     assert.equal(env['HOME'], '/home/operator')
+  })
+
+  it('clears ambient Git selectors before applying the caller overlay', () => {
+    const env = childEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'x.y', GIT_CONFIG_VALUE_0: 'z' }, {
+      ...ambient,
+      GIT_DIR: '/elsewhere/.git',
+      GIT_WORK_TREE: '/elsewhere',
+      GIT_CONFIG_PARAMETERS: "'x.y'='old'",
+      GIT_CONFIG_COUNT: '9',
+    })
+    assert.equal(env['GIT_DIR'], undefined)
+    assert.equal(env['GIT_WORK_TREE'], undefined)
+    assert.equal(env['GIT_CONFIG_PARAMETERS'], undefined)
+    assert.equal(env['GIT_CONFIG_COUNT'], '1', 'the caller overlay still applies after scrubbing')
+    assert.equal(env['GIT_CONFIG_KEY_0'], 'x.y')
   })
 })

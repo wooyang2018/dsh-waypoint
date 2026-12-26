@@ -17,7 +17,9 @@
 
 `installRemoteWorkspaceFiles` 在 `workspaceFiles` 上包住 `read` / `readBytes` / `stat` / `list` / `search` / `changes` 六个方法，并用 `mirrors.remoteFileContext(workspaceRoot)` 判断那个 cwd 是否属于某个被镜像的工作区。属于就转给 `RemoteAgentClient` 的 `file.*` 方法，返回的 `absolutePath` 再映射回本地锚点（`installRemoteWorkspaceFiles` in `packages/local-plugin/src/remote/files.ts`）。
 
-`search` 与其余方法一样列在 `REQUIRED_WORKSPACE_FILE_METHODS` 和 `WORKSPACE_FILE_METHOD_SIGNATURES` 里（`packages/local-plugin/src/remote/patch-contract.ts`）。0.3.0-rc.1 与 rc.2 都暴露 `search(scope, request, signal)`，所以它是当前契约的必选项；缺少它的 Host 会在启动契约检查里被报成 bypassed。
+`readBytes` 按 rc5 契约工作：无 `range` 时跨 agent 页聚合成完整文件（上限 32 MiB，超限返回 `workspace-file/too-large`，不截断）；`baseFile` 先在远端解析基础文件，再按它的目录拼相对子路径。`read` 默认 5000 行、分页组装；`search` 直接调用远端 Host 自己的 `workspaceFiles.search`（ripgrep 与原生 ignore 语义），不再保留自研 walker；`changes` 使用远端 `fs.watch` 事件流，`ready` 后只报告真实变化。
+
+`search` 与其余方法一样列在 `REQUIRED_WORKSPACE_FILE_METHODS` 和 `WORKSPACE_FILE_METHOD_SIGNATURES` 里（`packages/local-plugin/src/remote/patch-contract.ts`）。rc.5 的 `WorkspaceFiles` 暴露 `search(scope, request, signal)`，所以它是当前契约的必选项；缺少它的 Host 会在启动契约检查里被报成 bypassed。
 
 **浏览器侧刻意没有代理。** Host 的 Typert Gateway 是**每次调用**解析一次 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, method)`），所以上面那个 Host 侧适配器已经回答了每一次浏览器调用，客户端代理根本看不到这次解析；而且客户端代理只能把 base64 字符串交给 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。`host/files/*` 路由服务的是本插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`packages/local-plugin/src/host-api/handler.ts`），不是一个 `workspaceFiles` shim。`packages/local-plugin/src/client/` 下没有 `remote-files.ts`，而且它也不该有。
 
@@ -25,9 +27,9 @@
 
 只在本机成立的那种情况不是假想，[session-adapters.md §5](session-adapters.md#为什么选中的文件不总是附件) 的"为什么选中的文件不总是附件"正是它的来源：桌面端输入框把一个选中的非图片文件变成一个 `@<path>` 引用，所以镜像会话的转写里按设计就带着本机的绝对路径。这些从本机磁盘读，因为任何 POSIX 远端根都装不下一个 `C:\…`。
 
-**工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `working-directory/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
+**工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `workspace-root/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
 
-`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和没有这条能力或路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
+`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `workspace-root/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和没有这条能力或路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
 
 那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是必需字段；缺少它的响应在协议校验处就被拒绝，`remote/fs.ts` 也直接报 `FS_IO_ERROR`，不再探测目录或把缺失读成 `file`。
 
@@ -78,13 +80,14 @@ return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 
 两者在镜像工作区上都会退化成空，而两者都**在数据层**修好，不碰任一 UI。四个拦截点承担这件事：
 
-### Forge 面板通过 `ctx.subprocess` 读 Git
+### Forge 面板通过 `ctx.subprocess` 访问 Git
 
-`gitIn()` 把每一条查询都灌进 `resolveExecutable` + `spawn`，文件内容则通过 `ctx.fs` 读。所以替换这两个服务就够让面板自己的逻辑——分支检查、fork 点解析、diff、变更文件清单——原样跑在一个远端检出上。
+`gitIn()` 把每一条 Git 命令灌进 `resolveExecutable` + `spawn`，文件内容则通过 `ctx.fs` 读。所以替换这两个服务就够让面板自己的逻辑——分支检查、fork 点解析、diff、变更文件清单、暂存/取消暂存/恢复/reindex——原样跑在一个远端检出上。
 
-- `packages/local-plugin/src/remote/subprocess.ts` 把 `cwd` 属于镜像工作区的 spec 路由给 agent 的 Git 桥。它刻意**不是**通用远端 exec：非 `git` 的 `argv[0]` 会被同步拒绝，agent 再对着 Host 服务真正会发的东西校验子命令。这个允许列表存在的理由，就是让面板能读一个仓库而不至于让这里变成第二个 shell。
+- `packages/local-plugin/src/remote/subprocess.ts` 把 `cwd` 属于镜像工作区的 spec 路由给 agent 的 Git 桥。它不是通用远端 exec：非 `git` 的 `argv[0]` 会被同步拒绝；agent 接受 rc5 Forge/worktree 实际使用的读写子命令（包括 `write-tree` 与 `--literal-pathspecs`），并按 rc5 的做法清除继承的 Git 选择器环境变量，再把调用方显式覆盖叠加上去。
 - `packages/local-plugin/src/remote/fs.ts` 为它自己铸造的目标（`wp-remote:` key）提供 `resolve`、`processPath`、`stat`、`lstat`、`readText`、`readBytes`、`readByteRange`、`listDir`。写操作不动：镜像会话的文件工具跑在远端主机上，把一次本地写路由过去，等于为同一批字节开出第二个互相竞争的权威。
 - `packages/local-plugin/src/remote/sandbox.ts` 对镜像工作区原样返回 argv。`confine` 会把 argv 包进一个**本地**执法程序——Windows job object 启动器、macOS `sandbox-exec`、bubblewrap——它在远端主机上不存在，而且描述的是错的文件系统。结果报 `enforcement: 'partial'` 而不是声称 `'full'`，因为关于那个远端检出，什么都没被验证过。
+- **Git worktree 在镜像会话上明确拒绝。** rc5 的 worktree 服务需要本地 `node` 子进程准备目录并流式读取 stdout，当前没有远端对应；`packages/local-plugin/src/remote/worktree.ts` 与客户端 Forge 守卫在创建/进入/恢复前返回本地化的 `error.mirrorWorktreeUnsupported`，不会对本地锚点产生半截写入。
 
 **两个命名空间都必须被认出来，不能只认锚点。** 第一次检查会把 Git 打印出来的路径过一遍 `ctx.fs`，所以它一跑完，面板就在**远端**命名空间里工作：它 runner 的 `cwd` 是远端检出，每个变更文件都按相对它的路径读。只认本地锚点的拦截点因此在下一次调用就失效——`spawn` 看到一个它不认识的 POSIX `cwd`，委派给本地 provider，`resolve` 又把一条本地路径交给面板。`attributeRemotePath` in `packages/local-plugin/src/mirror/path-owner.ts` 就是回答这个的分层查找——先看认领该路径的工作区，再看最后一次解析出路径的会话，最后才看来源。`packages/local-plugin/src/remote/subprocess.ts` 直接调它（拿 `lastResolvedSession` 当会话证据），而 `packages/local-plugin/src/remote/fs.ts` 与 `packages/local-plugin/src/remote/sandbox.ts` 把同一套根路径测试与 `ownsMirroredRemotePath` 组合起来。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释写清了它们实现的规则。
 
@@ -141,7 +144,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 准入在 fork 之前。目录必须解析到某个已注册工作区或某个会话的工作目录之内（根路径从工作区注册表、活会话与会话持久化里读），显式的 `shellPath` 必须是登录 shell 或一个知名 POSIX shell。每一次打开、拒绝、退出、关闭都带着 pid、cwd 与 shell 记日志。一个 `terminalIdleTimeoutMs`（默认 30 分钟，`0` 关闭）内没有客户端输入的终端，由 agent 的清扫关掉，并发出一帧与 `close` 相同的最终 `state`。
 
-`retain` 刻意返回一条保持打开的流：rc.2 的 `TerminalWindowHold` 把一条结束了的 hold 流当成"终端不可用"。
+`retain` 刻意返回一条保持打开的流：rc5 的 `TerminalWindowHold` 把一条结束了的 hold 流当成"终端不可用"。
 
 重新接上的浏览器先被附加快照重置，然后对每一帧重放输出按其 `sequence` 校验。远端 PTY 没有本地屏幕序列化器，所以 agent 重放它那份有界输出历史，而快照点出的是最老那条重放块**紧前**的序号。在重放更旧的块时宣告最新的序号，在线上看起来是对的，却会让浏览器在终端产出过输出之后的每次重连时用 `invalidOutput` 拒绝这条流。`snapshotBaseline`（`packages/remote-agent/src/terminal.ts`）就是那条规则，它的单元测试同时覆盖了按字节上限裁过的历史与空历史。
 

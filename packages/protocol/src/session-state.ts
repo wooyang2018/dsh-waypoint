@@ -232,7 +232,7 @@ export interface RemoteSessionPending {
  * One change to a Session's working directory, forwarded to its owning host.
  *
  * The directory belongs to the remote execution world — the host that runs the
- * Agent owns `working-directory/change` — so the request carries only the path
+ * Agent owns `workspace-root/change` — so the request carries only the path
  * the caller wants; whether it is usable is the owning service's decision.
  */
 export interface RemoteWorkingDirectoryRequest {

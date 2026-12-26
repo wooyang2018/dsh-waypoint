@@ -224,9 +224,33 @@ export class RemoteCatalogService {
         message: 'this host composes no skill registry',
       })
     }
-    const address = await this.#resolve(request, signal)
+    signal?.throwIfAborted()
+    let scope: object | undefined
+    let cwd: string
+    let release: (() => Promise<void>) | undefined
+    if (request.sessionId !== undefined && this.#liveAgent(request.sessionId) === undefined) {
+      const recorded = await this.#recordedAddress(request.sessionId, signal)
+      cwd = recorded.cwd === '' ? this.#workdir()?.defaultDirectory ?? '' : recorded.cwd
+      const presets = this.#presets()
+      if (presets !== undefined) {
+        try {
+          const lease = await presets.acquireScope(recorded.agentPreset ?? presets.defaultId)
+          scope = lease.key as object
+          release = async () => { await lease[Symbol.asyncDispose]() }
+        } catch {
+          // rc5 falls back to the global registry when a cold Session's preset
+          // is gone or cannot be leased.
+        }
+      }
+    } else {
+      const address = await this.#resolve(request, signal)
+      scope = address.scope
+      cwd = address.cwd
+      release = address.release
+    }
     try {
-      const listed = await registry.list({ cwd: address.cwd, scope: address.scope, signal })
+      const listed = await registry.list({ cwd, ...scope === undefined ? {} : { scope } })
+      signal?.throwIfAborted()
       const skills: RemoteSkillEntry[] = []
       for (const skill of listed) {
         const entry = skillEntryOf(skill)
@@ -234,7 +258,7 @@ export class RemoteCatalogService {
       }
       return { skills }
     } finally {
-      await address.release()
+      await release?.()
     }
   }
 
@@ -420,7 +444,16 @@ export class RemoteCatalogService {
         } finally {
           await observation[Symbol.asyncDispose]?.()
         }
-      } catch {
+      } catch (error) {
+        if (signal?.aborted === true) throw error
+        if ((error as { code?: unknown } | null)?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+          throw new RemoteProtocolError({
+            code: 'session/not-found',
+            message: `session ${sessionId} not found`,
+            details: { sessionId },
+            cause: error,
+          })
+        }
         // Fall through: the caller's own refusal is more useful than this one.
       }
     }

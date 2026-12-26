@@ -167,7 +167,7 @@ function agentOf(session: any): any {
 describe('remote working directory routing', () => {
   it('resolves a mirrored Session through the agent', async () => {
     // The projection is the remote absolute path, because the mirror replays the
-    // remote's own `working-directory/change`. Validating it locally is the whole
+    // remote's own `workspace-root/change`. Validating it locally is the whole
     // defect: `/srv/project` does not exist on this machine.
     const service = fakeWorkingDirectory(REMOTE_CWD)
     const hosts = fakeHosts()
@@ -351,7 +351,7 @@ describe('remote working directory routing', () => {
   it('forwards set to the host that owns the Session and reports its committed directory', async () => {
     // The remote owns `/cd`. A local commit would rewrite this side's projection
     // while the remote Agent kept running elsewhere; the owner resolves and
-    // validates the path and appends `working-directory/change`, which the
+    // validates the path and appends `workspace-root/change`, which the
     // mirror replays.
     const service = fakeWorkingDirectory(REMOTE_CWD)
     const hosts = fakeHosts({ commit: path => `${path}/canonical` })

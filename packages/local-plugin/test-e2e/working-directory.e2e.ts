@@ -10,7 +10,7 @@
  *     → `RemoteAgentClient.setWorkingDirectory`        (real wire, over SSH)
  *     → `POST /sessions/:id/working-directory`         (real agent route)
  *     → `ctx.workingDirectory.set`                     (real DSH service)
- *     → `working-directory/change` appended on the host (real Session log)
+ *     → `workspace-root/change` appended on the host (real Session log)
  *
  * The adapter's mirror registry is a double, because mounting a full local
  * mirror needs the local DSH stores; everything below the adapter — the route,
@@ -240,8 +240,8 @@ async function main(): Promise<void> {
   check('nothing was written locally', local.calls.length === 0, local.calls.join(','))
 
   const snapshot = await client.snapshotSession(remoteSessionId)
-  const change = snapshot.events.find(event => event.type === 'working-directory/change')
-  check('the remote log recorded working-directory/change', change !== undefined)
+  const change = snapshot.events.find(event => event.type === 'workspace-root/change')
+  check('the remote log recorded workspace-root/change', change !== undefined)
   check(
     'the recorded directory is the committed one',
     change !== undefined && (change.data as { cwd?: unknown }).cwd === committed,

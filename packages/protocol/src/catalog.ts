@@ -95,6 +95,9 @@ export interface RemoteSkillCatalogResult {
   readonly skills: readonly RemoteSkillEntry[]
 }
 
+/** One invalidation frame from the remote Host's command/plugin catalogs. */
+export type RemoteCatalogEventFrame = { readonly type: 'ready' | 'changed' }
+
 /**
  * One attachment submitted with a command line.
  *

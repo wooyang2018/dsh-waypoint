@@ -47,6 +47,9 @@ async function deterministicPlanner(
 }
 
 describe('publishing one port twice', () => {
+  const rowsOf = (fixture: Awaited<ReturnType<typeof hostServiceFixture>>) =>
+    fixture.service.state().hosts.find(host => host.id === fixture.hostId)?.forwards ?? []
+
   it('starts one child, and both callers see the same row', async () => {
     const fixture = await hostServiceFixture({ planLocalPort: deterministicPlanner })
     try {
@@ -59,7 +62,7 @@ describe('publishing one port twice', () => {
       assert.equal(fixture.forwards.length, 1, 'two clicks are one intent, not two ssh children')
       assert.equal(first.phase, 'listening')
       assert.deepEqual(first, second)
-      assert.deepEqual(service.forwards(hostId).map(row => [row.remotePort, row.phase]), [[5_173, 'listening']])
+      assert.deepEqual(rowsOf(fixture).map(row => [row.remotePort, row.phase]), [[5_173, 'listening']])
     } finally {
       await fixture.close()
     }
@@ -74,7 +77,7 @@ describe('publishing one port twice', () => {
       const first = fixture.forwards[0]!
       // The child that owns the port exits: its row becomes an error row.
       first.options.onExit?.({ code: 1, signal: null, stderr: 'bind: Address already in use' })
-      const failed = service.forwards(hostId)[0]
+      const failed = rowsOf(fixture)[0]
       assert.equal(failed?.phase, 'error')
       assert.match(failed?.error ?? '', /Address already in use/)
 
@@ -83,7 +86,7 @@ describe('publishing one port twice', () => {
       await service.publishPort(hostId, 5_173)
       assert.equal(fixture.forwards.length, 2)
       first.options.onExit?.({ code: 1, signal: null, stderr: 'bind: Address already in use' })
-      const current = service.forwards(hostId)[0]
+      const current = rowsOf(fixture)[0]
       assert.equal(current?.phase, 'listening', 'a superseded exit must not rewrite the live row')
       assert.notEqual(current?.url, null, 'the live child still advertises its forwarded URL')
     } finally {
@@ -216,6 +219,41 @@ describe('publishing one port twice', () => {
       assert.equal(attempts, 3, 'three attempts, then the refusal stands')
       assert.equal(row.phase, 'error')
       assert.match(row.error ?? '', /Address already in use/u)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('unpublish waits for an in-flight publish and leaves no child, row, or recorded port', async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let starts = 0
+    const fixture = await hostServiceFixture({
+      planLocalPort: deterministicPlanner,
+      startForward: async options => {
+        starts += 1
+        await gate
+        return {
+          localHost: options.forward.localHost,
+          localPort: options.forward.localPort,
+          bindHost: options.forward.bindHost ?? options.forward.localHost,
+          pid: 4_243,
+          stderr: '',
+          stop: async () => {},
+        } as unknown as PortForwardTunnel
+      },
+    })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      const publishing = fixture.service.publishPort(fixture.hostId, 5_173)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(starts, 1)
+      const unpublishing = fixture.service.unpublishPort(fixture.hostId, 5_173)
+      release?.()
+      await Promise.all([publishing, unpublishing])
+      const host = fixture.service.state().hosts.find(entry => entry.id === fixture.hostId)
+      assert.deepEqual(host?.forwards ?? [], [])
+      assert.deepEqual(host?.publishedPorts ?? [], [])
     } finally {
       await fixture.close()
     }

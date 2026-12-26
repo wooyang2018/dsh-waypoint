@@ -37,6 +37,7 @@ export const AGENT_ROUTES = {
   attachmentRead: `${AGENT_API_PREFIX}/attachments/read`,
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
   catalogSkills: `${AGENT_API_PREFIX}/catalog/skills`,
+  catalogEvents: `${AGENT_API_PREFIX}/catalog/events`,
   commandExecute: `${AGENT_API_PREFIX}/commands/execute`,
   scheduleCatalog: `${AGENT_API_PREFIX}/schedule/catalog`,
   scheduleList: `${AGENT_API_PREFIX}/schedule/list`,
@@ -114,6 +115,7 @@ export type AgentRoute =
   | { readonly kind: 'attachment-read' }
   | { readonly kind: 'catalog-commands' }
   | { readonly kind: 'catalog-skills' }
+  | { readonly kind: 'catalog-events' }
   | { readonly kind: 'command-execute' }
   | { readonly kind: 'schedule-catalog' }
   | { readonly kind: 'schedule-list' }
@@ -344,7 +346,7 @@ export function sessionRenamePath(sessionId: string): string {
  * Path that changes one Session's working directory on its owning host.
  *
  * The directory is a fact of the remote execution world: the process that runs
- * the Agent commits `working-directory/change`, and the mirror replays it, so
+ * the Agent commits `workspace-root/change`, and the mirror replays it, so
  * the change must be asked of that process rather than written locally.
  */
 export function sessionWorkingDirectoryPath(sessionId: string): string {
@@ -550,6 +552,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.attachmentRead]: { kind: 'attachment-read' },
   [AGENT_ROUTES.catalogCommands]: { kind: 'catalog-commands' },
   [AGENT_ROUTES.catalogSkills]: { kind: 'catalog-skills' },
+  [AGENT_ROUTES.catalogEvents]: { kind: 'catalog-events' },
   [AGENT_ROUTES.commandExecute]: { kind: 'command-execute' },
   [AGENT_ROUTES.scheduleCatalog]: { kind: 'schedule-catalog' },
   [AGENT_ROUTES.scheduleList]: { kind: 'schedule-list' },

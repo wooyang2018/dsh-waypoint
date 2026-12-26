@@ -28,7 +28,8 @@ const TOAST_TTL_MS = 6_000
  * @param text - already-localized message.
  */
 export function showToast(text: string): void {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return
+  if (typeof document === 'undefined' || typeof window === 'undefined'
+    || typeof document.createElement !== 'function' || document.body == null) return
   const toast = document.createElement('div')
   toast.setAttribute('role', 'status')
   toast.setAttribute('aria-live', 'polite')

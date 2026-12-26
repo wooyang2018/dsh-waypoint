@@ -121,15 +121,16 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * @param key - stable action id, e.g. `connect:<hostId>`.
    * @param task - the request; its failure is already recorded on the host row.
    */
-  async function run(key: string, task: () => Promise<void>): Promise<void> {
+  async function run(key: string, task: () => Promise<void>, onError?: (error: unknown) => void): Promise<void> {
     setBusy(key)
     try {
       await task()
       await refresh()
-    } catch {
+    } catch (error) {
       // The host row carries the result: every host operation the service runs
       // records its failure on the host runtime, and the card renders it there.
       // Repeating it here only duplicated a line the user can already see.
+      onError?.(error)
     } finally {
       setBusy(null)
     }
