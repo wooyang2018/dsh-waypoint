@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { CONFIG_BOUNDS, CONFIG_DEFAULTS, Config, resolveConfig } from '../../src/config.ts'
+import {
+  CONFIG_FIELDS,
+  Config,
+  joinRemotePath,
+  resolveConfig,
+  resolveDshHome,
+} from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { hostIdFor, isHostId } from '../../src/hosts/id.ts'
 import { HostStore, isHostRecord } from '../../src/hosts/store.ts'
@@ -95,12 +101,25 @@ describe('tunnel argv', () => {
 })
 
 describe('config', () => {
+  interface FieldView {
+    readonly kind: string
+    readonly defaultValue: unknown
+    readonly min?: number
+    readonly max?: number
+    readonly values?: readonly string[]
+  }
+
+  const fields = CONFIG_FIELDS as unknown as Record<string, FieldView>
+  const env = { DSH_HOME: '/srv/dsh' }
+
   it('resolves state and SSH defaults', () => {
-    const config = resolveConfig({}, { DSH_HOME: '/srv/dsh' })
+    const config = resolveConfig({}, env)
     // DSH_HOME names a path on this machine, so resolution follows the host
     // platform: Windows anchors it to a drive, POSIX keeps it absolute.
-    assert.equal(config.stateDir, resolve('/srv/dsh', 'waypoint'))
+    assert.equal(config.stateDir, join(resolveDshHome(env), 'waypoint'))
     assert.equal(config.sshBinary, 'ssh')
+    assert.equal(config.sshConfigPath, null)
+    assert.equal(config.remoteStateFile, '~/.dsh/waypoint-agent/agent.json')
     assert.equal(config.reconnect, true)
     // The budget is a duration, because that is the fact an operator knows. It
     // used to be an attempt count whose default (three tries, ~7 s of backoff)
@@ -111,9 +130,9 @@ describe('config', () => {
     // express "long enough for a reboot", and keeping a dead key invited profiles
     // to keep setting it. `resolveConfig` no longer carries the field.
     assert.equal('provisionRetryLimit' in config, false)
-    assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' }), /strictHostKeyChecking/)
+    assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' } as never), /strictHostKeyChecking/)
     assert.throws(
-      () => resolveConfig({ strictHostKeyChecking: 'ask' }),
+      () => resolveConfig({ strictHostKeyChecking: 'ask' } as never),
       /strictHostKeyChecking/,
       'the background connection cannot answer an interactive prompt',
     )
@@ -195,17 +214,27 @@ describe('config', () => {
     assert.throws(() => resolveConfig({ remoteGlobalPrefix: '/opt/npm;id' }), /remoteGlobalPrefix/)
   })
 
-  it('keeps the loader schema and resolveConfig on one set of defaults', () => {
+  it('keeps the loader schema and resolveConfig on every field of the one table', () => {
     const fromSchema = Config({} as never) as unknown as Record<string, unknown>
-    const fromResolver = resolveConfig({}) as unknown as Record<string, unknown>
-    for (const key of Object.keys(CONFIG_DEFAULTS) as Array<keyof typeof CONFIG_DEFAULTS>) {
-      assert.deepEqual(fromSchema[key], CONFIG_DEFAULTS[key], `schema default of ${key}`)
-      assert.deepEqual(fromResolver[key], CONFIG_DEFAULTS[key], `resolveConfig default of ${key}`)
+    const fromResolver = resolveConfig({}, env) as unknown as Record<string, unknown>
+    const keys = Object.keys(CONFIG_FIELDS)
+    assert.equal(keys.length, 30)
+    assert.deepEqual(Object.keys(fromSchema).sort(), [...keys].sort(), 'schema covers every field')
+    assert.deepEqual(Object.keys(fromResolver).sort(), [...keys].sort(), 'resolveConfig covers every field')
+    for (const key of keys) {
+      const field = fields[key]!
+      assert.deepEqual(fromSchema[key], field.defaultValue, `schema default of ${key}`)
+      assert.deepEqual(fromResolver[key], expectedResolverDefault(key), `resolveConfig default of ${key}`)
     }
   })
 
-  it('rejects every numeric option outside its shared range or when non-numeric', () => {
-    for (const [key, { min, max }] of Object.entries(CONFIG_BOUNDS)) {
+  it('rejects every numeric option outside its table range in both entry points', () => {
+    for (const [key, field] of Object.entries(fields)) {
+      if (field.kind !== 'number') continue
+      const { min, max } = field
+      if (typeof min !== 'number' || typeof max !== 'number') {
+        assert.fail(`${key} must declare numeric bounds`)
+      }
       for (const bad of [min - 1, max + 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '1500']) {
         assert.throws(
           () => resolveConfig({ [key]: bad } as never),
@@ -213,20 +242,114 @@ describe('config', () => {
           `${key}=${String(bad)} must be refused`,
         )
       }
+      for (const bad of [min - 1, max + 1, '1500']) {
+        assert.throws(
+          () => Config({ [key]: bad } as never),
+          new RegExp(`\\$\\.${key}`),
+          `schema must refuse ${key}=${String(bad)}`,
+        )
+      }
       for (const good of [min, max, (min + max) / 2]) {
         const resolved = resolveConfig({ [key]: good } as never) as unknown as Record<string, unknown>
+        const parsed = Config({ [key]: good } as never) as unknown as Record<string, unknown>
         assert.equal(resolved[key], good, `${key}=${String(good)} must be accepted`)
+        assert.equal(parsed[key], good, `schema must accept ${key}=${String(good)}`)
       }
       for (const absent of [undefined, null]) {
         const resolved = resolveConfig({ [key]: absent } as never) as unknown as Record<string, unknown>
         assert.equal(
           resolved[key],
-          CONFIG_DEFAULTS[key as keyof typeof CONFIG_DEFAULTS],
+          expectedResolverDefault(key),
           `${key}=${String(absent)} falls back to its default`,
         )
       }
     }
   })
+
+  it('rejects invalid enum values in both entry points and accepts the listed ones', () => {
+    for (const [key, field] of Object.entries(fields)) {
+      if (field.kind !== 'enum') continue
+      const values = field.values
+      assert.ok(Array.isArray(values) && values.length > 0, `${key} must declare its enum values`)
+      assert.ok(values.includes(field.defaultValue as string), `${key} default must be one of its values`)
+      for (const good of values) {
+        assert.equal((resolveConfig({ [key]: good } as never) as unknown as Record<string, unknown>)[key], good)
+        assert.equal((Config({ [key]: good } as never) as unknown as Record<string, unknown>)[key], good)
+      }
+      for (const bad of ['bogus', 'ask']) {
+        assert.throws(() => resolveConfig({ [key]: bad } as never), new RegExp(`invalid ${key}`))
+        assert.throws(() => Config({ [key]: bad } as never), new RegExp(`\\$\\.${key}`))
+      }
+      for (const absent of [undefined, null]) {
+        assert.equal(
+          (resolveConfig({ [key]: absent } as never) as unknown as Record<string, unknown>)[key],
+          field.defaultValue,
+        )
+        assert.equal(
+          (Config({ [key]: absent } as never) as unknown as Record<string, unknown>)[key],
+          field.defaultValue,
+        )
+      }
+    }
+    const enumKeys = Object.entries(fields).filter(([, field]) => field.kind === 'enum').map(([key]) => key)
+    assert.deepEqual(enumKeys, ['strictHostKeyChecking', 'remoteStart'])
+    assert.deepEqual(fields.strictHostKeyChecking!.values, ['yes', 'no', 'accept-new'])
+    assert.deepEqual(fields.remoteStart!.values, ['systemd', 'nohup', 'none'])
+  })
+
+  it('normalizes paths, trimmed strings, and copied provider ids from the table', () => {
+    assert.equal(resolveConfig({ stateDir: '~/state' }, env).stateDir, join(resolveDshHome(env), 'state'))
+    assert.equal(resolveConfig({ sshBinary: '  /usr/bin/ssh  ' }).sshBinary, '/usr/bin/ssh')
+    assert.equal(resolveConfig({ sshBinary: '   ' }).sshBinary, fields.sshBinary!.defaultValue)
+    assert.equal(
+      resolveConfig({ sshConfigPath: '  ~/ssh/config  ' }).sshConfigPath,
+      join(homedir(), 'ssh', 'config'),
+    )
+    assert.equal(resolveConfig({ sshConfigPath: '   ' }).sshConfigPath, null)
+    assert.equal(
+      resolveConfig({ remoteStateFile: '  ~/agent.json  ' }).remoteStateFile,
+      '~/agent.json',
+    )
+    assert.equal(
+      resolveConfig({ remoteStateFile: '   ', remoteDshHome: '/srv/dsh/' }).remoteStateFile,
+      joinRemotePath('/srv/dsh/', 'waypoint-agent/agent.json'),
+    )
+    assert.equal(
+      resolveConfig({ remoteStateFile: '', remoteDshHome: '~' }).remoteStateFile,
+      '~/waypoint-agent/agent.json',
+    )
+    const input = ['provider-a']
+    const first = resolveConfig({ mirrorProviderIds: input })
+    const second = resolveConfig({ mirrorProviderIds: input })
+    assert.deepEqual(first.mirrorProviderIds, input)
+    assert.notEqual(first.mirrorProviderIds, input, 'the resolved array must be a copy')
+    assert.notEqual(first.mirrorProviderIds, second.mirrorProviderIds)
+    input.push('provider-b')
+    assert.deepEqual(first.mirrorProviderIds, ['provider-a'], 'later input mutation must not leak')
+    assert.deepEqual(resolveConfig({}).mirrorProviderIds, [])
+  })
+
+  it('rejects a wrong field type in both entry points by key', () => {
+    assert.throws(() => resolveConfig({ sshBinary: 42 } as never), /invalid sshBinary/)
+    assert.throws(() => resolveConfig({ reconnect: 'true' } as never), /invalid reconnect/)
+    assert.throws(() => resolveConfig({ mirrorProviderIds: [1] } as never), /invalid mirrorProviderIds/)
+    assert.throws(() => Config({ sshBinary: 42 } as never), /\$\.sshBinary/)
+    assert.throws(() => Config({ reconnect: 'true' } as never), /\$\.reconnect/)
+    assert.throws(() => Config({ mirrorProviderIds: [1] } as never), /\$\.mirrorProviderIds/)
+  })
+
+  function expectedResolverDefault(key: string): unknown {
+    switch (key) {
+      case 'stateDir':
+        return join(resolveDshHome(env), 'waypoint')
+      case 'sshConfigPath':
+        return null
+      case 'remoteStateFile':
+        return joinRemotePath(String(fields.remoteDshHome!.defaultValue), 'waypoint-agent/agent.json')
+      default:
+        return fields[key]!.defaultValue
+    }
+  }
 })
 
 describe('host store', () => {

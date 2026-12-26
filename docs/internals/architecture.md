@@ -168,7 +168,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 远端 dev server 端口 | `src/client/link-forwarding.ts`（点击）、`src/client/loopback-url.ts`（哪些地址算）、`publishPort` in `src/service.ts`、`host/ports/publish` in `src/host-api/`（[port-forwarding.md](port-forwarding.md)） |
 | 哪台机器持有模型 key | `#modelPathFor` in `src/service.ts`、`src/model/providers.ts`、`src/credentials/proxy.ts`（[operations.md](../usage/operations.md#7-模型的凭据落点)） |
 | 设置页行为 | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
-| 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](../usage/configuration.md)） |
+| 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_FIELDS`（[configuration.md](../usage/configuration.md)） |
 
 ## 7. 三条贯穿全局的取舍
 

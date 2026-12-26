@@ -1,6 +1,6 @@
 # 配置参考
 
-这页写给要改默认值、为某台主机放宽某个超时、或排障时想知道"这个数字从哪来"的运维与排障者。它回答一个问题：**每个配置键的默认值是什么、它控制什么、什么时候才该改它**。键名与默认值都是从 `packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 的 schema 直接核对出来的；两个 schema 才是权威，这页是它的中文说明。
+这页写给要改默认值、为某台主机放宽某个超时、或排障时想知道"这个数字从哪来"的运维与排障者。它回答一个问题：**每个配置键的默认值是什么、它控制什么、什么时候才该改它**。键名、默认值与取值范围都来自 `packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各自的 `CONFIG_FIELDS` 字段表；schema 与 `resolveConfig` 都由那张表生成，这页是它的中文说明。
 
 操作步骤见 [operations.md](operations.md)，凭据落在哪台机器的取舍见 [security.md](security.md)。
 
@@ -239,12 +239,12 @@ profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyM
 
 ## 5. 默认值从哪来
 
-`packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各有一个 `CONFIG_DEFAULTS`，分别是本地与远端默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它。同一个字面量写在两处正是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
+`packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各有一张 `CONFIG_FIELDS` 字段表，是本地与远端默认值、数值范围与枚举取值的**唯一**声明处。每个键在表里只出现一次，声明类型、默认值、约束与可选的规范化规则；Cordis Loader 的 schema 与 `resolveConfig` 都由这张表派生，两个入口不再各自维护一遍字面量。测试遍历表的全部键，对比 schema、`resolveConfig({})` 与表三者。
 
-模型来源不走 profile 配置：从未选过来源的主机回退到 `packages/local-plugin/src/hosts/types.ts` 的 `DEFAULT_MODEL_SOURCE`（`'proxy'`），profile 里不存在对应的“默认来源”键。
+数值超出单键范围的输入会被拒绝而不是钳制：schema 拒绝越界值与非数字，`resolveConfig` 还会拒绝 `NaN`、`±Infinity` 与非数字，并带键名抛错（schema 自身对 `NaN` 较宽松，加载路径经 `resolveConfig` 仍会拒绝）。枚举键同样在 schema 与 `resolveConfig` 两处拒绝列表之外的值。
 
-数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
+模型来源不走 profile 配置：从未选过来源的主机回退到 `packages/local-plugin/src/hosts/types.ts` 的 `DEFAULT_MODEL_SOURCE`（`'proxy'`），profile 里不存在对应的“默认来源”键；详见 §2.4。
 
-数字不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
+不按单键范围拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端（实现在远端 `terminal.ts`，不在配置层）；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，在 `resolveConfig` 里显式处理，不是单键范围。
 
 相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)

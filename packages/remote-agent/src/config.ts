@@ -5,6 +5,11 @@
  * the bearer token, the live port, and liveness metadata. The local plugin
  * discovers it over SSH before opening the tunnel.
  *
+ * Every key is declared once in {@link CONFIG_FIELDS}: its schema (type,
+ * bounds, default), the same default for `resolveConfig` to materialize, and
+ * its resolver. The Loader schema and `resolveConfig` both read that table, so
+ * a new key cannot reach one entry point without the other.
+ *
  * @module dsh-waypoint-agent/config
  */
 
@@ -12,25 +17,117 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 
-/** User-facing plugin config (all fields optional in the patch layer). */
-export interface Config {
+/** Context a field resolver needs beyond the field's own value. */
+interface ResolveContext {
+  readonly env: NodeJS.ProcessEnv
+}
+
+/** Supported field kinds; each builder fills the metadata its kind owns. */
+type FieldKind = 'string' | 'boolean' | 'number' | 'strings'
+
+/** One field: its schema, its default, and how `resolveConfig` validates and normalizes it. */
+interface Field<TInput, TOutput> {
+  readonly kind: FieldKind
+  readonly schema: z<TInput>
+  readonly defaultValue: TInput
+  /** Inclusive range for `number` fields; read by tests and kept out of hand-written copies. */
+  readonly min?: number
+  readonly max?: number
+  readonly resolve: (key: string, value: TInput, context: ResolveContext) => TOutput
+}
+
+/** String option: trim the input and/or fall back to the default when empty. */
+interface StringOptions {
+  readonly trim?: boolean
+  readonly fallbackOnEmpty?: boolean
+}
+
+function stringField(defaultValue: string, options: StringOptions = {}): Field<string, string> {
+  return {
+    kind: 'string',
+    schema: z.string().default(defaultValue),
+    defaultValue,
+    resolve: (key, value) => {
+      if (typeof value !== 'string') throw invalidType(key, value, 'a string')
+      let result = options.trim === true ? value.trim() : value
+      if (options.fallbackOnEmpty === true && result === '') result = defaultValue
+      return result
+    },
+  }
+}
+
+/** A string field whose normalized value has a narrower or wider output type. */
+function stringOutputField<TOutput>(
+  defaultValue: string,
+  normalize: (value: string, context: ResolveContext) => TOutput,
+): Field<string, TOutput> {
+  return {
+    kind: 'string',
+    schema: z.string().default(defaultValue),
+    defaultValue,
+    resolve: (key, value, context) => {
+      if (typeof value !== 'string') throw invalidType(key, value, 'a string')
+      return normalize(value, context)
+    },
+  }
+}
+
+function booleanField(defaultValue: boolean): Field<boolean, boolean> {
+  return {
+    kind: 'boolean',
+    schema: z.boolean().default(defaultValue),
+    defaultValue,
+    resolve: (key, value) => {
+      if (typeof value !== 'boolean') throw invalidType(key, value, 'a boolean')
+      return value
+    },
+  }
+}
+
+function numberField(defaultValue: number, min: number, max: number): Field<number, number> {
+  return {
+    kind: 'number',
+    schema: z.number().min(min).max(max).default(defaultValue),
+    defaultValue,
+    min,
+    max,
+    resolve: (key, value) => {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+        throw new Error(`invalid ${key}: ${String(value)} (expected a number between ${min} and ${max})`)
+      }
+      return value
+    },
+  }
+}
+
+function invalidType(key: string, value: unknown, expected: string): Error {
+  return new Error(`invalid ${key}: ${String(value)} (expected ${expected})`)
+}
+
+/**
+ * Every agent configuration key, declared once.
+ *
+ * Order is the schema and documentation order.
+ */
+export const CONFIG_FIELDS = {
   /** State file path; empty means `$DSH_HOME/waypoint-agent/agent.json`. */
-  readonly stateFile?: string
+  stateFile: stringOutputField('', (value, context) =>
+    resolveUserPath(value, resolveDshHome(context.env))),
   /** Fixed bearer token; empty means reuse or mint. */
-  readonly token?: string
+  token: stringField('', { trim: true }),
   /** Reject requests whose peer is not loopback. */
-  readonly loopbackOnly?: boolean
+  loopbackOnly: booleanField(true),
   /** Events returned by a snapshot when the caller does not ask for a size. */
-  readonly defaultSnapshotEvents?: number
+  defaultSnapshotEvents: numberField(500, 1, 10_000),
   /** Hard cap on a snapshot request. */
-  readonly maxSnapshotEvents?: number
+  maxSnapshotEvents: numberField(2_000, 1, 10_000),
   /** SSE heartbeat interval. */
-  readonly heartbeatMs?: number
+  heartbeatMs: numberField(15_000, 1_000, 300_000),
   /**
    * Git executable the read-only Git bridge runs, resolved in this host's
    * execution world. A bare name is looked up on the agent's PATH.
    */
-  readonly gitCommand?: string
+  gitCommand: stringField('git', { trim: true, fallbackOnEmpty: true }),
   /**
    * How long a bridged `ask_user_question` waits for the local UI. `0` — the
    * default — waits indefinitely.
@@ -46,14 +143,14 @@ export interface Config {
    * fails with `ASK_UNANSWERED`, a code distinct from cancellation, so the model
    * can tell "nobody replied in time" from "the user withdrew the question".
    */
-  readonly questionTimeoutMs?: number
+  questionTimeoutMs: numberField(0, 0, 86_400_000),
   /**
    * How long a remote terminal may sit without client input before it closes.
    * `0` disables the timeout. Only input resets the clock: an output-only stream
    * (a `tail -f`, a verbose build) must not keep a dormant shell alive forever,
    * and pressing Enter is the one thing a person can do to keep it.
    */
-  readonly terminalIdleTimeoutMs?: number
+  terminalIdleTimeoutMs: numberField(1_800_000, 0, 86_400_000),
   /**
    * How long a bridged approval waits before answering `unavailable`. `0` — the
    * default — waits indefinitely, matching `dsh-user-approval`.
@@ -62,87 +159,31 @@ export interface Config {
    * `unavailable` outcome: that means "no answerer was reachable" in DSH, which is
    * a different fact from "nobody replied yet", and one DSH never expresses.
    */
-  readonly approvalTimeoutMs?: number
+  approvalTimeoutMs: numberField(0, 0, 86_400_000),
 }
 
-/** Defaults the loader schema and `resolveConfig` must agree on. */
-export const CONFIG_DEFAULTS = {
-  stateFile: '',
-  token: '',
-  loopbackOnly: true,
-  defaultSnapshotEvents: 500,
-  maxSnapshotEvents: 2_000,
-  heartbeatMs: 15_000,
-  gitCommand: 'git',
-  questionTimeoutMs: 0,
-  terminalIdleTimeoutMs: 1_800_000,
-  approvalTimeoutMs: 0,
-} as const
+/** TypeScript sees each field's input type; consumers still see every key optional. */
+type InputOf<F> = F extends Field<infer I, any> ? I : never
 
-/** Numeric keys whose values are bounded; one authority for schema and resolveConfig. */
-type NumericConfigKey =
-  | 'defaultSnapshotEvents'
-  | 'maxSnapshotEvents'
-  | 'heartbeatMs'
-  | 'questionTimeoutMs'
-  | 'terminalIdleTimeoutMs'
-  | 'approvalTimeoutMs'
-
-/** Inclusive numeric ranges shared by the loader schema and `resolveConfig`. */
-export const CONFIG_BOUNDS = {
-  defaultSnapshotEvents: { min: 1, max: 10_000 },
-  maxSnapshotEvents: { min: 1, max: 10_000 },
-  heartbeatMs: { min: 1_000, max: 300_000 },
-  questionTimeoutMs: { min: 0, max: 86_400_000 },
-  terminalIdleTimeoutMs: { min: 0, max: 86_400_000 },
-  approvalTimeoutMs: { min: 0, max: 86_400_000 },
-} as const satisfies Record<NumericConfigKey, { readonly min: number; readonly max: number }>
-
-/** Schema validated by the Cordis Loader. */
-export const Config: z<Config> = z.object({
-  stateFile: z.string().default(CONFIG_DEFAULTS.stateFile),
-  token: z.string().default(CONFIG_DEFAULTS.token),
-  loopbackOnly: z.boolean().default(CONFIG_DEFAULTS.loopbackOnly),
-  defaultSnapshotEvents: z.number()
-    .min(CONFIG_BOUNDS.defaultSnapshotEvents.min)
-    .max(CONFIG_BOUNDS.defaultSnapshotEvents.max)
-    .default(CONFIG_DEFAULTS.defaultSnapshotEvents),
-  maxSnapshotEvents: z.number()
-    .min(CONFIG_BOUNDS.maxSnapshotEvents.min)
-    .max(CONFIG_BOUNDS.maxSnapshotEvents.max)
-    .default(CONFIG_DEFAULTS.maxSnapshotEvents),
-  heartbeatMs: z.number()
-    .min(CONFIG_BOUNDS.heartbeatMs.min)
-    .max(CONFIG_BOUNDS.heartbeatMs.max)
-    .default(CONFIG_DEFAULTS.heartbeatMs),
-  gitCommand: z.string().default(CONFIG_DEFAULTS.gitCommand),
-  questionTimeoutMs: z.number()
-    .min(CONFIG_BOUNDS.questionTimeoutMs.min)
-    .max(CONFIG_BOUNDS.questionTimeoutMs.max)
-    .default(CONFIG_DEFAULTS.questionTimeoutMs),
-  terminalIdleTimeoutMs: z.number()
-    .min(CONFIG_BOUNDS.terminalIdleTimeoutMs.min)
-    .max(CONFIG_BOUNDS.terminalIdleTimeoutMs.max)
-    .default(CONFIG_DEFAULTS.terminalIdleTimeoutMs),
-  approvalTimeoutMs: z.number()
-    .min(CONFIG_BOUNDS.approvalTimeoutMs.min)
-    .max(CONFIG_BOUNDS.approvalTimeoutMs.max)
-    .default(CONFIG_DEFAULTS.approvalTimeoutMs),
-})
+/** Raw agent config as the Loader or a direct caller supplies it. */
+export type Config = {
+  readonly [K in keyof typeof CONFIG_FIELDS]?: InputOf<(typeof CONFIG_FIELDS)[K]>
+}
 
 /** Config with every default materialized. */
-export interface ResolvedConfig {
-  readonly stateFile: string
-  readonly token: string
-  readonly loopbackOnly: boolean
-  readonly defaultSnapshotEvents: number
-  readonly maxSnapshotEvents: number
-  readonly heartbeatMs: number
-  readonly gitCommand: string
-  readonly questionTimeoutMs: number
-  readonly terminalIdleTimeoutMs: number
-  readonly approvalTimeoutMs: number
+export type ResolvedConfig = {
+  readonly [K in keyof typeof CONFIG_FIELDS]: ReturnType<(typeof CONFIG_FIELDS)[K]['resolve']>
 }
+
+/** Build the Loader schema from the field table. */
+function buildSchema(fields: Record<string, { readonly schema: z<any> }>): z<Config> {
+  const dict: Record<string, z<any>> = {}
+  for (const [key, field] of Object.entries(fields)) dict[key] = field.schema
+  return z.object(dict)
+}
+
+/** Schema validated by the Cordis Loader. */
+export const Config: z<Config> = buildSchema(CONFIG_FIELDS)
 
 /** DSH home: explicit `$DSH_HOME`, otherwise `~/.dsh`. */
 export function resolveDshHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -171,51 +212,29 @@ export function stateDirectory(stateFile: string): string {
   return dirname(stateFile)
 }
 
+/** Materialize every field from the table: default the absent, validate, then normalize. */
+function materialize(
+  fields: Record<string, Field<any, any>>,
+  raw: Record<string, unknown>,
+  context: ResolveContext,
+): { readonly [K in keyof typeof CONFIG_FIELDS]: ReturnType<(typeof CONFIG_FIELDS)[K]['resolve']> } {
+  const resolved: Record<string, unknown> = {}
+  for (const [key, field] of Object.entries(fields)) {
+    const input = raw[key] ?? field.defaultValue
+    resolved[key] = field.resolve(key, input, context)
+  }
+  // TypeScript cannot prove the loop covered every key; the table keys and the
+  // returned object's keys are the same `Object.entries` source.
+  return resolved as { readonly [K in keyof typeof CONFIG_FIELDS]: ReturnType<(typeof CONFIG_FIELDS)[K]['resolve']> }
+}
+
 /** Materialize defaults and resolve the state file. */
 export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
-  const maxSnapshotEvents = boundedNumber('maxSnapshotEvents', config.maxSnapshotEvents, CONFIG_DEFAULTS.maxSnapshotEvents)
-  const defaultSnapshotEvents = Math.min(
-    boundedNumber('defaultSnapshotEvents', config.defaultSnapshotEvents, CONFIG_DEFAULTS.defaultSnapshotEvents),
-    maxSnapshotEvents,
-  )
+  const resolved = materialize(CONFIG_FIELDS, config as Record<string, unknown>, { env })
   return {
-    stateFile: resolveUserPath(config.stateFile ?? CONFIG_DEFAULTS.stateFile, resolveDshHome(env)),
-    token: (config.token ?? CONFIG_DEFAULTS.token).trim(),
-    loopbackOnly: config.loopbackOnly ?? CONFIG_DEFAULTS.loopbackOnly,
-    defaultSnapshotEvents,
-    maxSnapshotEvents,
-    heartbeatMs: boundedNumber('heartbeatMs', config.heartbeatMs, CONFIG_DEFAULTS.heartbeatMs),
-    gitCommand: normalizeGitCommand(config.gitCommand ?? CONFIG_DEFAULTS.gitCommand),
-    questionTimeoutMs: boundedNumber(
-      'questionTimeoutMs',
-      config.questionTimeoutMs,
-      CONFIG_DEFAULTS.questionTimeoutMs,
-    ),
-    terminalIdleTimeoutMs: boundedNumber(
-      'terminalIdleTimeoutMs',
-      config.terminalIdleTimeoutMs,
-      CONFIG_DEFAULTS.terminalIdleTimeoutMs,
-    ),
-    approvalTimeoutMs: boundedNumber(
-      'approvalTimeoutMs',
-      config.approvalTimeoutMs,
-      CONFIG_DEFAULTS.approvalTimeoutMs,
-    ),
+    ...resolved,
+    // Relative rule, not a single-key bound: a default page size can never exceed
+    // the hard cap, even when both values pass their own ranges.
+    defaultSnapshotEvents: Math.min(resolved.defaultSnapshotEvents, resolved.maxSnapshotEvents),
   }
-}
-
-/** Trim the configured Git executable, falling back to the PATH name. */
-function normalizeGitCommand(value: string): string {
-  const trimmed = value.trim()
-  return trimmed === '' ? CONFIG_DEFAULTS.gitCommand : trimmed
-}
-
-/** Validate one numeric option against the same bounds its schema entry uses. */
-function boundedNumber(key: NumericConfigKey, value: unknown, fallback: number): number {
-  if (value === undefined || value === null) return fallback
-  const { min, max } = CONFIG_BOUNDS[key]
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
-    throw new Error(`invalid ${key}: ${String(value)} (expected a number between ${min} and ${max})`)
-  }
-  return value
 }

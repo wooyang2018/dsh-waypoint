@@ -15,8 +15,7 @@ import {
   tokensEqual,
 } from '../src/auth.ts'
 import {
-  CONFIG_BOUNDS,
-  CONFIG_DEFAULTS,
+  CONFIG_FIELDS,
   Config as RemoteAgentConfig,
   resolveConfig,
   resolveDshHome,
@@ -90,6 +89,16 @@ describe('auth', () => {
 })
 
 describe('config', () => {
+  interface FieldView {
+    readonly kind: string
+    readonly defaultValue: unknown
+    readonly min?: number
+    readonly max?: number
+    readonly values?: readonly string[]
+  }
+
+  const fields = CONFIG_FIELDS as unknown as Record<string, FieldView>
+
   it('honors DSH_HOME and expands tilde paths', () => {
     // DSH_HOME names a path on the machine running the agent, so its resolved
     // form follows that platform rather than a fixed POSIX spelling.
@@ -105,20 +114,30 @@ describe('config', () => {
     assert.equal(resolved.maxSnapshotEvents, 100)
   })
 
-  it('keeps the loader schema and resolveConfig on one set of defaults', () => {
+  it('keeps the loader schema and resolveConfig on every field of the one table', () => {
     const fromSchema = RemoteAgentConfig({} as never) as unknown as Record<string, unknown>
     const fromResolver = resolveConfig({}) as unknown as Record<string, unknown>
-    for (const key of Object.keys(CONFIG_DEFAULTS) as Array<keyof typeof CONFIG_DEFAULTS>) {
-      assert.equal(fromSchema[key], CONFIG_DEFAULTS[key], `schema default of ${key}`)
+    const keys = Object.keys(CONFIG_FIELDS)
+    assert.equal(keys.length, 10)
+    assert.deepEqual(Object.keys(fromSchema).sort(), [...keys].sort(), 'schema covers every field')
+    assert.deepEqual(Object.keys(fromResolver).sort(), [...keys].sort(), 'resolveConfig covers every field')
+    for (const key of keys) {
+      const field = fields[key]!
+      assert.deepEqual(fromSchema[key], field.defaultValue, `schema default of ${key}`)
       const expected = key === 'stateFile'
-        ? resolveUserPath(CONFIG_DEFAULTS.stateFile, resolveDshHome())
-        : CONFIG_DEFAULTS[key]
-      assert.equal(fromResolver[key], expected, `resolveConfig default of ${key}`)
+        ? resolveUserPath(String(field.defaultValue), resolveDshHome())
+        : field.defaultValue
+      assert.deepEqual(fromResolver[key], expected, `resolveConfig default of ${key}`)
     }
   })
 
-  it('rejects every numeric option outside its shared range or when non-numeric', () => {
-    for (const [key, { min, max }] of Object.entries(CONFIG_BOUNDS)) {
+  it('rejects every numeric option outside its table range in both entry points', () => {
+    for (const [key, field] of Object.entries(fields)) {
+      if (field.kind !== 'number') continue
+      const { min, max } = field
+      if (typeof min !== 'number' || typeof max !== 'number') {
+        assert.fail(`${key} must declare numeric bounds`)
+      }
       for (const bad of [min - 1, max + 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '1500']) {
         assert.throws(
           () => resolveConfig({ [key]: bad } as never),
@@ -126,21 +145,60 @@ describe('config', () => {
           `${key}=${String(bad)} must be refused`,
         )
       }
+      for (const bad of [min - 1, max + 1, '1500']) {
+        assert.throws(
+          () => RemoteAgentConfig({ [key]: bad } as never),
+          new RegExp(`\\$\\.${key}`),
+          `schema must refuse ${key}=${String(bad)}`,
+        )
+      }
       for (const good of [min, max, (min + max) / 2]) {
         const resolved = resolveConfig({ [key]: good } as never) as unknown as Record<string, unknown>
-        const expected = key === 'defaultSnapshotEvents' ? Math.min(good, CONFIG_DEFAULTS.maxSnapshotEvents) : good
+        const parsed = RemoteAgentConfig({ [key]: good } as never) as unknown as Record<string, unknown>
+        const expected = key === 'defaultSnapshotEvents'
+          ? Math.min(good, Number(fields.maxSnapshotEvents!.defaultValue))
+          : good
         assert.equal(resolved[key], expected, `${key}=${String(good)} must be accepted`)
+        assert.equal(parsed[key], good, `schema must accept ${key}=${String(good)}`)
       }
       for (const absent of [undefined, null]) {
         const resolved = resolveConfig({ [key]: absent } as never) as unknown as Record<string, unknown>
         assert.equal(
           resolved[key],
-          CONFIG_DEFAULTS[key as keyof typeof CONFIG_DEFAULTS],
+          expectedResolverDefault(key),
           `${key}=${String(absent)} falls back to its default`,
         )
       }
     }
   })
+
+  it('normalizes the state file, token, and git command from the table', () => {
+    const env = { DSH_HOME: '/srv/dsh' }
+    assert.equal(
+      resolveConfig({ stateFile: '~/agent/state.json' }, env).stateFile,
+      join(resolveDshHome(env), 'agent', 'state.json'),
+    )
+    assert.equal(
+      resolveConfig({}, env).stateFile,
+      join(resolveDshHome(env), 'waypoint-agent', 'agent.json'),
+    )
+    assert.equal(resolveConfig({ token: '  secret  ' }).token, 'secret')
+    assert.equal(resolveConfig({ gitCommand: '  /usr/bin/git  ' }).gitCommand, '/usr/bin/git')
+    assert.equal(resolveConfig({ gitCommand: '   ' }).gitCommand, fields.gitCommand!.defaultValue)
+  })
+
+  it('rejects a wrong field type in both entry points by key', () => {
+    assert.throws(() => resolveConfig({ token: 42 } as never), /invalid token/)
+    assert.throws(() => resolveConfig({ loopbackOnly: 'true' } as never), /invalid loopbackOnly/)
+    assert.throws(() => RemoteAgentConfig({ token: 42 } as never), /\$\.token/)
+    assert.throws(() => RemoteAgentConfig({ loopbackOnly: 'true' } as never), /\$\.loopbackOnly/)
+  })
+
+  function expectedResolverDefault(key: string): unknown {
+    return key === 'stateFile'
+      ? resolveUserPath(String(fields.stateFile!.defaultValue), resolveDshHome())
+      : fields[key]!.defaultValue
+  }
 })
 
 describe('state file', () => {
