@@ -19,6 +19,7 @@ import { SECURITY_SETTING_KEYS, type SecuritySettings } from '../security-settin
 import { uiForErrorCode } from '../messages.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
+  ArchivedSessionPort,
   ClientClaimPort,
   PathAttributionPort,
   SessionLaunchPort,
@@ -47,6 +48,7 @@ import {
  */
 type MirrorPorts =
   & WorkspaceMirrorPort
+  & ArchivedSessionPort
   & SessionLaunchPort
   & ClientClaimPort
   & PathAttributionPort
@@ -297,6 +299,25 @@ const HANDLERS: EndpointHandlers = {
     return service.sessions(
       requireStringField(body, 'hostId'),
       optionalStringField(body, 'workspaceId'),
+    )
+  },
+  'host/sessions/archived': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    const result = await service.archivedSessions(hostId)
+    return {
+      workspaces: result.workspaces.filter(workspace =>
+        mirrors?.isTestHidden(workspace.workspaceId, workspace.path) !== true),
+    }
+  },
+  'host/session/unarchive': async ({ mirrors, payload }) => {
+    const body = requireRecord(payload)
+    if (mirrors === undefined) {
+      throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    }
+    return await mirrors.unarchiveArchivedSession(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
     )
   },
   'host/session': ({ service, payload }) => {

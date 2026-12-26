@@ -30,6 +30,7 @@ import type {
   DeleteWorkspaceResult,
   ForkSessionResult,
   HostInfo,
+  ListArchivedSessionsResult,
   ListSessionsResult,
   RemoteSessionEventPage,
   ListWorkspacesResult,
@@ -316,6 +317,11 @@ export const isListWorkspacesResult = guardFromShape(SHAPES.ListWorkspacesResult
 export const isListSessionsResult = guardFromShape(SHAPES.ListSessionsResult) as (
   value: unknown,
 ) => value is ListSessionsResult
+
+/** Guard for the on-demand archived-sessions listing. */
+export const isListArchivedSessionsResult = guardFromShape(SHAPES.ListArchivedSessionsResult) as (
+  value: unknown,
+) => value is ListArchivedSessionsResult
 
 /** Guard for `session.snapshot`. */
 /**

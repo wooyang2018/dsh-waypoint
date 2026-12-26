@@ -24,6 +24,7 @@ import { localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import type { Translate } from './locale.ts'
+import { ArchivedSessionsSection } from './panel-archived-sessions.tsx'
 import { ArchivedIcon, SessionsIcon } from './panel-icons.tsx'
 import { WORKSPACE_DOT_CLASS, WORKSPACE_ROW_CLASS, WORKSPACE_STATE_CLASS, withClass } from './panel-classes.ts'
 import { showToast } from './toast.ts'
@@ -66,8 +67,8 @@ function workspaceNotice(
 /** What the last manual sync on this host reported. */
 interface SyncReport {
   readonly at: number
-  readonly addedWorkspaces: number
-  readonly addedSessions: number
+  readonly rebuiltWorkspaces: number
+  readonly rebuiltSessions: number
 }
 
 /**
@@ -92,6 +93,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   const [renameDraft, setRenameDraft] = useState('')
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
   const [pendingRestore, setPendingRestore] = useState<string | null>(null)
+  const [pendingSync, setPendingSync] = useState(false)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const [sync, setSync] = useState<SyncReport | undefined>(undefined)
   const loading = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
@@ -224,12 +226,16 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   }
 
   /**
-   * Reconcile this host now and say what the pass did.
+   * Rebuild every kept workspace mirror on this host, and say what the pass did.
    *
-   * The report carries the skipped counts on purpose: "added 0" is the honest answer
-   * for a host whose workspaces the user removed.
+   * Manual sync is restore-mirror for every remote workspace that is neither
+   * locally removed nor hidden: the host returns how many mirrors it rebuilt and
+   * how many top-level shadows it seeded, plus the removed/hidden skips. The
+   * caller has already confirmed that local drafts and view state will be
+   * discarded.
    */
   async function syncWorkspaces(): Promise<void> {
+    setPendingSync(false)
     await action(`sync:${host.id}`, async () => {
       const result = await api.syncHost(host.id)
       // The report is recorded before the page refreshes, not after it.
@@ -246,17 +252,15 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       // made the durable answer the slow one.
       setSync({
         at: Date.now(),
-        addedWorkspaces: result.addedWorkspaces,
-        addedSessions: result.addedSessions,
+        rebuiltWorkspaces: result.rebuiltWorkspaces,
+        rebuiltSessions: result.rebuiltSessions,
       })
       await Promise.all([load(), onHostChanged()])
       const skipped = result.skipped
       const parts = [
         fill(t, 'toast.synced', {
-          workspaces: String(result.workspaces),
-          addedWorkspaces: String(result.addedWorkspaces),
-          sessions: String(result.sessions),
-          addedSessions: String(result.addedSessions),
+          workspaces: String(result.rebuiltWorkspaces),
+          sessions: String(result.rebuiltSessions),
         }),
         skipped.removedWorkspaces + skipped.hiddenWorkspaces === 0
           ? ''
@@ -336,15 +340,16 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   /**
    * Start a session in one remote workspace and open its mirror.
    *
-   * A row that has not been mirrored yet has no local workspace to attach to, so the
-   * sync pass runs first: the sidebar row has to exist before a blank can be placed
-   * under it.
+   * A row that has not been mirrored yet has no local workspace to attach to, so
+   * that one workspace is rebuilt/mirrored first: the sidebar row has to exist
+   * before a blank can be placed under it. This must not call the host-wide manual
+   * sync, which would reset every kept workspace's shadows and drafts.
    */
   async function newSession(workspace: HostWorkspace): Promise<void> {
     await action(`session:${workspace.workspaceId}`, async () => {
       let localWorkspaceId = workspace.localWorkspaceId
       if (localWorkspaceId === undefined) {
-        await api.syncHost(host.id)
+        await api.restoreMirror(host.id, workspace.workspaceId)
         await load()
         const refreshed = await api.workspaces(host.id)
         localWorkspaceId = refreshed.workspaces.find(item => item.workspaceId === workspace.workspaceId)?.localWorkspaceId
@@ -386,6 +391,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   const notice = workspaceNotice(t, host, rows, failed)
 
   return (
+<>
 <section className="dshwp-group dshwp-workspaces">
   <div className="dshwp-group-head">
     <h4 className="dshwp-group-title">{t('settings.workspaces')}</h4>
@@ -397,20 +403,40 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       className="dshwp-button dshwp-button-small"
       title={t('settings.syncToLocalHint')}
       disabled={busy !== null || host.phase !== 'connected'}
-      onClick={() => { void syncWorkspaces() }}
+      onClick={() => { setPendingSync(true) }}
     >
       {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
     </button>
   </div>
+  {pendingSync && (
+    <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.syncToLocal')}>
+      <span>{t('settings.confirmSyncToLocal')}</span>
+      <button
+        type="button"
+        className="dshwp-button dshwp-button-small dshwp-button-danger"
+        disabled={busy !== null || host.phase !== 'connected'}
+        onClick={() => { void syncWorkspaces() }}
+      >
+        {t('settings.syncToLocalProceed')}
+      </button>
+      <button
+        type="button"
+        className="dshwp-button dshwp-button-small"
+        onClick={() => { setPendingSync(false) }}
+      >
+        {t('settings.cancel')}
+      </button>
+    </div>
+  )}
   {sync !== undefined && (
     <p className="dshwp-hint dshwp-sync-line">
       {fill(t, 'settings.lastSync', { time: clockTime(sync.at) })}
       {' · '}
-      {sync.addedWorkspaces + sync.addedSessions === 0
+      {sync.rebuiltWorkspaces === 0
         ? t('settings.lastSyncNothing')
-        : fill(t, 'settings.lastSyncAdded', {
-          workspaces: String(sync.addedWorkspaces),
-          sessions: String(sync.addedSessions),
+        : fill(t, 'settings.lastSyncRebuilt', {
+          workspaces: String(sync.rebuiltWorkspaces),
+          sessions: String(sync.rebuiltSessions),
         })}
     </p>
   )}
@@ -656,5 +682,13 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
         )}
   </div>
 </section>
+<ArchivedSessionsSection
+  api={api}
+  t={t}
+  host={host}
+  rows={rows}
+  onChanged={async () => { await Promise.all([load(), onHostChanged()]) }}
+/>
+</>
   )
 }

@@ -16,6 +16,7 @@ import type {
   AcceptedResult,
   CreateSessionResult,
   DeleteWorkspaceResult,
+  ListArchivedSessionsResult,
   ModelCatalogResult,
   PromptDeliveryMode,
   RemoteCommandExecuteResult,
@@ -63,6 +64,8 @@ export type HostApiEndpoint =
   | 'local/directory/list'
   | 'local/workspace/create'
   | 'host/sessions'
+  | 'host/sessions/archived'
+  | 'host/session/unarchive'
   | 'host/session'
   | 'host/session/create'
   | 'host/session/blank'
@@ -287,6 +290,19 @@ export interface WorkspacesResult {
  */
 export type MirrorWorkspaceState = 'active' | 'removed' | 'unmirrored'
 
+/** Whether the shadow behind an unarchived remote Session came back. */
+export type ArchivedShadowRebuild = 'rebuilt' | 'unavailable' | 'failed'
+
+/** Result of unarchiving one remote Session from the Settings archive browser. */
+export interface UnarchiveArchivedResult {
+  /** The remote unarchive succeeded; local failure cannot turn this into false. */
+  readonly unarchived: true
+  /** The local shadow id, present only when `rebuild === 'rebuilt'`. */
+  readonly localSessionId?: string
+  /** `unavailable` and `failed` both mean the remote call succeeded but no shadow exists now. */
+  readonly rebuild: ArchivedShadowRebuild
+}
+
 /**
  * What one manual reconciliation pass found.
  *
@@ -298,12 +314,12 @@ export type MirrorWorkspaceState = 'active' | 'removed' | 'unmirrored'
 export interface SyncHostResult {
   /** Workspaces the mirror holds for this host after the pass. */
   readonly workspaces: number
-  /** Workspaces the pass added. */
-  readonly addedWorkspaces: number
   /** Top-level mirrored Sessions after the pass. */
   readonly sessions: number
-  /** Top-level mirrored Sessions the pass added. */
-  readonly addedSessions: number
+  /** Kept workspaces whose local mirror this pass rebuilt from the remote. */
+  readonly rebuiltWorkspaces: number
+  /** Top-level shadows this pass newly seeded from remote snapshots. */
+  readonly rebuiltSessions: number
   readonly skipped: {
     /** Remote workspaces whose local mirror the user removed. */
     readonly removedWorkspaces: number
@@ -441,6 +457,9 @@ export interface HostApiPayloads {
   'local/directory/list': { path?: string }
   'local/workspace/create': { path: string; title?: string }
   'host/sessions': { hostId: string; workspaceId?: string }
+  'host/sessions/archived': { hostId: string }
+  /** `sessionId` is the REMOTE Session id in the host's archive set. */
+  'host/session/unarchive': { hostId: string; sessionId: string }
   'host/session': { hostId: string; sessionId: string; limit?: number }
   'host/session/create': { hostId: string; workspaceId?: string; cwd?: string; agentPreset?: string }
   'host/session/blank': { hostId: string; localWorkspaceId?: string; workspaceId?: string; agentPreset?: string }
@@ -536,6 +555,8 @@ export interface HostApiValues {
   'local/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/workspace/create': { workspaceId: string }
   'host/sessions': SessionsResult
+  'host/sessions/archived': ListArchivedSessionsResult
+  'host/session/unarchive': UnarchiveArchivedResult
   'host/session': SessionSnapshot
   'host/session/create': HostCreateSessionResult
   'host/session/open/claim': { localSessionId?: string; sourceSessionId?: string; notices?: readonly HostNotice[] }

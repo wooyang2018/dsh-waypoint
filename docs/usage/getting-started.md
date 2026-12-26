@@ -83,7 +83,7 @@ node scripts/dev/install-local.mjs
 
 失败了看哪页：
 
-- 行没出现。打开 **Settings → Remote development** 看那一行的状态点：**Pending**（待同步）点一下那个主机分组标题里的 **Sync to this machine**（同步到本地）；**Removed here**（本地已移除）走 `⋯` → **Restore mirror**（恢复镜像）。
+- 行没出现。打开 **Settings → Remote development** 看那一行的状态点：**Pending**（待同步）点一下那个主机分组标题里的 **Sync to this machine**（同步到本地），在内联确认里点 **Sync and rebuild**（同步并重建）；**Removed here**（本地已移除）走 `⋯` → **Restore mirror**（恢复镜像）。
 - 想搞清「同步 / 待同步 / 本地已移除」三态各是什么意思 → [workspaces.md](../internals/workspaces.md)。
 - 远端目录浏览器里看不到你想选的目录 → 那是权限问题，先在远端 shell 里 `ls` 一下同一路径。
 

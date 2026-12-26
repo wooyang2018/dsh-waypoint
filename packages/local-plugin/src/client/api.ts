@@ -8,6 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   AcceptedResult,
+  ListArchivedSessionsResult,
   ModelCatalogResult,
   PromptDeliveryMode,
   RemoteScheduleCreateRequest,
@@ -33,6 +34,7 @@ import {
   type RemoteHostsState,
   type SessionsResult,
   type SyncHostResult,
+  type UnarchiveArchivedResult,
   type ValidatedTarget,
   type WebUrlResult,
   type WorkspacesResult,
@@ -136,6 +138,10 @@ export interface HostsApi {
    * remote snapshots.
    */
   readonly restoreMirror: (hostId: string, workspaceId: string) => Promise<SyncHostResult>
+  /** List the host's archived Sessions by workspace, on demand. */
+  readonly archivedSessions: (hostId: string) => Promise<ListArchivedSessionsResult>
+  /** Unarchive one remote Session, then recreate its shadow when it is mirrorable. */
+  readonly unarchiveSession: (hostId: string, sessionId: string) => Promise<UnarchiveArchivedResult>
 
   // --- Model catalog (Settings page and the composer model menu) ---
   readonly modelCatalog: (hostId: string) => Promise<ModelCatalogResult>
@@ -277,7 +283,9 @@ export function createHostsApi(ctx: Context): HostsApi {
     createWorkspace: (hostId, input) => call('host/workspace/create', { hostId, ...input }),
     renameWorkspace: (hostId, workspaceId, title) => call('host/workspace/rename', { hostId, workspaceId, title }),
   deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
-  restoreMirror: (hostId, workspaceId) => call('host/workspace/restore-mirror', { hostId, workspaceId }),
+    restoreMirror: (hostId, workspaceId) => call('host/workspace/restore-mirror', { hostId, workspaceId }),
+    archivedSessions: hostId => call('host/sessions/archived', { hostId }),
+    unarchiveSession: (hostId, sessionId) => call('host/session/unarchive', { hostId, sessionId }),
     sessions: (hostId, workspaceId) => call('host/sessions', {
       hostId,
       ...workspaceId === undefined ? {} : { workspaceId },

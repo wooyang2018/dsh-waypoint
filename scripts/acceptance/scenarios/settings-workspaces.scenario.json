@@ -388,6 +388,19 @@
       }
     },
     {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "同步并重建",
+          "Sync and rebuild"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
       "verb": "ui.ensure",
       "args": {
         "target": {

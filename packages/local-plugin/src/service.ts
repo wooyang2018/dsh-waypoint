@@ -46,6 +46,7 @@ import {
   isTokenLengthAcceptable,
   MIN_TOKEN_LENGTH,
   type HostInfo,
+  type ListArchivedSessionsResult,
   type ListSessionsResult,
   type ModelCatalogResult,
   type PromptDeliveryMode,
@@ -1450,6 +1451,16 @@ export class RemoteHostsService {
         // answers a question about *mirrors*, not about this page of summaries.
         archivedSessionIds: result.archivedSessionIds,
       }
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /** List archived remote Sessions by workspace for Settings, on demand. */
+  async archivedSessions(id: string): Promise<ListArchivedSessionsResult> {
+    const client = await this.#requireClientSoon(id)
+    try {
+      return await client.listArchivedSessions()
     } catch (error) {
       throw this.#remoteFailure(id, error)
     }

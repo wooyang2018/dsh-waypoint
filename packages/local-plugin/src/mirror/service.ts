@@ -122,7 +122,7 @@ import {
   type ProjectionSource,
 } from './projections.ts'
 import type { HostPhase, HostView } from '../hosts/types.ts'
-import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
+import type { HostNotice, MirrorWorkspaceState, SyncHostResult, UnarchiveArchivedResult } from '../host-api/contract.ts'
 import type { ArchiveSupport, RemoteArchiveOutcome } from './contracts.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
@@ -276,18 +276,6 @@ function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | und
     workspaces: parsed.workspaces,
     testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
   }
-}
-
-/**
- * What one reconciliation pass declined to mirror, and why.
- *
- * The periodic pass ignores it; a manual pass hands it to the Settings page so a
- * report of "0 added" can explain itself. Every field is a decision the user (or
- * the test manifest) already made, never an error.
- */
-interface SyncPassStats {
-  removedWorkspaces: number
-  hiddenWorkspaces: number
 }
 
 /**
@@ -1629,14 +1617,20 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Reconcile one host immediately, on request.
+   * Rebuild this host's mirrors now, on request.
+   *
+   * Manual sync is restore-mirror for every kept remote workspace: a workspace
+   * that is not locally removed and not hidden by the test-visibility manifest
+   * loses its shadows and unsent drafts, then an incremental reconciliation
+   * re-seeds its active Sessions from remote snapshots. This never writes to the
+   * host and never consults the local archive set; the periodic pass keeps its
+   * incremental behaviour and only this entry point resets healthy shadows.
    *
    * Shares the chain with the periodic pass, so it never interleaves with one —
    * the workspace and Session creation below is check-then-act across several
-   * awaits, and two passes racing would each build their own local row. Counts are
-   * taken before and after *this* pass, which is what makes "added 0" trustworthy.
+   * awaits, and two passes racing would each build their own local row.
    * @param hostId - host to reconcile; it must be connected.
-   * @returns what the local projection holds now, and what this pass changed.
+   * @returns what the local projection holds now, what this pass rebuilt, and what it skipped.
    * @throws when the host is unknown, disconnected, or mirroring is switched off.
    */
   async syncHostNow(hostId: string): Promise<SyncHostResult> {
@@ -1660,8 +1654,9 @@ export class RemoteMirrorService {
         ui: { key: 'error.mirrorDisabled' },
       })
     }
-    const before = this.#mirrorCounts(hostId)
-    const skipped: SyncPassStats = { removedWorkspaces: 0, hiddenWorkspaces: 0 }
+    const skipped = { removedWorkspaces: 0, hiddenWorkspaces: 0 }
+    let rebuiltWorkspaces = 0
+    let rebuiltSessions = 0
     await this.#enqueueSync(async () => {
       // Read again inside the chain: the host may have dropped since the click.
       const current = this.#hosts.list().find(item => item.id === hostId)
@@ -1669,14 +1664,49 @@ export class RemoteMirrorService {
         throw hostNotConnectedError()
       }
       this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
-      await this.#syncHost(current, skipped)
+      const workspaces = await this.#hosts.workspaces(hostId)
+      const kept: RemoteWorkspace[] = []
+      for (const workspace of workspaces) {
+        if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) {
+          skipped.hiddenWorkspaces += 1
+          continue
+        }
+        if (this.isWorkspaceRemoved(hostId, workspace.workspaceId, workspace.path)) {
+          skipped.removedWorkspaces += 1
+          continue
+        }
+        kept.push(workspace)
+      }
+      const before = new Set(Object.values(this.#sessionRows).map(record => record.localSessionId))
+      for (const workspace of kept) {
+        try {
+          await this.#restoreWorkspaceBinding(hostId, workspace)
+        } catch (error) {
+          this.#log.warn(
+            'dsh-waypoint: could not rebuild workspace mirror %s on %s: %s',
+            workspace.workspaceId,
+            hostId,
+            String(error),
+          )
+        }
+      }
+      await this.#syncHost(current)
+      const anchors = new Set<string>()
+      for (const workspace of kept) {
+        const record = this.#workspaceRows[key(hostId, workspace.workspaceId)]
+        if (record === undefined || record.removed === true || record.localWorkspaceId === undefined) continue
+        if (this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) continue
+        rebuiltWorkspaces += 1
+        anchors.add(record.anchor)
+      }
+      rebuiltSessions = this.#newTopLevelShadows(hostId, anchors, before)
     })
     const after = this.#mirrorCounts(hostId)
     return {
       workspaces: after.workspaces,
-      addedWorkspaces: after.workspaces - before.workspaces,
       sessions: after.sessions,
-      addedSessions: after.sessions - before.sessions,
+      rebuiltWorkspaces,
+      rebuiltSessions,
       skipped: { ...skipped },
     }
   }
@@ -1804,6 +1834,24 @@ export class RemoteMirrorService {
       sessions += 1
     }
     return { workspaces, sessions }
+  }
+
+  /**
+   * Count top-level shadows this operation created inside the rebuilt anchors.
+   *
+   * A manual rebuild mints a new local id for every shadow it recreates, so
+   * "before" is the set of local ids that existed before the reset. Shadows in
+   * anchors that were not rebuilt are not part of this pass's report.
+   */
+  #newTopLevelShadows(hostId: string, anchors: ReadonlySet<string>, before: ReadonlySet<string>): number {
+    let created = 0
+    for (const record of Object.values(this.#sessionRows)) {
+      if (record.hostId !== hostId || record.parentSessionId !== undefined) continue
+      if (!anchors.has(record.anchor) || before.has(record.localSessionId)) continue
+      if (this.#sessions.get(record.localSessionId as SessionId) === undefined) continue
+      created += 1
+    }
+    return created
   }
 
   /** Drop shadow records whose live Session has disappeared from DSH's store. */
@@ -2504,8 +2552,9 @@ export class RemoteMirrorService {
    * Never writes to the host: no workspace create/delete, no session archive or
    * unarchive, no cancel. It clears a local tombstone, reuses the workspace's
    * anchor (also when the host minted a new registration id for the same path),
-   * deletes every local shadow and unsent draft of that workspace, then runs a
-   * sync so the remote-active Sessions are seeded fresh from their snapshots.
+   * deletes every local shadow and unsent draft of that workspace, then runs an
+   * incremental reconciliation so the remote-active Sessions are seeded fresh from
+   * their snapshots. Healthy shadows in other workspaces keep their local ids.
    * Remote-archived Sessions stay absent, and a running remote turn is not
    * affected — the new shadow will follow it from the snapshot.
    */
@@ -2526,8 +2575,30 @@ export class RemoteMirrorService {
         retryable: false,
       })
     }
-    await this.#restoreWorkspaceBinding(hostId, remote)
-    return await this.syncHostNow(hostId)
+    let rebuiltWorkspaces = 0
+    let rebuiltSessions = 0
+    await this.#enqueueSync(async () => {
+      const current = this.#hosts.list().find(item => item.id === hostId)
+      if (current === undefined || current.phase !== 'connected') throw hostNotConnectedError()
+      this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
+      const before = new Set(Object.values(this.#sessionRows).map(record => record.localSessionId))
+      await this.#restoreWorkspaceBinding(hostId, remote)
+      await this.#syncHost(current)
+      const record = this.#workspaceRows[key(hostId, remote.workspaceId)]
+      if (record !== undefined && record.removed !== true && record.localWorkspaceId !== undefined
+        && this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) !== undefined) {
+        rebuiltWorkspaces = 1
+        rebuiltSessions = this.#newTopLevelShadows(hostId, new Set([record.anchor]), before)
+      }
+    })
+    const after = this.#mirrorCounts(hostId)
+    return {
+      workspaces: after.workspaces,
+      sessions: after.sessions,
+      rebuiltWorkspaces,
+      rebuiltSessions,
+      skipped: { removedWorkspaces: 0, hiddenWorkspaces: 0 },
+    }
   }
 
   async #deleteShadowsAtAnchor(hostId: string, anchor: string): Promise<void> {
@@ -4329,7 +4400,7 @@ export class RemoteMirrorService {
     this.#questions.ensureStream(host)
   }
 
-  async #syncHost(host: HostView, stats?: SyncPassStats): Promise<void> {
+  async #syncHost(host: HostView): Promise<void> {
     // `#maybeRetire`, not the predicate: this pass is already walking the catalog
     // and is the place a removal should be persisted from. `#workspaceRemoved` is
     // read all over the read-only surface (Settings, the sidebar, routing), and a
@@ -4359,7 +4430,6 @@ export class RemoteMirrorService {
     const byId = new Map<string, { workspace: Workspace; anchor: string }>()
     for (const workspace of workspaces) {
       if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) {
-        if (stats !== undefined) stats.hiddenWorkspaces += 1
         continue
       }
       let local: Workspace | undefined
@@ -4380,11 +4450,8 @@ export class RemoteMirrorService {
         continue
       }
       if (local === undefined) {
-        // Removed locally: the row must stay gone, and saying so is what turns a
-        // silent "0 added" into an actionable state in the Settings list.
-        if (stats !== undefined && this.isWorkspaceRemoved(host.id, workspace.workspaceId, workspace.path)) {
-          stats.removedWorkspaces += 1
-        }
+        // Removed locally: the row stays gone. Manual sync counts this skip
+        // itself before resetting the kept workspaces.
         continue
       }
       byId.set(workspace.workspaceId, { workspace: local, anchor: this.#anchorFor(local) })
@@ -6032,6 +6099,51 @@ export class RemoteMirrorService {
     // archive state: delete it rather than hiding it in DSH's local archive set.
     await this.#deleteShadow(localSessionId)
     return { kind: 'archived', remoteSessionId: target.remoteSessionId }
+  }
+
+  /**
+   * Unarchive one remote Session from the Settings archive browser and rebuild its shadow.
+   *
+   * The remote call is the only write. A success is reported as such even when
+   * the local shadow cannot be recreated, because the host has already moved the
+   * Session out of its archive set; `rebuild` says what happened locally and the
+   * next reconciliation can retry an `unavailable` or `failed` shadow. No local
+   * archive registry method is involved: shadows are projections, not a second
+   * archive state.
+   */
+  async unarchiveArchivedSession(hostId: string, remoteSessionId: string): Promise<UnarchiveArchivedResult> {
+    const host = this.#hosts.list().find(item => item.id === hostId)
+    if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
+    if (host.phase !== 'connected') throw hostNotConnectedError()
+    if (!this.#config.mirrorRemote) {
+      throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
+        retryable: false,
+        ui: { key: 'error.mirrorDisabled' },
+      })
+    }
+    const support = this.archiveSupport(hostId)
+    if (support === 'not-connected') throw hostNotConnectedError()
+    if (support === 'unsupported') {
+      throw new LocalError('mirror/unsupported', `the remote host cannot unarchive a Session, so "${remoteSessionId}" stays archived`, {
+        retryable: false,
+        details: { hostId, remoteSessionId },
+        ui: { key: 'error.remoteArchiveUnsupported' },
+      })
+    }
+    await this.#hosts.unarchiveSession(hostId, remoteSessionId)
+    try {
+      const localSessionId = await this.ensureRemoteSession(hostId, remoteSessionId)
+      if (localSessionId === undefined) return { unarchived: true, rebuild: 'unavailable' }
+      return { unarchived: true, localSessionId, rebuild: 'rebuilt' }
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: remote Session %s was unarchived on %s, but its shadow could not be rebuilt: %s',
+        remoteSessionId,
+        hostId,
+        String(error),
+      )
+      return { unarchived: true, rebuild: 'failed' }
+    }
   }
 
   /**

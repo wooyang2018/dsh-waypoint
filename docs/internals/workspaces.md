@@ -32,14 +32,16 @@ this.#state.workspaces[ref] = {
 
 创建是跨好几个 `await` 的「先查后写」，所以按 `hostId:remoteSessionId` 用一张单飞表合并——否则周期同步和按需创建会各自建出自己的一份本地会话（`#ensureMirror`、`singleFlight` in `packages/local-plugin/src/mirror/inflight.ts`）。pass 本身串在一条 promise 链上，所以周期节拍与手动 **Sync to this machine**（同步到本机）永远不会交错。
 
-手动同步就是同一次 pass 加一份报告。`syncHostNow` 的返回类型是 `SyncHostResult`（`packages/local-plugin/src/host-api/contract.ts`，实现在 `packages/local-plugin/src/mirror/service.ts`）：
+**手动同步是另一种语义。** 设置页的 **Sync to this machine** 调 `syncHostNow`，它对每个**保留工作区**（远端仍注册、没有本地 `removed` 墓碑、也不被测试可见性清单隐藏）执行一次恢复镜像：清掉该工作区当前全部影子与未发送草稿、复用或建立绑定，然后跑一趟增量 `#syncHost` 从远端快照重建活动会话。被跳过的只有本地已移除与测试隐藏的工作区；本地归档集合不作为跳过依据，也不存在 `archivedSessions` 计数。自动周期对账仍只做增量增删，不重置健康影子——否则每 6 秒都会换掉所有本地会话 id。
+
+`syncHostNow` 的返回类型是 `SyncHostResult`（`packages/local-plugin/src/host-api/contract.ts`，实现在 `packages/local-plugin/src/mirror/service.ts`）：
 
 ```ts
 export interface SyncHostResult {
-  readonly workspaces: number          // pass 之后这个主机的工作区数
-  readonly addedWorkspaces: number
-  readonly sessions: number            // pass 之后顶层镜像会话数
-  readonly addedSessions: number
+  readonly workspaces: number          // 同步后仍镜像的保留工作区数
+  readonly sessions: number            // 同步后顶层镜像会话数
+  readonly rebuiltWorkspaces: number   // 本次成功重建的保留工作区数
+  readonly rebuiltSessions: number     // 本次从远端快照新建的顶层影子数
   readonly skipped: {
     readonly removedWorkspaces: number  // 用户删掉本地镜像的工作区
     readonly hiddenWorkspaces: number   // 被测试可见性清单挡掉的工作区
@@ -47,11 +49,11 @@ export interface SyncHostResult {
 }
 ```
 
-**`removedWorkspaces` / `hiddenWorkspaces` 两个计数在 `skipped` 里面，不在顶层**；而且它们来自 `SyncPassStats` —— 那是 `packages/local-plugin/src/mirror/service.ts` 定义的一个**私有**接口，只是 pass 内部累加用的形状，不是公开返回值。没有 `archivedSessions`：远端归档集合是权威，归档的会话根本不进入镜像，已有影子会被直接删除，不是"被跳过"的用户决定。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 是不出声的——一次什么都没加的 pass，和一次根本没跑过的 pass 长得一模一样，这就是那个按钮存在的理由。
+**`removedWorkspaces` / `hiddenWorkspaces` 两个计数在 `skipped` 里面，不在顶层**，由 `syncHostNow` 在重置之前按 `isWorkspaceRemoved` 与 `isTestHidden` 分类得到。没有 `archivedSessions`，也没有 `addedWorkspaces` / `addedSessions`：一次全量重建之后净增没有意义，报告改用 `rebuiltWorkspaces` / `rebuiltSessions`。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 不出声。
 
 `skipped` 不是装饰：一次「加了 0 个」如果不说明为什么，用户就没法区分「健康的没有新东西」和「顽固的已移除」。
 
-一次失败不会沉掉一整个主机：`#syncHost` 接住某一个 `#ensureWorkspace` 或某一个 `#mirrorOne` 的 rejection 后继续跑，每个 pass 记一行日志，而不是每次重试记一行。
+一次失败不会沉掉一整个主机：`#syncHost` 接住某一个 `#ensureWorkspace` 或某一个 `#mirrorOne` 的 rejection 后继续跑，每个 pass 记一行日志，而不是每次重试记一行。手动同步在清影子阶段也按工作区隔离失败：一个工作区绑定失败只记 warn，其余工作区继续重建，失败工作区不计入 `rebuiltWorkspaces`。
 
 ## 3. 哪些会话被镜像，哪些不被镜像
 
@@ -77,7 +79,7 @@ export interface SyncHostResult {
 
 在主机上删掉注册会保留目录与所有会话日志，并把那些会话在那边挪进 Ungrouped。既然无归属会话不被镜像，同步看到远端工作区注册消失时（或设置页 **Delete** 调用 `remoteWorkspaceGone` 时）会把本地镜像整个忘掉：该锚点下的全部影子被删除，本地工作区行通过内部路径删除，绑定记录也一起删掉，**不写 `removed` 墓碑**。因此之后在远端用同一路径重新注册工作区，下一趟同步会自动重新镜像，不需要本地显式恢复。
 
-**Restore mirror 是纯本地操作。** `restoreWorkspaceMirror(hostId, workspaceId)` 先校验主机 `connected` 且远端工作区仍在远端列表里，然后清墓碑/按路径重绑新远端 id、复用锚点、必要时重建本地 workspace 行；它删除该工作区当前的全部影子与未发送草稿，再调用 `syncHostNow` 从远端快照重新 seed。它不写远端工作区、不归档或取消归档、不取消远端会话：远端已归档的会话保持不出现，远端正在运行的轮次继续，新影子按快照跟随。它不复用旧本地日志或旧本地身份——远端快照是唯一历史来源。
+**Restore mirror 是纯本地、单工作区的操作。** `restoreWorkspaceMirror(hostId, workspaceId)` 先校验主机 `connected` 且远端工作区仍在远端列表里，然后清墓碑/按路径重绑新远端 id、复用锚点、必要时重建本地 workspace 行；它只删除**该工作区**当前的全部影子与未发送草稿，再跑增量 `#syncHost` 从远端快照重新 seed，同一主机其他工作区的健康影子与本地 id 保持不变。它不调用全量 `syncHostNow`，不写远端工作区、不归档或取消归档、不取消远端会话：远端已归档的会话保持不出现，远端正在运行的轮次继续，新影子按快照跟随。它不复用旧本地日志或旧本地身份——远端快照是唯一历史来源。
 
 工作区的身份就是 `(hostId, remoteWorkspaceId)` 这一对。
 
