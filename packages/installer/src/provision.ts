@@ -33,6 +33,8 @@ export interface RemotePackagePathOptions {
   readonly dshHome: string
   readonly sshBinary: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  /** Upper bound for the directory probe; defaults to 30 000 ms. */
+  readonly timeoutMs?: number
   readonly verbose?: boolean
 }
 
@@ -109,7 +111,7 @@ export async function prepareRemoteAgentPackagePath(options: RemotePackagePathOp
   const probe = await runRemote(options.target, preparePackageDirectoryCommand(options.dshHome), {
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
-    timeoutMs: 30_000,
+    timeoutMs: options.timeoutMs ?? 30_000,
     verbose: options.verbose ?? false,
     echoStdout: false,
   })
@@ -124,13 +126,23 @@ export async function prepareRemoteAgentPackagePath(options: RemotePackagePathOp
 export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Promise<ProvisionRemoteResult> {
   const target = parseTarget(options.target)
   await access(options.agentTarballPath)
-  const timeoutMs = Math.max(options.timeoutMs ?? 600_000, 600_000)
+  // One budget covers prepare + upload + bootstrap. Each step takes the smaller
+  // of its own cap and what remains, so a caller-supplied timeout is honoured
+  // verbatim (no 600 s floor) and the steps cannot add up past it.
+  const budgetMs = options.timeoutMs ?? 600_000
+  const deadline = Date.now() + budgetMs
+  const remainingOrThrow = (): number => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new Error(`remote install timed out after ${String(budgetMs)}ms`)
+    return remaining
+  }
 
   const remoteTarball = await prepareRemoteAgentPackagePath({
     target,
     dshHome: options.dshHome,
     sshBinary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
+    timeoutMs: Math.min(30_000, remainingOrThrow()),
     verbose: options.verbose,
   })
 
@@ -139,7 +151,7 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     verbose: options.verbose ?? false,
-    timeoutMs: 60_000,
+    timeoutMs: Math.min(60_000, remainingOrThrow()),
   })
   options.onProgress?.('dsh-waypoint: agent package uploaded')
   const script = renderBootstrapScript({
@@ -153,7 +165,7 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
   const result = await runRemoteScript(target, script, {
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
-    timeoutMs,
+    timeoutMs: remainingOrThrow(),
     verbose: options.verbose ?? false,
     onOutput: emitLines,
   })

@@ -30,7 +30,7 @@ sequenceDiagram
         P->>SSH: ssh stdin 上传 agent tgz → <remoteDshHome>/waypoint-agent/agent-package.tgz
         P->>SSH: bash -s < bootstrap
         SSH->>A: 装 pnpm 与 @deepseek-ai/dsh + dsh plugin add + 启动 dsh web
-        P->>SSH: 等 agent.json 报出一个活着的 pid（≤120s）
+        P->>SSH: 等 agent.json 报出一个活着的 pid（与安装共用 provisionTimeoutMs 预算）
     end
     S->>SSH: ssh -N -L <dedicated 127/8 host>:p:127.0.0.1:remotePort
     S->>A: GET /health（Bearer token）
@@ -38,7 +38,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/stopped`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`ensureInstalled` 全程只有一个截止时刻：`provisionTimeoutMs`（默认 600 000 ms，`packages/local-plugin/src/config.ts`）从进入 `ensureInstalled` 开始计时，基线发现、手装 profile 探测、目录准备、上传、bootstrap 脚本与 `#waitForAgent` 的轮询都取「剩余预算」与各自原有上限的较小值（`remainingBudgetMs` in `packages/local-plugin/src/remote/provisioner.ts`）。installer 不再把调用方传入的超时抬到 600 s 下限，等待超时文案也显示配置的秒数。慢主机需要按 [configuration.md](../usage/configuration.md) 调大这个键。重启路径不受它管辖：重启脚本里另有一个 60 s 的等待，重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/stopped`）——这是**真的第二个等待**，最坏是 150 s，和安装预算是两回事。
 
 ## 2. 发现：只读一个文件
 
