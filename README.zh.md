@@ -282,7 +282,7 @@ node scripts/dev/install-local.mjs --profile web
 | **安装中**一直不结束 / 卡片停在**仍在等待远端 DSH Web…** | 先查 `ssh -o BatchMode=yes my-host true`。部署通过你的 shell 发现 Node.js，且从不自己装，所以缺 Node.js 或版本过低会以明确消息中止。用 `⋯` → **安装远端 Node.js**，再**重装远端 Agent** |
 | 刚切完**模型来源**模型调用就失败 | 切换会重启远端 DSH，等**已连接**。代理返回 404 表示 `credentialProxyUpstream` 必须是 `https://api.deepseek.com/anthropic` |
 | 原生会话没有回复 | 看主机行的**本地代理 / 远端直连**状态；本地代理需要本机 `DEEPSEEK_API_KEY`，远端直连需要远端自己的凭据 |
-| 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
+| 远端终端打开的是本地 shell | 本地会话本该如此；远端会话使用远端 DSH 原生终端（标题由远端分配）。若**镜像**会话拿到本地 shell，说明连上的是不支持 `terminal.native` 的旧 agent——更新/重装它 |
 | 远端重启后主机不再重连 | 一段故障持续超过 `reconnectWindowMs`（默认两分钟，按一次重启加冷启动来定）后自动重连停止。此时卡片显示**等待主机**，低频探测仍在盯着它，主机回来自动接上；点**连接**则立刻再试一次，重启更慢的主机把 `reconnectWindowMs` 调大（`0` = 永不放弃） |
 | 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
 | 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。见 [docs/usage/operations.md](docs/usage/operations.md) 的故障排查表 |

@@ -131,7 +131,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected`。**它跑在自己的一次性远端 home 上**（`remoteDshHome` 指到 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署）：每台可达测试主机上的生产 `~/.dsh` 都由一个桌面客户端管着，它在故障杀掉 agent 之后立刻按自己的 bundle 重连，故障场景在那上面测不了重启 |
 | `host-restart-graceful` | `host` | 同一个恢复走**优雅停机**这条路：`SIGTERM` 后 agent 不再改写状态文件，记录仍指向已死的 pid；宿主机探针报告 `not-running`（pid-dead），插件**重启**远端而不是当成没装过而重装。`agentVersionUnchanged` 与 `pidChanged` 一起断言：进程换了、构建没换。同样跑在自己的一次性 home 上 |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
-| `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
+| `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：原生的终端帧由远端控制器提供，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
 | `session-archive-refused` | `ui` | 断连时按 `Ctrl+Alt+A`：那句「远端会话没能归档」到达页面（`ui.text` + `includePortals`，因为它是一条 portal 里的 toast），而那一行**没有变**（`ui.count` 的 `stableFor`）；`host.connect` 之后同一个动作成功，`session.list` 里那一条消失。失败那一半用**真实断连**造，不用注入一条会失败的路由——理由见[open-items.md](open-items.md#验收覆盖的缺口)。它也钉住了「拒绝之后 `session.list` 仍列着它」，即那次失败**没有**打到远端 |
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
@@ -258,7 +258,7 @@ verb 住在五个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 |---|---|---|
 | 那一行是不是绿的、有没有错误文本？ | `.dshwp-host-row` 数 1、`.dshwp-host-error` 数 0、`state` 报 `connected` | `ui.count`、`state.view` |
 | 模型菜单里是不是远端模型？ | `[role="menuitemradio"]` 出现且文本含 provider 名 | `ui.wait` + `ui.text` |
-| 终端是不是远端的 shell？ | 面板文本含远端路径，标题含 `Remote · ` | `ui.text` |
+| 终端是不是远端的 shell？ | 面板文本含远端路径（`pwd` 的输出） | `ui.text` |
 | 重复发布是不是同一个端口？ | `sameAsPrevious`（`forward.publish` 一直在算，只是没人读） | `forward.publish` |
 | 带修饰键的投递有没有被丢掉？ | 渲染进程的 `Page.frameRequestedNavigation` 请示了带 token 的地址，且页面没有跟过去 | `ui.open-web-ui` 的 CDP 观测（不启动浏览器） |
 
