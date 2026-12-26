@@ -75,6 +75,22 @@ async function fixture() {
 }
 
 describe('model source switch', () => {
+  it('records an explicit source at add time and defaults an unchosen host to proxy', async () => {
+    const { service } = await fixture()
+    try {
+      const chosen = await service.add({
+        sshTarget: 'user@127.0.0.1:2',
+        autoConnect: false,
+        modelSource: 'direct',
+      })
+      assert.equal(service.view(chosen.id).modelSource, 'direct')
+      const unchosen = await service.add({ sshTarget: 'user@127.0.0.1:3', autoConnect: false })
+      assert.equal(service.view(unchosen.id).modelSource, 'proxy')
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('restarts the remote instead of reinstalling it', async () => {
     const { service, host, calls } = await fixture()
     try {
@@ -92,14 +108,16 @@ describe('model source switch', () => {
     }
   })
 
-  it('applies the local key again when the host goes back to direct', async () => {
+  it('writes no local model environment when the host goes back to direct', async () => {
     const { service, host, calls } = await fixture()
     try {
       await assert.rejects(service.setModelSource(host.id, 'proxy'))
       await assert.rejects(service.setModelSource(host.id, 'direct'))
       assert.deepEqual(calls.map(call => call.kind), ['restart', 'restart'])
-      assert.equal(calls[1]?.options.modelBaseUrl, 'https://api.deepseek.com/anthropic')
-      assert.equal(calls[1]?.options.modelApiKey, 'sk-local-test')
+      const directRestart = calls[1]?.options ?? {}
+      assert.equal('modelBaseUrl' in directRestart, false, 'direct must not send a local model endpoint')
+      assert.equal('modelApiKey' in directRestart, false, 'direct must not send the local key')
+      assert.equal('modelRoutes' in directRestart, false, 'direct must not publish the local provider overlay')
       assert.equal(service.view(host.id).modelSource, 'direct')
     } finally {
       await service.dispose()
@@ -160,7 +178,35 @@ describe('model source switch', () => {
       const host = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
       await assert.rejects(service.setModelSource(host.id, 'proxy'), /DEEPSEEK_API_KEY/u)
       assert.equal(fake.calls.length, 0, 'nothing may reach the host without a key to forward')
-      assert.equal(service.view(host.id).modelSource, 'direct')
+      assert.equal(service.view(host.id).modelSource, 'proxy', 'an unchosen host still uses the hardcoded proxy default')
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('refuses to connect an unchosen host on the default proxy when this machine has no local key', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dshwp-model-switch-'))
+    temporary.push(home)
+    const config = resolveConfig(
+      { stateDir: join(home, 'waypoint'), sshConfigPath: join(home, 'ssh-config'), autoProvision: false },
+      { DSH_HOME: home },
+    )
+    const fake = fakeProvisioner()
+    const service = new RemoteHostsService(fakeContext(), config, {
+      localDshVersion: '0.3.0-rc.2',
+      resolveModelKey: async () => undefined,
+      provisioner: fake.provisioner,
+    })
+    try {
+      await service.start()
+      const host = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
+      assert.equal(service.view(host.id).modelSource, 'proxy')
+      await assert.rejects(
+        service.connect(host.id),
+        (error: { code?: string; ui?: { key?: string } }) =>
+          error.code === 'agent/unavailable' && error.ui?.key === 'error.modelKeyMissing',
+      )
+      assert.equal(fake.calls.length, 0, 'nothing may reach the host without a key to forward')
     } finally {
       await service.dispose()
     }

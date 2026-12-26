@@ -218,7 +218,7 @@ function harness(options: {
           security: async () => ({
             settings: { allowPortForwarding: options.allowPortForwarding, allowRemoteTerminal: true, allowLocalModelCredentials: true },
             effective: { allowPortForwarding: options.allowPortForwarding, allowRemoteTerminal: true, allowLocalModelCredentials: true },
-            locked: { allowPortForwarding: false, allowLocalModelKeyCopy: false },
+            locked: { allowPortForwarding: false },
           }),
         },
   }

@@ -67,7 +67,6 @@ const host = {
   agentOutdated: false,
   hasToken: true,
   modelProxy: false,
-  modelDirect: true,
   remoteAgentPort: 1,
   localPort: 2,
   workspaceCount: 1,

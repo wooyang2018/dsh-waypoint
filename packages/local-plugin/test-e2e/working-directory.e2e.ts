@@ -141,10 +141,6 @@ async function main(): Promise<void> {
     autoProvision: true,
     reconnect: false,
     connectTimeoutMs: 20_000,
-    // No model environment travels with this provisioning: a test must not
-    // rewrite the host's provider configuration.
-    credentialProxy: false,
-    copyModelKey: false,
     // The documented isolated variant: a throwaway global npm prefix and DSH
     // home under /tmp, started with nohup. A host the desktop app manages must
     // not be touched — the app re-pushes its own agent on every connection, and
@@ -165,7 +161,14 @@ async function main(): Promise<void> {
   cleanup.push(() => remoteBash(`rmdir ${DIR} 2>/dev/null || true`).then(() => {}))
 
   await service.start()
-  const added = await service.add({ sshTarget, label: 'e2e-working-directory', autoConnect: false })
+  const added = await service.add({
+    sshTarget,
+    label: 'e2e-working-directory',
+    autoConnect: false,
+    // No model environment travels with this provisioning: a test must not
+    // rewrite the host's provider configuration.
+    modelSource: 'direct',
+  })
   cleanup.push(async () => { await service.remove(added.id).catch(() => {}) })
 
   const connected = await service.connect(added.id)

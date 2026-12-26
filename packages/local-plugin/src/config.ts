@@ -54,12 +54,6 @@ export interface Config {
   /** `systemd`, `nohup`, or `none`. */
   readonly remoteStart?: string
   readonly provisionTimeoutMs?: number
-  /** Keep the model key local and proxy it through a reverse SSH tunnel. Default false. */
-  readonly credentialProxy?: boolean
-  /** Copy the resolved local model key into the remote service environment. */
-  readonly copyModelKey?: boolean
-  /** Provider base URL used when the key is copied to the remote host. */
-  readonly remoteModelBaseUrl?: string
   readonly credentialProxyUpstream?: string
   /** Remote loopback port that receives the reverse-forwarded proxy. */
   readonly credentialProxyRemotePort?: number
@@ -137,9 +131,6 @@ export const CONFIG_DEFAULTS = {
   remoteInstallNoProxy: '127.0.0.1,localhost',
   remoteStart: 'systemd',
   provisionTimeoutMs: 600_000,
-  credentialProxy: false,
-  copyModelKey: true,
-  remoteModelBaseUrl: 'https://api.deepseek.com/anthropic',
   credentialProxyUpstream: 'https://api.deepseek.com/anthropic',
   credentialProxyRemotePort: 47_821,
   modelCredentialRef: 'DEEPSEEK_API_KEY',
@@ -218,9 +209,6 @@ export const Config: z<Config> = z.object({
     .min(CONFIG_BOUNDS.provisionTimeoutMs.min)
     .max(CONFIG_BOUNDS.provisionTimeoutMs.max)
     .default(CONFIG_DEFAULTS.provisionTimeoutMs),
-  credentialProxy: z.boolean().default(CONFIG_DEFAULTS.credentialProxy),
-  copyModelKey: z.boolean().default(CONFIG_DEFAULTS.copyModelKey),
-  remoteModelBaseUrl: z.string().default(CONFIG_DEFAULTS.remoteModelBaseUrl),
   credentialProxyUpstream: z.string().default(CONFIG_DEFAULTS.credentialProxyUpstream),
   credentialProxyRemotePort: z.number()
     .min(CONFIG_BOUNDS.credentialProxyRemotePort.min)
@@ -272,9 +260,6 @@ export interface ResolvedConfig {
   readonly remoteInstallNoProxy: string
   readonly remoteStart: RemoteStartMode
   readonly provisionTimeoutMs: number
-  readonly credentialProxy: boolean
-  readonly copyModelKey: boolean
-  readonly remoteModelBaseUrl: string
   readonly credentialProxyUpstream: string
   readonly credentialProxyRemotePort: number
   readonly modelCredentialRef: string
@@ -332,6 +317,15 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
   if (Object.hasOwn(config, 'remoteDshVersion')) {
     throw new Error('remoteDshVersion was removed; the remote DSH version follows the local runtime')
   }
+  if (Object.hasOwn(config, 'credentialProxy')) {
+    throw new Error('credentialProxy was removed; choose the model source per host in Settings')
+  }
+  if (Object.hasOwn(config, 'copyModelKey')) {
+    throw new Error('copyModelKey was removed; remote direct uses the remote host\'s own credentials')
+  }
+  if (Object.hasOwn(config, 'remoteModelBaseUrl')) {
+    throw new Error('remoteModelBaseUrl was removed; remote direct uses the remote host\'s own credentials')
+  }
   const strict = config.strictHostKeyChecking ?? CONFIG_DEFAULTS.strictHostKeyChecking
   if (strict !== 'yes' && strict !== 'no' && strict !== 'accept-new') {
     throw new Error(`invalid strictHostKeyChecking: ${JSON.stringify(strict)}`)
@@ -383,9 +377,6 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
       config.provisionTimeoutMs,
       CONFIG_DEFAULTS.provisionTimeoutMs,
     ),
-    credentialProxy: config.credentialProxy ?? CONFIG_DEFAULTS.credentialProxy,
-    copyModelKey: config.copyModelKey ?? CONFIG_DEFAULTS.copyModelKey,
-    remoteModelBaseUrl: config.remoteModelBaseUrl ?? CONFIG_DEFAULTS.remoteModelBaseUrl,
     credentialProxyUpstream: config.credentialProxyUpstream ?? CONFIG_DEFAULTS.credentialProxyUpstream,
     credentialProxyRemotePort: boundedNumber(
       'credentialProxyRemotePort',

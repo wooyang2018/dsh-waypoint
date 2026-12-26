@@ -53,7 +53,6 @@ export interface SecurityState {
    */
   readonly locked: {
     readonly allowPortForwarding: boolean
-    readonly allowLocalModelKeyCopy: boolean
   }
 }
 
@@ -67,33 +66,30 @@ export const DEFAULT_SECURITY_STATE: SecurityState = {
   },
   locked: {
     allowPortForwarding: false,
-    allowLocalModelKeyCopy: false,
   },
 }
 
 /**
  * Combine switches with the profile configuration that also gates a feature.
  *
- * `portForwarding: false` and `copyModelKey: false` remain authoritative: the
- * Settings switch cannot re-enable something the profile explicitly disabled.
+ * `portForwarding: false` remains authoritative: the Settings switch cannot
+ * re-enable something the profile explicitly disabled.
  */
 export function resolveSecurityState(
   settings: SecuritySettings,
-  config: { readonly portForwarding: boolean; readonly copyModelKey: boolean },
+  config: { readonly portForwarding: boolean },
 ): SecurityState {
   return {
     settings: { ...settings },
     effective: {
       allowPortForwarding: config.portForwarding && settings.allowPortForwarding,
       allowRemoteTerminal: settings.allowRemoteTerminal,
-      // The switch covers both local credential paths. `copyModelKey: false`
-      // only narrows the direct-copy half; the local proxy remains governed by
-      // the switch alone.
+      // The local proxy is the only local credential path; the remote's own
+      // credentials in direct mode are outside this switch's scope.
       allowLocalModelCredentials: settings.allowLocalModelCredentials,
     },
     locked: {
       allowPortForwarding: !config.portForwarding,
-      allowLocalModelKeyCopy: !config.copyModelKey,
     },
   }
 }

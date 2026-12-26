@@ -35,11 +35,20 @@ import { createServer } from 'node:http'
  * @property {string} title Reply for DSH's session-title request.
  * @property {string} reply Final assistant reply once every tool call has a result.
  * @property {readonly ScriptedToolCall[]} toolCalls Ordered tool calls; empty means reply immediately.
+ * @property {string} [partial] When non-empty, the first main request streams this text and then closes without a finish event.
+ * @property {boolean} [warmup] When true, the first main request receives a plain completion before any tool call.
  */
 
 /** @returns {ScriptedConfig} */
 function emptyConfig() {
-  return { anchor: '', title: 'WP Local Scripted', reply: 'WP-LOCAL-SCRIPTED-DONE', toolCalls: [] }
+  return {
+    anchor: '',
+    title: 'WP Local Scripted',
+    reply: 'WP-LOCAL-SCRIPTED-DONE',
+    toolCalls: [],
+    partial: '',
+    warmup: false,
+  }
 }
 
 /**
@@ -169,6 +178,22 @@ function complete(response, text) {
 }
 
 /**
+ * Stream partial text and close without a finish event, so DSH reports STREAM_CLOSED.
+ *
+ * @param {import('node:http').ServerResponse} response
+ * @param {string} text
+ * @returns {void}
+ */
+function failAfterPartial(response, text) {
+  begin(response)
+  writeEvent(response, 'message_start', { message: { usage: { input_tokens: 12, output_tokens: 0 } } })
+  writeEvent(response, 'content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+  writeEvent(response, 'content_block_delta', { index: 0, delta: { type: 'text_delta', text } })
+  writeEvent(response, 'content_block_stop', { index: 0 })
+  response.end()
+}
+
+/**
  * Send one complete tool_use message.
  *
  * @param {import('node:http').ServerResponse} response
@@ -249,6 +274,14 @@ export async function startLocalScriptedModel() {
         hasExpectation,
       })
     }
+    if (config.warmup && mainRequests === 1) {
+      complete(response, 'WP-WARMUP-READY')
+      return
+    }
+    if (typeof config.partial === 'string' && config.partial !== '' && mainRequests === 1) {
+      failAfterPartial(response, config.partial)
+      return
+    }
     const next = config.toolCalls[resultFacts.length]
     if (config.toolCalls.length > 0 && next !== undefined) {
       sentCalls = Math.max(sentCalls, resultFacts.length + 1)
@@ -323,6 +356,8 @@ export async function startLocalScriptedModel() {
             ? { resultMustContain: call.resultMustContain }
             : {},
         })),
+        partial: typeof next.partial === 'string' ? next.partial : '',
+        warmup: next.warmup === true,
       }
       mainRequests = 0
       titleRequests = 0
@@ -344,6 +379,7 @@ export async function startLocalScriptedModel() {
         remoteToolCount: latestRemoteTools.length,
         toolCalls: sentCalls,
         toolResults: resultFacts.length,
+        toolResultRequests: resultFacts.length,
         toolResultErrors: resultFacts.filter(result => result.isError).length,
         resultsMatchingExpected: resultFacts.filter(result => result.hasExpectation && result.matchesExpected).length,
         expectedResultCount: expected.length,

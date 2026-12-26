@@ -17,7 +17,10 @@ import { join } from 'node:path'
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
 import { listenReachable } from '../../../../scripts/test/listen.ts'
 import { resolveConfig, type Config } from '../../src/config.ts'
+import { hostIdFor } from '../../src/hosts/id.ts'
+import { HostStore } from '../../src/hosts/store.ts'
 import { RemoteHostsService } from '../../src/service.ts'
+import { parseSshTarget, validateHostLabel } from '../../src/ssh/target.ts'
 import type { PortForwardOptions, PortForwardTunnel } from '../../src/ssh/forward.ts'
 import type { Tunnel, TunnelOptions } from '../../src/ssh/tunnel.ts'
 import type { RemoteProvisioner } from '../../src/remote/provisioner.ts'
@@ -162,6 +165,8 @@ export async function hostServiceFixture(overrides: {
   readonly provisioner?: RemoteProvisioner
   /** Optional config overrides layered over the fixture defaults. */
   readonly config?: Config
+  /** Credential source written on the fixture host; default `direct` keeps unrelated cases free of a local key. */
+  readonly modelSource?: 'proxy' | 'direct'
   /** Optional discovery probe replacing SSH. */
   readonly discover?: typeof discoverAgent
 } = {}): Promise<HostServiceFixture> {
@@ -213,6 +218,23 @@ export async function hostServiceFixture(overrides: {
     forwards.push({ options, child, stopCount: () => stops })
     return child
   })
+  // The fixture host is seeded with an explicit source so cases unrelated to
+  // model credentials do not need a local key to connect.
+  const target = parseSshTarget('user@127.0.0.1:1')
+  const label = validateHostLabel(target.host)
+  const hostId = hostIdFor(target.canonical, label)
+  await new HostStore(join(home, 'waypoint', 'hosts.json')).add({
+    id: hostId,
+    label,
+    sshTarget: target.canonical,
+    sshPort: target.port,
+    remoteAgentPort: 40_001,
+    token: 'test-token-0123456789',
+    modelSource: overrides.modelSource ?? 'direct',
+    autoConnect: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  })
   const service = new RemoteHostsService({
     get: () => undefined,
     emit: () => {},
@@ -227,15 +249,9 @@ export async function hostServiceFixture(overrides: {
     ...overrides.planLocalPort === undefined ? {} : { planLocalPort: overrides.planLocalPort },
   })
   await service.start()
-  const host = await service.add({
-    sshTarget: 'user@127.0.0.1:1',
-    autoConnect: false,
-    token: 'test-token-0123456789',
-    remoteAgentPort: 40_001,
-  })
   return {
     service,
-    hostId: host.id,
+    hostId,
     agentUrl: agent.url,
     forwards,
     tunnels,

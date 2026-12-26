@@ -102,9 +102,6 @@ describe('config', () => {
     assert.equal(config.stateDir, resolve('/srv/dsh', 'waypoint'))
     assert.equal(config.sshBinary, 'ssh')
     assert.equal(config.reconnect, true)
-    assert.equal(config.credentialProxy, false)
-    assert.equal(config.copyModelKey, true)
-    assert.equal(config.remoteModelBaseUrl, 'https://api.deepseek.com/anthropic')
     // The budget is a duration, because that is the fact an operator knows. It
     // used to be an attempt count whose default (three tries, ~7 s of backoff)
     // was shorter than one cold `dsh web` start, so a host coming back from a
@@ -132,6 +129,29 @@ describe('config', () => {
     assert.throws(
       () => resolveConfig({ mirrorRemote: true, mirrorSessions: false } as never),
       /mirrorSessions was removed; use mirrorRemote instead/u,
+    )
+  })
+
+  it('removed model credential seeds: keys are absent and legacy keys are rejected', () => {
+    const config = resolveConfig({}) as unknown as Record<string, unknown>
+    assert.equal('credentialProxy' in config, false)
+    assert.equal('copyModelKey' in config, false)
+    assert.equal('remoteModelBaseUrl' in config, false)
+    assert.throws(
+      () => resolveConfig({ credentialProxy: true } as never),
+      /credentialProxy was removed/u,
+    )
+    assert.throws(
+      () => resolveConfig({ copyModelKey: false } as never),
+      /copyModelKey was removed/u,
+    )
+    assert.throws(
+      () => resolveConfig({ remoteModelBaseUrl: 'https://api.example.test' } as never),
+      /remoteModelBaseUrl was removed/u,
+    )
+    assert.throws(
+      () => resolveConfig({ credentialProxy: undefined } as never),
+      /credentialProxy was removed/u,
     )
   })
 
@@ -282,7 +302,7 @@ describe('host store', () => {
 
   it('does not expose the token in a view', async () => {
     const { toHostView, idleRuntime } = await import('../../src/hosts/types.ts')
-    const view = toHostView(record, idleRuntime(), 'proxy')
+    const view = toHostView(record, idleRuntime())
     assert.equal('token' in view, false)
     assert.equal(view.hasToken, true)
     assert.equal(view.dshUpdate, null)

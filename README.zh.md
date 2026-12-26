@@ -163,7 +163,7 @@ node scripts/dev/install-local.mjs --profile web
 ## 使用
 
 1. 在**设置 → 远程开发**里，面板会列出 `~/.ssh/config` 中发现的别名。点目标别名上的**连接**，插件注册并连接它。
-2. 首次使用时，插件发现或安装远端 agent、启动远端 `dsh web`、打开 loopback 隧道。同时应用模型 key 来源：默认种子会把解析到的模型 key 复制进远端环境。卡片显示**安装中 → 连接中 → 已连接**，行上写**远端直连**；想留在本机就在卡片上把**模型来源**切到**本地代理**。
+2. 首次使用时，插件发现或安装远端 agent、启动远端 `dsh web`、打开 loopback 隧道。同时应用模型 key 来源：从未选过来源的主机默认走本地代理，key 留在本机。卡片显示**安装中 → 连接中 → 已连接**，行上写**本地代理**；那台主机有自己的凭据时，在卡片上把**模型来源**切到**远端直连**。
 3. 在侧边栏**工作区**标题栏点 **+**。创建对话框要一个名字、一个目标（**本机**，或已连接的**远端设备**），以及一个源目录——用**浏览…**选择——然后**创建工作区**。没有已连接主机时，列表末尾是**连接远端主机…**，点击打开**设置 → 远程开发**。
 4. 创建流程会打开一个远端会话、建立本地镜像，并**在普通对话界面里打开它**。工作区行上的**新建会话**走同一条远端路径。
 5. 在平常的输入框里输入。远端 DSH 执行该轮，本地转录实时更新。工具调用、用量、停止、多轮追问都像本地会话。
@@ -173,14 +173,14 @@ node scripts/dev/install-local.mjs --profile web
 
 ## 模型凭据
 
-**来源按主机选择。** 每张主机卡片有**模型来源**开关，两个取值（**本地代理** / **远端直连**）；折叠行把实时结果写成**本地代理**、**远端直连**或**远端默认**：
+**来源按主机选择。** 每张主机卡片有**模型来源**开关，两个取值（**本地代理** / **远端直连**）；折叠行把实时结果写成**本地代理**或**远端直连**：
 
 - **本地代理** —— key 只留在本机。远端 DSH 获得 `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` 和一个每主机独立的占位 key；SSH 隧道增加 `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`；本地代理校验该 token、注入真实 key，再转发到 `credentialProxyUpstream`。它同时发布本机 provider 列表，镜像会话因此能选本机能跑的任何模型。
-- **远端直连** —— 把解析到的本地 key 复制进远端 `dsh web` 环境（systemd unit 或 `nohup` 环境），`DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic`。远端主机直接调用 DeepSeek。
+- **远端直连** —— 远端 DSH 只使用它自己配置的模型凭据。插件不写 `DEEPSEEK_BASE_URL` 或 `DEEPSEEK_API_KEY`，不复制本地 key，也不发布 provider overlay。
 
-切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 级 `credentialProxy` 只是从未选择过的主机的种子：`false` 种子为「远端直连」，`true` 种子为「本地代理」；已经选过的主机保持自己的选择。
+切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 配置里没有全局默认来源：从未选过来源的主机使用代码常量 `DEFAULT_MODEL_SOURCE = 'proxy'`（`packages/local-plugin/src/hosts/types.ts`）。旧的 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个 profile 键已删除，`resolveConfig` 会拒绝它们。
 
-本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/usage/operations.md](docs/usage/operations.md)。
+本机解析不到 key 时，选择**本地代理**的主机连接会报 `error.modelKeyMissing`：请在本机配置 `DEEPSEEK_API_KEY`，或把那台主机切到**远端直连**。操作步骤见 [docs/usage/operations.md](docs/usage/operations.md)。
 
 ## Agent 工具
 
@@ -200,7 +200,7 @@ node scripts/dev/install-local.mjs --profile web
 | `remote_session_snapshot` | 读取一页转录 |
 | `remote_session_cancel` | 取消当前轮 |
 
-`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision` 运行前要审批。前四个可能打开 SSH 连接，并且在直连模式下部署会把本机模型 key 写进远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定此后每次连接是否可重装该主机，所以批准它就等于批准这个插件对该机器的一项长期改动。`remote_host_restart` 两种部署都能用：有可达的 systemd user manager 就重启那个用户单元，没有就重跑 `nohup` 启动命令，两者都不安装任何东西。
+`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision` 运行前要审批。前四个可能打开 SSH 连接；模型凭据默认走本地代理，远端直连只使用那台主机自己的凭据。`remote_host_auto_provision` 本身不写任何东西，但它决定此后每次连接是否可重装该主机，所以批准它就等于批准这个插件对该机器的一项长期改动。`remote_host_restart` 两种部署都能用：有可达的 systemd user manager 就重启那个用户单元，没有就重跑 `nohup` 启动命令，两者都不安装任何东西。
 
 整族工具可按组关闭。**设置 → 远程开发 → Agent 工具**列出这些工具，主机（6）、工作区（2）、会话（5）各一个开关，默认全开。关掉的组不会出现在该 profile 的下一次模型请求里，因此不占上下文（十三个全部约 1.5k token），切换时已打开的对话会显示 DSH 自己的「工具已更新」提示。镜像会话、设置页与主机操作不依赖这些工具。工作区与会话工具需要 `hostId`；关掉主机组后，只有在对话里已存在 `hostId` 时它们仍可用，卡片上写明了这一点。
 
@@ -232,7 +232,7 @@ node scripts/dev/install-local.mjs --profile web
 - 主机 key 默认 TOFU（`accept-new`）；严格的校验请用 `yes` 加准备好的 `known_hosts`。
 - 远端 agent 只监听 loopback 并做 bearer 认证。该 token 等价于远端账号的 shell 访问：agent 分配终端、运行 Git、执行被转发的命令（`/commands/execute` 通过远端命令注册表执行命令行）、接收附件字节，并能读该账号可读的任何文件。提示还可以让远端 DSH 在远端沙箱与审批策略下使用它自己的工具。
 - 远端终端只在已注册工作区或会话工作目录内准入，显式指定 shell 时必须是登录 shell 或某个知名 POSIX shell。每次打开、拒绝、退出、关闭都会带 pid、cwd 与 shell 写日志；没人输入的终端在 agent 的 `terminalIdleTimeoutMs`（默认 30 分钟）后关闭。
-- 默认直连模式下，解析到的模型 key 会写进远端 systemd/nohup 环境。只应在可信远端账号上使用；systemd unit 以 `0600` 写入。设置 `credentialProxy: true` 可把 key 留在本机并通过反向 SSH 隧道代理模型流量。代理请求需要每主机独立的 token，远端无关本地用户无法复用该凭据端点。
+- 主机默认走**本地代理**，模型 key 留在本机，模型流量经反向 SSH 隧道回到本机。代理请求需要每主机独立的 token，远端无关本地用户无法复用该凭据端点。**远端直连**从不接收本地 key，只使用那台主机自己配置的凭据。
 - 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据存在 `0600` 文件里，从不返回浏览器。
 - 文件树、预览、目录选择器与终端流量都走已认证 SSH 隧道内的远端 agent API；每个文件或终端操作都不会另开 SSH 连接。
 - 只连接可信远端账号；远端 DSH 拥有该账号的权限。
@@ -252,9 +252,7 @@ node scripts/dev/install-local.mjs --profile web
     # 远端可见的 npm/DSH 下载代理。留空表示读取远端登录 shell。
     remoteInstallProxy: ''
     remoteStart: systemd          # systemd | nohup | none
-    # 直连模式（默认）：把解析到的 key 复制进远端服务环境。
-    credentialProxy: false
-    remoteModelBaseUrl: https://api.deepseek.com/anthropic
+    # 模型来源按主机选择；从未选过的主机默认走本地代理。
     credentialProxyUpstream: https://api.deepseek.com/anthropic
 
     mirrorRemote: true
@@ -283,7 +281,7 @@ node scripts/dev/install-local.mjs --profile web
 |---|---|
 | **安装中**一直不结束 / 卡片停在**仍在等待远端 DSH Web…** | 先查 `ssh -o BatchMode=yes my-host true`。部署通过你的 shell 发现 Node.js，且从不自己装，所以缺 Node.js 或版本过低会以明确消息中止。用 `⋯` → **安装远端 Node.js**，再**重装远端 Agent** |
 | 刚切完**模型来源**模型调用就失败 | 切换会重启远端 DSH，等**已连接**。代理返回 404 表示 `credentialProxyUpstream` 必须是 `https://api.deepseek.com/anthropic` |
-| 原生会话没有回复 | 看主机行的**本地代理 / 远端直连 / 远端默认**状态；配置远端凭据，或切换到本地代理 |
+| 原生会话没有回复 | 看主机行的**本地代理 / 远端直连**状态；本地代理需要本机 `DEEPSEEK_API_KEY`，远端直连需要远端自己的凭据 |
 | 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
 | 远端重启后主机不再重连 | 一段故障持续超过 `reconnectWindowMs`（默认两分钟，按一次重启加冷启动来定）后自动重连停止。此时卡片显示**等待主机**，低频探测仍在盯着它，主机回来自动接上；点**连接**则立刻再试一次，重启更慢的主机把 `reconnectWindowMs` 调大（`0` = 永不放弃） |
 | 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
@@ -348,6 +346,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [镜像 pending 读取合并进 snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md)——把每轮 poll 的 pending 合并进 snapshot，显式刷新继续经过 `PollGate`，并按 `hostId` 查主机
 - [SSE 健康时轮询降为对账频率](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md)——流健康时降低 poll 频率、流异常立即恢复快轮询，并把每 follower 心跳改为每服务共享 ticker
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
+- [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理
 
 ## 包结构
 

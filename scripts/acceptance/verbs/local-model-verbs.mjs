@@ -79,7 +79,7 @@ function toolCallsFrom(args, scratch) {
       ? [{
           toolId: args.toolId ?? 'toolu_wp_local',
           toolName: args.toolName ?? 'remote_hosts_list',
-          toolInput: args.toolInput ?? {},
+          toolInput: args.toolInput ?? (typeof args.toolCommand === 'string' ? { command: args.toolCommand } : {}),
           ...typeof args.resultMustContain === 'string' ? { resultMustContain: args.resultMustContain } : {},
         }]
       : []
@@ -128,6 +128,8 @@ export const LOCAL_MODEL_VERBS = {
       title: String(context.args.title ?? 'WP Local Scripted'),
       reply: String(context.args.reply ?? 'WP-LOCAL-SCRIPTED-DONE'),
       toolCalls: toolCallsFrom(context.args, context.scratch),
+      partial: String(context.args.partial ?? ''),
+      warmup: context.args.warmup === true,
     }
     endpoint.arm(config)
     const port = endpoint.port

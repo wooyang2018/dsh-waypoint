@@ -70,7 +70,7 @@ async function settle(renderer: ReactTestRenderer, done: (text: string) => boole
 
 async function render(
   security: SecuritySettings = SECURITY_SETTINGS_DEFAULT,
-  config = { portForwarding: true, copyModelKey: true },
+  config = { portForwarding: true },
   hosts: readonly HostView[] = [],
 ) {
   const component = await panel()
@@ -202,7 +202,7 @@ describe('Security capabilities settings card', () => {
   })
 
   it('shows a switch locked by profile configuration as disabled', async () => {
-    const { renderer } = await render(SECURITY_SETTINGS_DEFAULT, { portForwarding: false, copyModelKey: true })
+    const { renderer } = await render(SECURITY_SETTINGS_DEFAULT, { portForwarding: false })
     const toggle = renderer.root.findAll(node =>
       node.type === 'input'
       && node.props.role === 'switch'
@@ -224,12 +224,12 @@ describe('Security capabilities settings card', () => {
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
-    const host = toHostView(record, { ...idleRuntime(), phase: 'connected', localPort: 51_000 }, 'direct', false)
+    const host = toHostView(record, { ...idleRuntime(), phase: 'connected', localPort: 51_000 }, false)
     const { renderer } = await render({
       allowPortForwarding: false,
       allowRemoteTerminal: true,
       allowLocalModelCredentials: false,
-    }, { portForwarding: true, copyModelKey: true }, [host])
+    }, { portForwarding: true }, [host])
     const expand = renderer.root.findAll(node =>
       node.type === 'button' && node.props['aria-expanded'] === false)[0]
     assert.ok(expand, 'host row must be expandable')

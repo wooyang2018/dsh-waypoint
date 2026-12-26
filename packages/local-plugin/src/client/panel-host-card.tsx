@@ -105,20 +105,19 @@ function detailLabel(t: Translate, detail: HostDetail): string {
 /**
  * The credential fact for one host's summary row.
  *
- * Reads the *runtime* flags (`modelProxy` / `modelDirect`), not `modelSource`: the
- * summary says what the running host is doing, while the segmented control below
- * says what was chosen. A source the host has not restarted into yet is exactly the
- * pair those two must not conflate.
+ * Reads the runtime `modelProxy` flag, not `modelSource`: the summary says what
+ * the running host is doing, while the segmented control below says what was
+ * chosen. A source the host has not restarted into yet is exactly the pair those
+ * two must not conflate.
  *
  * @param connected - whether the host has a tunnel; an idle host has resolved no
  *   credential path yet, so the fact is not shown for one.
  * @returns the sentence, or `null` when there is nothing to say.
  */
 function credentialFact(t: Translate, host: HostView, connected: boolean): string | null {
-  if (!connected && !host.modelProxy && !host.modelDirect) return null
+  if (!connected && !host.modelProxy) return null
   if (host.modelProxy) return t('settings.localProxy')
-  if (host.modelDirect) return t('settings.direct')
-  return t('settings.remoteDefault')
+  return t('settings.direct')
 }
 
 /**

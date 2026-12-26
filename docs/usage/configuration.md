@@ -109,18 +109,25 @@
 
 ### 2.4 模型凭据
 
+模型凭据有两种**按主机**选择的模式，在主机卡片的 **Model source**（**模型来源**）里切换：
+
+- **本地代理（Local proxy，默认）**：本机 key 只留在本机，远端经反向 SSH 隧道回来取。
+- **远端直连（Remote direct）**：远端 DSH 只用自己配置的模型凭据；插件不把本地 key 写进远端，也不发布 provider overlay。
+
+从未选过来源的主机使用代码常量 `DEFAULT_MODEL_SOURCE`（`hosts/types.ts`，值为 `'proxy'`）。
+profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl`
+已被删除，出现时 `resolveConfig` 会明确报错。本地没有可用的 `DEEPSEEK_API_KEY` 时，选择本地代理的
+主机连接会报 `error.modelKeyMissing`，可以配置本机 key 或把该主机切到远端直连。
+
+以下键只调优**保留下来的路径**：
+
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `credentialProxy` | `false` | **profile 级种子**：从未选过来源的主机默认走代理 | 你的全部主机都该走代理时，省得逐台设 |
-| `copyModelKey` | `true` | 直连模式下把解析出的本地 key 拷进远端服务环境 | 与 `credentialProxy` 一起决定种子；一般成对改 |
-| `remoteModelBaseUrl` | `https://api.deepseek.com/anthropic` | 直连模式写给远端的 provider 基址 | 用自建网关或兼容端点时 |
 | `credentialProxyUpstream` | `https://api.deepseek.com/anthropic` | 代理模式下本地代理转发的上游 | 同上；`404` 时先查它 |
 | `credentialProxyRemotePort` | `47821`（1–65 535） | 远端接收反向转发的 loopback 端口 | 与远端已有服务撞端口时 |
 | `modelCredentialRef` | `DEEPSEEK_API_KEY` | 在本地 DSH 凭据存储里解析的引用名 | 用别的环境变量名存放 key 时 |
 | `mirrorLocalProviders` | `true` | 代理模式下把本机 provider 列表投影到远端 | 想让远端保留它自己配的 provider 时关掉 |
 | `mirrorProviderIds` | `[]` | 只发布这些 provider id；空表示全部可用的 | 本地 provider 很多、只想给远端几个时 |
-
-前四个键的关系值得一次说清。`credentialProxy` 与 `copyModelKey` 是**种子**，不是开关：它们只对**从未在设置里选过**的主机生效，一旦某台主机在卡片上选了来源，那个选择就盖过种子。所以"我改了 `credentialProxy` 但某台主机没变"是正确行为，不是 bug——那台主机早就选过了。
 
 `mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`。详见 [operations.md](operations.md#7-模型的凭据落点)。
 
@@ -152,9 +159,9 @@
 |---|---|---|---|
 | `allowPortForwarding` | `true` | 是否允许发布远端 loopback 端口以打开 dev server 或远端 Web UI | 不需要逐端口转发时关闭；必须与 `portForwarding` 同时为真才生效 |
 | `allowRemoteTerminal` | `true` | 是否允许在镜像会话中创建、输入和 attach 远端 PTY | 不需要远端交互式终端时关闭；会关闭已跟踪的远端终端 |
-| `allowLocalModelCredentials` | `true` | 是否允许把本地模型 key 写入远端或运行本地模型代理 | 不希望本地模型凭据进入远端时关闭；关闭后会停止本地代理、断开代理主机，并重写已连接直连主机的远端环境以移除插件写入的 key |
+| `allowLocalModelCredentials` | `true` | 是否允许运行本地模型代理，用本机 key 为远端请求作答 | 不希望本机 key 被远端请求使用时关闭；关闭后会停止本地代理并断开正在使用代理的主机，所有主机改为使用自己的模型凭据 |
 
-`portForwarding: false` 与 `copyModelKey: false` 是配置层的硬约束，设置页无法绕过它们。`allowLocalModelCredentials: false` 时，主机即使之前选过 Local proxy 或 Remote direct，也会改用远端自身凭据；远端没有自有凭据时模型调用会失败。
+`portForwarding: false` 是配置层的硬约束，设置页无法绕过它。`allowLocalModelCredentials: false` 时，主机即使之前选过 Local proxy，连接也会继续但不再走本地代理，改用远端自身凭据；远端没有自有凭据时模型调用会失败。
 
 ## 3. 远端 agent
 
@@ -214,7 +221,7 @@
 | 镜像更新太费 | `mirrorPollMs`（上调） | 一场很长的对话会让轮询次数线性增长 |
 | npm 前缀写不进去 | `remoteGlobalPrefix` | 没有回退位置 |
 | 远端没有 systemd | `remoteStart: nohup` | 默认 `systemd` 在安装开始时也会选 `nohup` 并记录；重启按记录走，只是没有 systemd 的日志与自动拉起 |
-| key 不想上远端 | `credentialProxy: true` | 只是种子；已选过来源的主机不受影响 |
+| key 不想上远端 | 主机卡片的 **Model source** | 选择 **Local proxy**（也是从未选过来源的主机的默认值）；远端直连从不接收本地 key |
 | 远端菜单是空的 | `mirrorRemoteCatalog` | 先确认 agent 广告 `session.catalog` |
 | 长跑命令总是超时 | `mirrorCommandTimeoutMs` | 超时不代表命令没跑 |
 
@@ -223,6 +230,8 @@
 ## 5. 默认值从哪来
 
 `packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各有一个 `CONFIG_DEFAULTS`，分别是本地与远端默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它。同一个字面量写在两处正是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
+
+模型来源不走 profile 配置：从未选过来源的主机回退到 `packages/local-plugin/src/hosts/types.ts` 的 `DEFAULT_MODEL_SOURCE`（`'proxy'`），profile 里不存在对应的“默认来源”键。
 
 数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
 

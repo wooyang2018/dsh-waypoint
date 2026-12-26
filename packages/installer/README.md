@@ -70,19 +70,17 @@ than placing `dsh` where the operator will not look. Nothing is installed outsid
 remote profile.
 
 The installer itself never resolves credentials. The local plugin owns that decision and has two
-modes:
+per-host modes:
 
-**Direct (default).** `copyModelKey: true` / `credentialProxy: false`. The plugin resolves
-`DEEPSEEK_API_KEY` from the local credential store and provisioning writes it into the remote
-`dsh web` environment (`Environment="DEEPSEEK_API_KEY=…"` in the systemd user unit, or the `nohup`
-environment). The remote host then calls the provider directly, so **the key is present on the
-remote host**. Use this on a remote account you trust.
+**Direct.** The remote host uses its own configured credentials. The plugin passes no model
+environment and publishes no provider overlay, so it never copies the local key into the remote
+`dsh web` environment.
 
-**Proxy.** `credentialProxy: true` / `copyModelKey: false`. The key never leaves the local machine.
-The remote host is started with `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a placeholder key,
-and the tunnel adds a reverse forward
-`-R 127.0.0.1:47821:127.0.0.1:<local proxy port>`. The local proxy injects the real key and
-forwards to `credentialProxyUpstream`.
+**Proxy (default for hosts that never chose).** The key never leaves the local machine. The remote
+host is started with `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a placeholder key, and the tunnel
+adds a reverse forward `-R 127.0.0.1:47821:127.0.0.1:<local proxy port>`. The local proxy injects
+the real key and forwards to `credentialProxyUpstream`. The default source is the code constant
+`DEFAULT_MODEL_SOURCE = 'proxy'`; there is no profile-level seed.
 
 When running the CLI by hand, no model flags exist: the remote host keeps whatever credentials it
 already has, so configure them there first. See

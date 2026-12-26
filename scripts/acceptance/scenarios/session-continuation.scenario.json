@@ -4,26 +4,22 @@
   "requires": {
     "agent": false,
     "driver": "ui",
-    "scriptedModel": true,
     "pluginConfig": {
       "mirrorRemote": false,
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-continuation/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-continuation/global",
-      "remoteStart": "nohup",
-      "copyModelKey": true,
-      "credentialProxy": false,
-      "remoteModelBaseUrl": "http://127.0.0.1:27901"
-    }
+      "remoteStart": "nohup"
+    },
+    "localScriptedModel": true
   },
   "steps": [
     {
       "verb": "env.certify"
     },
     {
-      "verb": "model.start-scripted",
+      "verb": "model.start-local-scripted",
       "args": {
-        "port": 27901,
         "anchor": "Reply with the word WP-ORIGINAL-PROMPT",
         "partial": "WP-PARTIAL-ONLY",
         "title": "Continuation title",
@@ -31,10 +27,7 @@
       },
       "expect": {
         "ready": true,
-        "pid": {
-          "min": 1
-        },
-        "port": 27901
+        "toolCalls": 0
       }
     },
     {
@@ -123,7 +116,7 @@
       }
     },
     {
-      "verb": "model.scripted-requests",
+      "verb": "model.local-scripted-requests",
       "expect": {
         "mainRequests": 1,
         "mainWithAnchor": 1,
@@ -238,7 +231,7 @@
       }
     },
     {
-      "verb": "model.scripted-requests",
+      "verb": "model.local-scripted-requests",
       "expect": {
         "mainRequests": 2,
         "mainWithAnchor": 2,
@@ -266,12 +259,6 @@
       "verb": "ui.screenshot",
       "args": {
         "name": "after-continuation"
-      }
-    },
-    {
-      "verb": "model.stop-scripted",
-      "expect": {
-        "stopped": true
       }
     }
   ]

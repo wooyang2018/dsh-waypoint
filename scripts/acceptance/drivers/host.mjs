@@ -22,9 +22,9 @@
  * the agent is the one this repository ships.
  *
  * Isolation has to be total, because the target is somebody's machine: a
- * temporary `DSH_HOME`, a one-host temporary SSH config, `autoProvision: false`
- * so nothing is installed remotely, and `copyModelKey: false` so the remote
- * service environment is left alone.
+ * temporary `DSH_HOME`, a one-host temporary SSH config, and
+ * `autoProvision: false` so nothing is installed remotely. The driver adds the
+ * host as remote-direct, so the remote service environment is left alone.
  *
  * @module scripts/acceptance/drivers/host
  */
@@ -360,10 +360,6 @@ export function patchYaml(sshConfigPath, extra) {
     // what a test that re-provisions actually measures: a build nobody chose.
     autoProvision: false,
     reconnect: false,
-    // The remote service environment belongs to the remote. Copying this
-    // machine's key would make the run rewrite it.
-    copyModelKey: false,
-    credentialProxy: false,
     ...extra,
   }
   return [
@@ -376,9 +372,9 @@ export function patchYaml(sshConfigPath, extra) {
 /**
  * The provider environment a started host inherits.
  *
- * A scripted-model run must never copy the operator's real key into the remote
- * service, so the placeholder replaces any inherited DEEPSEEK_API_KEY. Every
- * other run leaves the inherited environment untouched.
+ * A scripted-model run must never use the operator's real key, so the
+ * placeholder replaces any inherited DEEPSEEK_API_KEY for the local scripted
+ * model. Every other run leaves the inherited environment untouched.
  *
  * @param {boolean} fixtureModel
  * @returns {Record<string, string>}
@@ -461,7 +457,9 @@ export function localScriptedProvider(port) {
  *   endpoint, add its provider, and make it the throwaway local Host's default
  *   model. Used by scenarios that prove a local-Host model tool call.
  * @property {boolean} [fixtureModel] Replace any inherited provider key with a
- *   non-secret placeholder, so `copyModelKey` can only copy the placeholder.
+ *   non-secret placeholder for the local scripted model.
+ * @property {'direct' | 'proxy'} [hostModelSource] Credential source written on
+ *   the added host (default `direct`; local-scripted-model scenarios use `proxy`).
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
  * @property {boolean} [addHost] Add and connect the host (default true).
  * @property {'web' | 'desktop'} [carrier] Which host renders the page (default `web`).
@@ -570,7 +568,12 @@ export async function startHost(options) {
     let attached = await connectPage(carrier, { url })
     let page = attached.page
     if (options.addHost !== false) {
-      await addAndWaitConnected(page, destination, initialConnectTimeoutMs(options.pluginConfig))
+      await addAndWaitConnected(
+        page,
+        destination,
+        initialConnectTimeoutMs(options.pluginConfig),
+        options.hostModelSource ?? 'direct',
+      )
     }
     return {
       home,
@@ -894,8 +897,8 @@ export async function hostApi(pageOrResolver) {
  * @param {number} timeoutMs How long to wait; a provisioning connect gets longer.
  * @returns {Promise<void>}
  */
-export async function addAndWaitConnected(page, target, timeoutMs = CONNECT_TIMEOUT_MS) {
-  await apiCall(page, 'host/add', { sshTarget: target, autoConnect: true })
+export async function addAndWaitConnected(page, target, timeoutMs = CONNECT_TIMEOUT_MS, modelSource = 'direct') {
+  await apiCall(page, 'host/add', { sshTarget: target, autoConnect: true, modelSource })
   const deadline = Date.now() + timeoutMs
   /** @type {string} */
   let last = 'no host rows'

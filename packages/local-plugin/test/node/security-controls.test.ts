@@ -65,7 +65,7 @@ describe('remote-terminal security switch', () => {
         allowPortForwarding: true,
         allowRemoteTerminal: false,
         allowLocalModelCredentials: true,
-      }, { portForwarding: true, copyModelKey: true }),
+      }, { portForwarding: true }),
       supportsAgent: () => true,
       agentFor: () => { throw new Error('security refusal must happen before contacting the agent') },
     }
@@ -89,7 +89,7 @@ describe('remote-terminal security switch', () => {
 })
 
 describe('local model credential security switch', () => {
-  it('removes plugin-supplied local credentials and refuses the proxy source', async () => {
+  it('stops the proxy, disconnects proxy hosts, and refuses the proxy source', async () => {
     const restarts: Array<Record<string, unknown>> = []
     const provisioner = {
       ensureInstalled: async () => {},
@@ -100,24 +100,35 @@ describe('local model credential security switch', () => {
     const fixture = await hostServiceFixture({
       resolveModelKey: async () => 'sk-local-test',
       provisioner,
+      modelSource: 'proxy',
     })
     try {
       await fixture.service.connect(fixture.hostId)
-      assert.equal(fixture.service.view(fixture.hostId).modelDirect, true)
+      assert.equal(fixture.service.view(fixture.hostId).modelProxy, true)
 
       const state = await fixture.service.setSecuritySettings({ allowLocalModelCredentials: false })
       assert.equal(state.effective.allowLocalModelCredentials, false)
-      assert.ok(restarts.length >= 1, 'a connected direct-key host must be restarted to remove the key')
-      const restart = restarts.at(-1)!
-      assert.equal('modelApiKey' in restart, false, 'the local key must not be sent to the remote')
-      assert.equal('modelBaseUrl' in restart, false, 'the local model endpoint must not be sent either')
-      assert.equal('modelRoutes' in restart, false, 'the local provider overlay is not published')
-      assert.equal(fixture.service.view(fixture.hostId).modelDirect, false)
+      assert.equal(restarts.length, 0, 'there is no copied-key environment left to rewrite')
+      assert.equal(fixture.service.view(fixture.hostId).modelProxy, false)
+      assert.notEqual(fixture.service.view(fixture.hostId).phase, 'connected')
 
       await assert.rejects(
         fixture.service.setModelSource(fixture.hostId, 'proxy'),
         (error: { code?: string }) => error.code === 'model/credentials-disabled',
       )
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('leaves a direct host connected when local model credentials are disabled', async () => {
+    const fixture = await hostServiceFixture({ modelSource: 'direct' })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      assert.equal(fixture.service.view(fixture.hostId).modelProxy, false)
+      const state = await fixture.service.setSecuritySettings({ allowLocalModelCredentials: false })
+      assert.equal(state.effective.allowLocalModelCredentials, false)
+      assert.equal(fixture.service.view(fixture.hostId).phase, 'connected')
     } finally {
       await fixture.close()
     }

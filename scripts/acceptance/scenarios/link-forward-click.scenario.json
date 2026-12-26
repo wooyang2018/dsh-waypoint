@@ -10,8 +10,7 @@
       "autoProvision": false,
       "remoteDshHome": "/tmp/waypoint-link/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-link/global",
-      "remoteStart": "nohup",
-      "copyModelKey": true
+      "remoteStart": "nohup"
     }
   },
   "steps": [

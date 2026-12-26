@@ -33,25 +33,25 @@ function record(overrides: Partial<HostRecord> = {}): HostRecord {
 describe('per-host auto provision', () => {
   it('follows the profile default when the record never chose', () => {
     for (const profileDefault of [true, false]) {
-      const view = toHostView(record(), idleRuntime(), 'proxy', profileDefault)
+      const view = toHostView(record(), idleRuntime(), profileDefault)
       assert.equal(view.autoProvision, profileDefault)
     }
   })
 
   it('lets an explicit host choice win over the profile default', () => {
-    assert.equal(toHostView(record({ autoProvision: false }), idleRuntime(), 'proxy', true).autoProvision, false)
-    assert.equal(toHostView(record({ autoProvision: true }), idleRuntime(), 'proxy', false).autoProvision, true)
+    assert.equal(toHostView(record({ autoProvision: false }), idleRuntime(), true).autoProvision, false)
+    assert.equal(toHostView(record({ autoProvision: true }), idleRuntime(), false).autoProvision, true)
   })
 
   it('treats an explicit null as "follow the default"', () => {
     // A record written by a build that cleared the field must not be read as
     // "off": that would silently stop deploying to a host nobody configured.
-    assert.equal(toHostView(record({ autoProvision: null }), idleRuntime(), 'proxy', true).autoProvision, true)
+    assert.equal(toHostView(record({ autoProvision: null }), idleRuntime(), true).autoProvision, true)
   })
 
   it('defaults to enabled when neither the record nor the caller says', () => {
     // `toHostView`'s fourth argument is optional; the plugin always passes it, but
     // other callers (tests, projections) must not accidentally disable installs.
-    assert.equal(toHostView(record(), idleRuntime(), 'proxy').autoProvision, true)
+    assert.equal(toHostView(record(), idleRuntime()).autoProvision, true)
   })
 })

@@ -102,7 +102,6 @@ function host(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     errorUi: null,
     agentOutdated: false,
     modelProxy: false,
-    modelDirect: true,
     modelSource: 'direct',
     dshUpdate: null,
     retry: null,

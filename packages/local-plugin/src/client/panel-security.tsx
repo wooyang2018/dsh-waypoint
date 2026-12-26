@@ -122,9 +122,6 @@ export function SecurityCard({ api, t, security, onChanged }: SecurityCardProps)
                 </span>
               </label>
             </div>
-            {key === 'allowLocalModelCredentials' && security.locked.allowLocalModelKeyCopy && checked(key) && (
-              <p className="dshwp-detail dshwp-field-note">{t('settings.security.keyCopyLocked')}</p>
-            )}
           </div>
         ))}
       </div>

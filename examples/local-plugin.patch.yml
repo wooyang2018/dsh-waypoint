@@ -36,13 +36,8 @@
     remoteStart: systemd
     provisionTimeoutMs: 600000
 
-    # Profile-wide seed for hosts that never chose a model key source.
-    # A per-host choice made in Settings wins over these two.
-    credentialProxy: false
-    copyModelKey: true
-    remoteModelBaseUrl: https://api.deepseek.com/anthropic
-
-    # Proxy-mode endpoint used when a host (or the seed above) selects proxy:
+    # Model source is chosen per host (local proxy or remote direct); hosts
+    # that never chose use the local proxy by default. These tune proxy mode:
     credentialProxyUpstream: https://api.deepseek.com/anthropic
     credentialProxyRemotePort: 47821
     modelCredentialRef: DEEPSEEK_API_KEY
