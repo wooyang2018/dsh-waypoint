@@ -246,6 +246,12 @@ export interface MirrorRuntime {
   // --- Following lifecycle: whether work is scheduled, streaming or settled. ---
   timer: NodeJS.Timeout | undefined
   stream: AbortController | undefined
+  /**
+   * Whether the current SSE follower has delivered `ready` and has not ended,
+   * errored, or exited through a gap. Cleared when a new follower starts or the
+   * current one finishes; used only to slow polling to its reconciliation cadence.
+   */
+  streamHealthy: boolean
   assistant: AbortController | undefined
   running: boolean
   stopped: boolean
@@ -282,6 +288,13 @@ export interface MirrorRuntime {
    * dock must not show a guess in either direction.
    */
   pending: RemoteSessionPending | undefined
+  /**
+   * Monotonic generation of pending reads started for this runtime.
+   *
+   * Only a result whose generation is still current may replace `pending`, so an
+   * older poll response cannot overwrite a newer post-mutation or turn-end read.
+   */
+  pendingReadGeneration: number
   /**
    * The model pick this mirror is forwarding but has not seen replayed yet.
    *

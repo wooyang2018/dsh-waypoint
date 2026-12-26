@@ -57,7 +57,7 @@
 
 其余条目按写者唯一收敛：乐观提示与合成 `turn/end` 不写本地日志，队列归远端，挂载时不对齐沙箱模式；`model/selection` 只剩草稿那一半，记在草稿记录上、物化时转发一次（§4.7）。代价写在「副作用」一列里：设计用一次往返换掉一个不会自己暴露的混合存储。
 
-队列**不在这张表里**：它归远端 Agent 所有，镜像重放远端写的 `agent/inbox/spliced`，用 `GET /sessions/:id/pending` 读远端当前的队列，编辑/删除/steer 转发到远端的 `sessionController.updateQueue`（见 [sessions.md](sessions.md) §3）。沙箱模式也不在：它是远端日志里的事实，本地投影只是本机对上次重放结果的折叠，切换走 `setPermissionPresetOnHost`。
+队列**不在这张表里**：它归远端 Agent 所有，镜像重放远端写的 `agent/inbox/spliced`，用合并进 snapshot 的 pending 读取（旧 agent 回退到 `GET /sessions/:id/pending`）读远端当前的队列，编辑/删除/steer 转发到远端的 `sessionController.updateQueue`（见 [sessions.md](sessions.md) §3）。沙箱模式也不在：它是远端日志里的事实，本地投影只是本机对上次重放结果的折叠，切换走 `setPermissionPresetOnHost`。
 
 ### 1.2 读者唯一对 goal 折叠的直接结论
 
@@ -91,7 +91,7 @@
 | 事件 | 写入者 | 远端有对应物吗 | 重建后 |
 |---|---|---|---|
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
-| `agent/inbox/spliced`（队列行） | **重放**（远端写的那些），镜像不写，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
+| `agent/inbox/spliced`（队列行） | **重放**（远端写的那些），镜像不写，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由随 snapshot 合并/受门控刷新的 pending 读补上 |
 | `model/selection` | 已物化的镜像**不写**，只转发；草稿也**不写日志**，记在草稿记录上 | 草稿没有，已物化没有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
 | `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
@@ -142,7 +142,7 @@
 | `durableAssistantSteps`、`pendingAssistantEnds`、`assistantAttempt` | 流式输出的去重与收尾 | 同一段输出出现两次，或结束帧指向本地不存在的 seq |
 | `changesTurns` | 本地 seq → 变更卡轮次 | 变更卡空 |
 | `pendingSelection` | 已在飞行中的模型选择（往返期间显示用） | 选择器退回主机已记录的那个模型 |
-| `pending` | 宿主机上一次报的队列（只在已连接时被读，见 §4.7） | 队列回落到重放的 `inbox` 投影 |
+| `pending` | 宿主机上一次报的队列（只在已连接时被读，见 §4.7）；`pendingReadGeneration` 只让最新发起的读取写入它 | 队列回落到重放的 `inbox` 投影 |
 | `diverged` | 远端 seq 倒退 | 终态，只有重挂载能清 |
 | `persistDegraded`、`pollFailures`、`notFoundStreak` | 失败分级 | 影响是否停止跟随，不影响事实 |
 
@@ -330,6 +330,8 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 实现上 `pendingQueues` 以 `#hostPhase(...) !== 'connected'` 开头返回 `undefined`，因此不需要保存 `runtime.pendingAt` 一类的副本时间；连接时用 `runtime.pending`，断连时用重放投影。
 
+每次发起 pending 读取（合并轮询、旧 agent 回退或独立刷新）都会取得新的 `pendingReadGeneration`；响应返回时只有代次仍等于当前值的读取才能写入 `runtime.pending`，因此队列变更或实时流 `turn/end` 的较新答复不会被较早 poll 的迟到响应覆盖。
+
 ## 5. 一个关键约束案例：goal 锁死
 
 这条链说明了为什么写侧重放丢了事件会让读侧永久失明。关键输入是这三条：
@@ -388,7 +390,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 远端 `plugin:*` 记录同样无损：`eventRole` 只把**本插件自己的** `plugin:dsh-waypoint/` 当作 `local-only`，其余 `plugin:` 类型按远端 bookkeeping 重放；`ignorable` 随线上传输并带到 seed，实时路径改用 `appendPluginRecord` 提交，于是 `pluginRecordOf` 认得出它。副作用落在方向相反的那一半——`MIRROR_LOCAL_APPENDS` 不再包含远端记录，所以 `#transcriptBeyondRecord` 现在会**发现**日志里的远端插件记录，而不是把它当成自己的簿记。`MIRROR_WRITES_TOO` 也在白名单那次改动里失去了 `user/message` 与 `turn/end`，这条判定因此更严格。
 
 **本地写入留在日志之外（写侧，对应 §1.1 的表）。**
-队列读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；`#sendPrompt` 不追加本地节点；取消不合成 `turn/end`；`model/selection` 只转发；重命名与归档一律远端先（归档成功后由 `#deleteShadow` 删除影子，不写本地归档集合），能力缺失就拒绝而不是本地改一半；标题 pin 是写明的唯一豁免（理由见 §1.1 那一行）。代价要正面承认：入队、提示、模型选择各多一次往返；断连时队列回落到重放的 `inbox` 投影（§4.7）；取消之后 UI 会显示「仍在运行」直到远端真的结束。
+队列读远端（随 poll snapshot 合并或受门控的 `session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；`#sendPrompt` 不追加本地节点；取消不合成 `turn/end`；`model/selection` 只转发；重命名与归档一律远端先（归档成功后由 `#deleteShadow` 删除影子，不写本地归档集合），能力缺失就拒绝而不是本地改一半；标题 pin 是写明的唯一豁免（理由见 §1.1 那一行）。代价要正面承认：入队、提示、模型选择各多一次往返；断连时队列回落到重放的 `inbox` 投影（§4.7）；取消之后 UI 会显示「仍在运行」直到远端真的结束。
 
 草稿的三种选择——权限预设、审批策略、模型——同样不在日志里，而是记在草稿记录上、物化时各转发一次（§4.7）。理由是那段日志会被物化**复用**成镜像的 transcript，任何本地写都会变成远端没写过的事实，而 `#transcriptBeyondRecord` 会把它读成远端内容。
 

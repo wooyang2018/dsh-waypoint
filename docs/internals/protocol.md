@@ -166,7 +166,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `GET` | `/sessions` | `{ sessions: RemoteSessionSummary[] }` |
 | `GET` | `/workspaces/:workspaceId/sessions/all` | `WorkspaceSessionsResult`（能力 `session.workspace-sessions`） |
 | `GET` | `/workspaces/:workspaceId/sessions` | `{ sessions }`，已按该工作区过滤 |
-| `GET` | `/sessions/:sessionId?limit=N` | `SessionSnapshot` |
+| `GET` | `/sessions/:sessionId?limit=N&from=M&includePending=1` | `SessionSnapshot`；带 `from` 是从该序号开始的前向一页，不带是最新一页；`includePending=1` 时支持 `session.snapshot-pending` 的主机尽力附带 `pending`，读取失败或未请求时省略该字段 |
 | `GET` | `/sessions/:sessionId/events?cursor=N` | SSE；`event:` 是帧类型（`ready` / `event` / `heartbeat` / `end`） |
 | `GET` | `/sessions/:sessionId/assistant-events` | SSE 的 `event: assistant` 帧；只对活会话（否则 `session/not-live`） |
 | `GET` | `/sessions/:sessionId/jobs` | SSE 的 `event: rows` 帧，携带完整名单（`{ "type": "rows", "jobs": [...] }`）；这条流没有自然结束 |
@@ -179,7 +179,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
 | `GET` | `/terminals/:id/attach` | SSE 的 `event: frame` 终端帧；主机拒绝的 attach（未知、已关闭、未运行）在流打开之前用 JSON 错误信封答 `terminal/unavailable` |
-| `GET` | `/sessions/:id/pending` | `RemoteSessionPending`：队列两档与 plan 的只读投影 |
+| `GET` | `/sessions/:id/pending` | `RemoteSessionPending`：队列两档与 plan 的只读投影；继续供显式刷新与旧 agent 回退使用 |
 | `GET` | `/sessions/:id/subagents/:childId` | `SubagentObservation`：一个转发出去的子 agent 的现状 |
 | `GET` | `/schedule/catalog` | Host 的全部 Schedule 条目（`ScheduleCatalogEntry[]`），不激活目标 Session |
 | `GET` | `/schedule/events` | SSE 的 `ready` / `changed` 帧；只表示注册表变了，不携带任务数据，另有 `event: heartbeat` 保活 |
@@ -524,6 +524,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻的视图，调用方只取其中的 `activation`——goal 本身的状态永远来自本地重放 |
 | `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`，它会追加 `team/mode` |
 | `GET /sessions/:id/pending` | `session.pending` | 无（读）：`agent.inbox.nextTurn`/`nextStep` 与 `ctx.planMode.get(agent)` |
+| `GET /sessions/:id?includePending=1` | `session.snapshot-pending` | 无（读）：snapshot 响应尽力附带 pending；失败或缺省时省略 `pending`，snapshot 本身仍成功 |
 | `POST /sessions/:id/queue` | `session.queue` | `ctx.sessionController.updateQueue`，它会自己 splice 那个收件箱 |
 | `GET /sessions/:id/jobs`、`GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`，从远端 registry 流出 |
 | `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |
@@ -533,7 +534,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - **`get` 的空答案是答案。** 宿主当前没有 goal 时答 `{ "op": "get" }`，`view` 缺席。把它当成畸形帧就把"宿主没有 goal"变成了传输失败，调用方会保留它正想替换掉的旧值。
 - **目录变更由它的拥有者决定。** 主机把请求的路径相对会话自己的目录解析（相对路径在那里解析，不在这里），校验它指名一个已存在的目录，然后才提交。主机没有的路径答 `working-directory/not-found`；两侧都不写。
 - **Agent 是被解析的，不是被接收的。** 每个 handler 拿一个会话 id，并通过 `sessionController.resolveAgent`（在没有它的版本上回退到 `ctx.agents.get`）解析活的 Agent，因为 goal 与 Team 服务检查的是**实例身份**，一个从线上重建的值永远满足不了。
-- **队列是那条例外。** 另外四项都是「转发一次写、重放它追加的事件」；队列不行，因为它当前的状态里有一部分还没有事件可以重放。所以 `GET /pending` 是唯一一条"问一句远端"的路由。它有两条纪律：读失败只记 debug、不影响跟随（新鲜度可以丢，追赶不能停）；写永远不本地落（一个只在本地成功的编辑，正是它要消除的分叉）。
+- **队列是那条例外。** 另外四项都是「转发一次写、重放它追加的事件」；队列不行，因为它当前的状态里有一部分还没有事件可以重放。所以除 `GET /pending` 外，snapshot 还可在 `includePending=1` 时把这次远端读取合并进同一轮询；`pending` 缺省表示未请求或读取失败，不表示空队列（空队列是显式的空数组）。它有三条纪律：合并读取失败只省略字段，独立读取失败只记 debug，都不影响跟随（新鲜度可以丢，追赶不能停）；写永远不本地落（一个只在本地成功的编辑，正是它要消除的分叉）；本地的每次读取代次保证迟到的旧响应不能覆盖新答复。
 - **打不开的 job 流要大声失败。** 第一帧在 SSE 头写出之前就被拉取，所以"这台主机没有 job controller"或"没有这个 job"是 JSON 失败；一条打开了又没发帧就关掉的 SSE 会读成"job 已结束"。
 - **job id 是外来的。** `jobId` 指名远端 registry 里的一个 job，由被转发的名单本身携带。kill 一个**不**转发：任务控制需要一条拥有 id 映射的路由，而一个错的 id 可能停掉无关的进程。
 - **未分类的命名空间会被宣告。** 本地插件读自己的 `typert` registry，把自己分类表没覆盖的命名空间记进日志，于是一次长出新的 Remote 表面的 DSH 升级在启动时可见，而不是静默默认成本地。分类本身在 `packages/local-plugin/src/remote/namespace-policy.ts`。

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { JsonValue, RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { DEFAULT_CAPABILITIES, harness, parent } from '../support/mirror-fixture.ts'
 
 /**
  * What a mirrored Session shows as pending, and where that answer comes from.
@@ -274,6 +274,7 @@ describe('a pending read that fails', () => {
     const view = await mounted()
     try {
       // A host that answers nothing at all for `pendingState`.
+      view.test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.snapshot-pending'))
       view.test.hosts.pendingState = async () => { throw new Error('pending read is down') }
       await view.test.poll(parent.sessionId)
       await settle()

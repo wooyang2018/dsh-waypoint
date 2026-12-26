@@ -301,7 +301,10 @@ const AGENT_HANDLERS = {
     GET: async (route, { hostId, service, res, url }) => {
       const limit = parseLimit(url.searchParams.get('limit'), service.config.maxSnapshotEvents)
       const from = parseOffsetQuery(url.searchParams.get('from'))
-      sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit, from))
+      // Only the exact opt-in value folds pending into the snapshot; absent or
+      // any other value keeps the older response byte-for-byte in shape.
+      const includePending = url.searchParams.get('includePending') === '1'
+      sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit, from, includePending))
     },
   }),
   'web-url': entry('web-url', {

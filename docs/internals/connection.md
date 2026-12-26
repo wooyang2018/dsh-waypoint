@@ -195,6 +195,8 @@ return [
 
 **轮询那两个界是有来历的**：拿掉每主机那个，一台慢主机上挂几十个会话时，另一台正常主机的镜像要排在它们后面，症状是「另一台也变慢」——读起来完全不像并发上限，所以会被误判成隧道问题。只按主机分而不留进程级那个也不行：事件循环与远端的日志读是共享的，无限台主机各自 poll 会压满它。
 
+这两组车道也约束 pending 的独立刷新（挂载、队列变更、实时流 `turn/end`）与旧 agent 的顺序回退读取；SSE 健康时把轮询间隔降为对账频率只改变调度间隔，不放宽这里的并发上限。
+
 核对这两张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts` 重取数值，再逐个确认它属于哪一行；状态表按 `#setRuntime` 的调用点逐个数。
 
 相关页：[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](../usage/operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。

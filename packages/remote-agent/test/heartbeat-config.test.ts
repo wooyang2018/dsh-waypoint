@@ -54,9 +54,17 @@ const headers = {
   'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION),
 }
 
-async function agent(): Promise<{ service: RemoteAgentService, ctx: unknown }> {
+async function agent(options: { liveSession?: string } = {}): Promise<{ service: RemoteAgentService, ctx: unknown }> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-waypoint-heartbeat-'))
   tempDirectories.push(directory)
+  const live = options.liveSession === undefined
+    ? undefined
+    : {
+        id: options.liveSession,
+        seq: 0,
+        header: { cwd: '/tmp' },
+        snapshotEvents: () => [],
+      }
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },
     effect(fn: () => unknown) {
@@ -66,6 +74,7 @@ async function agent(): Promise<{ service: RemoteAgentService, ctx: unknown }> {
     on: () => () => undefined,
     off() {},
     get() { return undefined },
+    sessions: { get: (id: string) => live !== undefined && id === live.id ? live : undefined },
     webServer: {
       register: () => () => {},
       port: 12_345,
@@ -199,23 +208,55 @@ describe('the configured heartbeat reaches the streams that ping', () => {
     }
   })
 
-  it('leaves the Session log stream without a ping of its own', async () => {
+  it('leaves the Session log stream without an SSE keepalive comment of its own', async () => {
     // The other half of the contract, and the reason the option is a union: this
     // stream replays a commit several times a second while a turn runs, so it is
-    // its own heartbeat and a second timer would be noise. A change that "fixed"
-    // the other five by giving all seven a ping would be caught here rather than
-    // in production.
-    const { service, ctx } = await agent()
+    // its own heartbeat and a second keepalive would be noise. Session heartbeats
+    // arrive as `event: heartbeat` from the service's shared ticker, never as the
+    // comment `openSseStream` writes for the other streams.
+    const { service, ctx } = await agent({ liveSession: 'session-no-keepalive' })
     const { base, stop } = await serve(service, ctx)
     try {
       const text = await readUntil(
-        `${base}/dsh-waypoint-agent/api/v1/sessions/absent/stream`,
-        ': heartbeat',
+        `${base}/dsh-waypoint-agent/api/v1/sessions/session-no-keepalive/events?cursor=0`,
+        '\n: heartbeat',
         CONFIGURED_MS * 2.5,
       )
-      assert.doesNotMatch(text, /: heartbeat|event: heartbeat/u, 'a log stream must carry no ping of its own')
+      assert.match(text, /event: ready/u, 'the real Session stream was reached')
+      assert.doesNotMatch(
+        text,
+        /(?:^|\n): heartbeat/u,
+        'a log stream must carry no SSE keepalive comment of its own',
+      )
     } finally {
       await stop()
+      await service.dispose()
+    }
+  })
+
+  it('delivers heartbeat frames on each Session stream at config.heartbeatMs', async () => {
+    // The Session stream has no `event: heartbeat` keepalive of its own; these
+    // frames come from the service's shared ticker via the follower. Two
+    // concurrent followers must both receive them from the one configured
+    // interval, and a hardcoded 15 000 would produce nothing in this window.
+    const { service, ctx } = await agent({ liveSession: 'session-heartbeat' })
+    const { base, stop } = await serve(service, ctx)
+    try {
+      const url = `${base}/dsh-waypoint-agent/api/v1/sessions/session-heartbeat/events?cursor=0`
+      const [first, second] = await Promise.all([
+        readUntil(url, 'event: heartbeat', CONFIGURED_MS * 2.5),
+        readUntil(url, 'event: heartbeat', CONFIGURED_MS * 2.5),
+      ])
+      for (const [label, text] of [['first', first], ['second', second]] as const) {
+        assert.match(
+          text,
+          /event: heartbeat\ndata: \{[^\n]*"type":"heartbeat"/u,
+          `the ${label} Session follower must receive a heartbeat at ${String(CONFIGURED_MS)}ms; received ${JSON.stringify(text.slice(0, 300))}`,
+        )
+      }
+    } finally {
+      await stop()
+      await service.dispose()
     }
   })
 })

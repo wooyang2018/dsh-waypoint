@@ -227,6 +227,23 @@ export function pollDelayMs(failures: number, pollMs: number): number {
 }
 
 /**
+ * How long a mirror waits before its next poll.
+ *
+ * While SSE is healthy and the last poll succeeded, snapshots are only a
+ * reconciliation fallback, so polling slows to the same floor the catalog sync
+ * uses. Any poll failure or stream exit returns to the fast interval and the
+ * existing failure ladder.
+ */
+export function mirrorPollDelayMs(
+  streamHealthy: boolean,
+  pollFailures: number,
+  mirrorPollMs: number,
+): number {
+  if (streamHealthy && pollFailures === 0) return Math.max(5_000, mirrorPollMs * 4)
+  return pollDelayMs(pollFailures, mirrorPollMs)
+}
+
+/**
  * Consecutive `session/not-found` answers that mean the Session is really gone.
  *
  * One is not enough: a host that has just restarted, or a log read that raced a
@@ -5846,24 +5863,50 @@ export class RemoteMirrorService {
     return applied.enabled
   }
 
+  /** Start one pending read generation for this runtime. */
+  #nextPendingGeneration(runtime: MirrorRuntime): number {
+    runtime.pendingReadGeneration += 1
+    return runtime.pendingReadGeneration
+  }
+
+  /**
+   * Apply one pending answer only if it belongs to the latest read started.
+   *
+   * The read may have started before a queue mutation or a live `turn/end`
+   * refresh; its response arriving later must not overwrite that newer answer.
+   */
+  #applyPending(runtime: MirrorRuntime, generation: number, pending: RemoteSessionPending | undefined): void {
+    if (pending === undefined || this.#detached(runtime)) return
+    if (generation !== runtime.pendingReadGeneration) return
+    runtime.pending = pending
+  }
+
+  /**
+   * Read the owner's pending input inside a PollGate lane already held by this
+   * call, without asking the gate for a second lane.
+   */
+  async #readPendingInLane(runtime: MirrorRuntime): Promise<void> {
+    if (this.#detached(runtime)) return
+    const generation = this.#nextPendingGeneration(runtime)
+    const pending = await this.#pendingQueue.read(runtime.record.localSessionId)
+    this.#applyPending(runtime, generation, pending)
+  }
+
   /**
    * Read one mirrored Session's pending input from its owner and remember it.
    *
-   * Failure is deliberately swallowed by every caller and logged at debug: this is
-   * a convenience read that makes the dock current, and a host that cannot answer
-   * must not stop the mirror from following its Session. What a failure costs is
-   * freshness, not correctness — the `inbox` projection still answers.
+   * The read takes a lane from the same {@link PollGatePool} as polling, so a
+   * mount, queue mutation or live turn end cannot bypass the concurrency bound.
+   * Failure is deliberately swallowed by every caller and logged at debug: this
+   * is a convenience read, and a failed one costs freshness, not correctness.
    *
-   * `#detached` is checked after the await because a mount can be torn down while
-   * the request is out, and writing `pending` on a stopped runtime would leave a
-   * value nothing refreshes.
    * @param runtime - mirror whose pending input is read.
    */
   async #refreshPending(runtime: MirrorRuntime): Promise<void> {
     if (this.#detached(runtime)) return
-    const pending = await this.forwardPending(runtime.record.localSessionId)
-    if (pending === undefined || this.#detached(runtime)) return
-    runtime.pending = pending
+    await this.#polls.run(runtime.record.hostId, async () => {
+      await this.#readPendingInLane(runtime)
+    })
   }
 
   /**
@@ -5888,7 +5931,18 @@ export class RemoteMirrorService {
    * @returns the owner's pending input, or undefined when this side must fall back.
    */
   async forwardPending(localSessionId: string): Promise<RemoteSessionPending | undefined> {
-    return this.#pendingQueue.read(localSessionId)
+    const mirror = this.mirrorFor(localSessionId)
+    if (mirror === undefined || mirror.remoteSessionId === '') return undefined
+    return this.#polls.run(mirror.hostId, async () => {
+      const runtime = this.#runtimes.get(localSessionId)
+      if (runtime === undefined || this.#detached(runtime)) {
+        return this.#pendingQueue.read(localSessionId)
+      }
+      const generation = this.#nextPendingGeneration(runtime)
+      const pending = await this.#pendingQueue.read(localSessionId)
+      this.#applyPending(runtime, generation, pending)
+      return pending
+    })
   }
 
   /**
@@ -7215,6 +7269,7 @@ export class RemoteMirrorService {
       // Following lifecycle.
       timer: undefined,
       stream: undefined,
+      streamHealthy: false,
       assistant: undefined,
       running: seededOpenTurn,
       stopped: false,
@@ -7237,6 +7292,7 @@ export class RemoteMirrorService {
       // Pending sends, queue and in-flight model pick.
       pendingUsers: [],
       pending: undefined,
+      pendingReadGeneration: 0,
       // Card de-duplication.
       expiredQuestions: new Set(),
       expiredApprovals: new Set(),
@@ -7425,7 +7481,7 @@ export class RemoteMirrorService {
           )
         })
       },
-      pollDelayMs(runtime.pollFailures, this.#config.mirrorPollMs),
+      mirrorPollDelayMs(runtime.streamHealthy, runtime.pollFailures, this.#config.mirrorPollMs),
     )
   }
 
@@ -7480,11 +7536,14 @@ export class RemoteMirrorService {
         this.#haltRuntime(runtime, false)
         return
       }
+      const includePending = this.#hosts.supportsAgent(runtime.record.hostId, 'session.snapshot-pending')
+      const pendingGeneration = includePending ? this.#nextPendingGeneration(runtime) : undefined
       const snapshot = await this.#hosts.snapshot(
         runtime.record.hostId,
         runtime.record.remoteSessionId,
         this.#config.mirrorMaxEvents,
         runtime.record.lastSeq > 0 ? runtime.record.lastSeq : undefined,
+        includePending,
       )
       if (runtime.stopped || this.#disposed) return
       // A remote that restarted can resume its sequence numbers from the start.
@@ -7506,18 +7565,29 @@ export class RemoteMirrorService {
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
-      // The queue is the owner's, and nothing in the replayed log moves it: a
-      // message queued or steered from the remote Web UI produces no event this
-      // side can fold. One read per poll is what keeps the dock honest, and it is
-      // deliberately after the replay so a splice the same poll carried is already
-      // in the projection the read replaces.
-      void this.#refreshPending(runtime).catch(error => {
-        this.#log.debug(
-          'dsh-waypoint: could not refresh the pending queue of %s: %s',
-          runtime.record.remoteSessionId,
-          String(error),
-        )
-      })
+      // The queue belongs to the owner and the snapshot is authoritative for it.
+      // A capable host returns it in the same round trip; an older host gets one
+      // sequential read inside this poll's lane. Either path stays inside the
+      // gate and applies only if no newer read has started in the meantime.
+      if (pendingGeneration !== undefined) {
+        if (snapshot.pending !== undefined) this.#applyPending(runtime, pendingGeneration, snapshot.pending)
+        else {
+          this.#log.debug(
+            'dsh-waypoint: snapshot for %s omitted pending input',
+            runtime.record.remoteSessionId,
+          )
+        }
+      } else {
+        try {
+          await this.#readPendingInLane(runtime)
+        } catch (error) {
+          this.#log.debug(
+            'dsh-waypoint: could not refresh the pending queue of %s: %s',
+            runtime.record.remoteSessionId,
+            String(error),
+          )
+        }
+      }
       this.#settleColdRemote(runtime, snapshot)
       if (runtime.record.lastSeq !== lastSeqBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
@@ -7592,15 +7662,6 @@ export class RemoteMirrorService {
       this.#setRunning(runtime, false)
     } else if (turnStillOpen) {
       runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
-    }
-    if (!turnStillOpen) {
-      void this.#refreshPending(runtime).catch(error => {
-        this.#log.debug(
-          'dsh-waypoint: could not refresh the pending queue of %s: %s',
-          runtime.record.remoteSessionId,
-          String(error),
-        )
-      })
     }
     if (runtime.running) return
     this.#haltRuntime(runtime, false)
@@ -7704,7 +7765,7 @@ export class RemoteMirrorService {
       // bookkeeping. `#projectEventLocked` still re-checks under the lock, so
       // this early exit never carries the duplicate decision on its own.
       if (event.seq < runtime.record.lastSeq) continue
-      const outcome = await this.#projectEvent(runtime, event)
+      const outcome = await this.#projectEvent(runtime, event, 'snapshot')
       if (outcome !== 'past-gap') continue
       // A gap is not an error to retry: the snapshot is the authority on the remote
       // log, so adopt its sequence and rebuild the mapping from it. Throwing here
@@ -7718,7 +7779,7 @@ export class RemoteMirrorService {
       this.#adoptSnapshotSequence(runtime, event.seq)
       // Adopting may have moved the floor past this event (it deletes every mapping
       // entry at or beyond the hole), so project it only if it is still next.
-      if (event.seq >= runtime.record.lastSeq) await this.#projectEvent(runtime, event)
+      if (event.seq >= runtime.record.lastSeq) await this.#projectEvent(runtime, event, 'snapshot')
     }
   }
 
@@ -7782,8 +7843,9 @@ export class RemoteMirrorService {
   async #projectEvent(
     runtime: MirrorRuntime,
     event: RemoteSessionEvent,
+    origin: 'snapshot' | 'stream',
   ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
-    return this.#projectionStep(runtime, () => this.#projectEventLocked(runtime, event))
+    return this.#projectionStep(runtime, () => this.#projectEventLocked(runtime, event, origin))
   }
 
   /**
@@ -7801,6 +7863,7 @@ export class RemoteMirrorService {
   async #projectEventLocked(
     runtime: MirrorRuntime,
     event: RemoteSessionEvent,
+    origin: 'snapshot' | 'stream',
   ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
     // Re-read both guards inside the lock: another pass may have consumed this seq
     // or advanced the floor past it while this one waited for a lane.
@@ -7854,7 +7917,7 @@ export class RemoteMirrorService {
       // up permanently blank.
       await this.#prefetchChanges(runtime, event)
       await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-      this.#appendEvent(runtime, event)
+      this.#appendEvent(runtime, event, origin)
     } catch (error) {
       // One event the local projection rejects must not freeze every event after it.
       // Skipping keeps the mirror live; the transcript records the hole so the loss
@@ -8037,8 +8100,12 @@ export class RemoteMirrorService {
     if (runtime.stopped || this.#disposed || runtime.stream !== undefined) return
     const controller = new AbortController()
     runtime.stream = controller
-    void this.#followStream(runtime, controller.signal).finally(() => {
-      if (runtime.stream === controller) runtime.stream = undefined
+    runtime.streamHealthy = false
+    void this.#followStream(runtime, controller).finally(() => {
+      if (runtime.stream !== controller) return
+      runtime.stream = undefined
+      runtime.streamHealthy = false
+      if (!runtime.stopped && !this.#disposed) this.#schedule(runtime)
     })
   }
 
@@ -8051,7 +8118,8 @@ export class RemoteMirrorService {
   // Entry points: #poll, #followStream, #appendEvent
   // ==========================================================================
 
-  async #followStream(runtime: MirrorRuntime, signal: AbortSignal): Promise<void> {
+  async #followStream(runtime: MirrorRuntime, controller: AbortController): Promise<void> {
+    const signal = controller.signal
     try {
       for await (const frame of this.#hosts.followSessionEvents(
         runtime.record.hostId,
@@ -8061,6 +8129,13 @@ export class RemoteMirrorService {
       )) {
         if (runtime.stopped || this.#disposed || signal.aborted) return
         if (frame.type === 'end') return
+        if (frame.type === 'ready') {
+          if (runtime.stream === controller && !runtime.stopped && !this.#disposed) {
+            runtime.streamHealthy = true
+            this.#schedule(runtime)
+          }
+          continue
+        }
         if (frame.type !== 'event') continue
         const event = frame.event
         // The outer check is an early exit only: it keeps a replayed suffix from
@@ -8087,7 +8162,7 @@ export class RemoteMirrorService {
         // lock inside `#projectEvent`, which re-reads the position after taking it:
         // the poll may have projected this seq (or a later one) while this loop was
         // awaiting the fetches of an earlier event.
-        const outcome = await this.#projectEvent(runtime, event)
+        const outcome = await this.#projectEvent(runtime, event, 'stream')
         if (outcome === 'past-gap') {
           // A gap that appeared while this stream was running rather than before it
           // started: the same handling as the pre-check above, for the same reason.
@@ -8120,7 +8195,7 @@ export class RemoteMirrorService {
     }
   }
 
-  #appendEvent(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+  #appendEvent(runtime: MirrorRuntime, event: RemoteSessionEvent, origin: 'snapshot' | 'stream'): void {
     // A remote `/cd` names a directory in that host's world, and this is where its
     // spelling first becomes a string the rest of the process will spawn from.
     // Recorded before the projection below: the pair describes the remote, not this
@@ -8193,13 +8268,15 @@ export class RemoteMirrorService {
       // remote's cancel keeps the inbox unless the caller drops it, and the read
       // reports whichever it chose.
       void reason
-      void this.#refreshPending(runtime).catch(error => {
-        this.#log.debug(
-          'dsh-waypoint: could not refresh the pending queue of %s: %s',
-          runtime.record.remoteSessionId,
-          String(error),
-        )
-      })
+      if (origin === 'stream') {
+        void this.#refreshPending(runtime).catch(error => {
+          this.#log.debug(
+            'dsh-waypoint: could not refresh the pending queue of %s: %s',
+            runtime.record.remoteSessionId,
+            String(error),
+          )
+        })
+      }
     }
   }
 

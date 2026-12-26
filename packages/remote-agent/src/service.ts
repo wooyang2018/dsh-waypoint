@@ -163,6 +163,7 @@ import {
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
 import { ApprovalBridge } from './approvals.ts'
+import { HeartbeatTicker } from './heartbeat.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -387,6 +388,8 @@ export class RemoteAgentService {
   readonly catalog: RemoteCatalogService
 
   #state: AgentState
+  /** One interval shared by every Session follower on this service. */
+  readonly #heartbeat: HeartbeatTicker
   /** Pending approvals, attached streams and their race with the remote UI. */
   readonly #approvals: ApprovalBridge
   /**
@@ -409,6 +412,7 @@ export class RemoteAgentService {
   readonly #subagentReceipts = new SubagentReceipts()
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
+    this.#heartbeat = new HeartbeatTicker(config.heartbeatMs)
     this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
@@ -658,6 +662,11 @@ export class RemoteAgentService {
         // degrades to `{ active: false }` rather than withholding the route, because
         // a mirror without a queue would be worse than a mirror without a plan.
         'session.pending',
+        // Unconditional beside `session.pending`: the snapshot route accepts
+        // `includePending=1` in this build and returns pending input when that
+        // best-effort read succeeds. Absence in a snapshot still means "not read
+        // or unavailable", never an empty queue.
+        'session.snapshot-pending',
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
       modelBaseUrl: process.env.DEEPSEEK_BASE_URL ?? null,
@@ -2110,7 +2119,37 @@ export class RemoteAgentService {
    * requested start was no longer readable (the next returned event starts later),
    * not that more events follow this page.
    */
-  async snapshotSession(hostId: string, sessionId: string, limit?: number, from?: number): Promise<SessionSnapshot> {
+  async snapshotSession(
+    hostId: string,
+    sessionId: string,
+    limit?: number,
+    from?: number,
+    includePending = false,
+  ): Promise<SessionSnapshot> {
+    const snapshot = await this.#snapshotSessionPage(hostId, sessionId, limit, from)
+    if (!includePending) return snapshot
+    // Best effort and after the snapshot: a pending failure loses only this
+    // response's freshness, never the snapshot it is travelling beside.
+    try {
+      return { ...snapshot, pending: await this.pendingState(sessionId) }
+    } catch (error) {
+      try {
+        this.ctx.logger.debug(
+          `dsh-waypoint-agent: snapshot pending read failed for ${sessionId}: ${messageOf(error)}`,
+        )
+      } catch {
+        // Logging must not turn the optional half into a snapshot failure.
+      }
+      return snapshot
+    }
+  }
+
+  async #snapshotSessionPage(
+    hostId: string,
+    sessionId: string,
+    limit?: number,
+    from?: number,
+  ): Promise<SessionSnapshot> {
     if (from !== undefined && (!Number.isSafeInteger(from) || from < 0)) {
       throw new RemoteProtocolError({
         code: 'request/invalid',
@@ -2449,7 +2488,7 @@ export class RemoteAgentService {
     const live = await this.assertCanFollow(sessionId, cursor)
     return followLiveSession(this.ctx, live, cursor, {
       hostId,
-      heartbeatMs: this.config.heartbeatMs,
+      heartbeat: this.#heartbeat,
       signal,
     })
   }
@@ -2606,6 +2645,7 @@ export class RemoteAgentService {
 
   /** Publish the final state and wait for it to reach disk. */
   async dispose(): Promise<void> {
+    this.#heartbeat.dispose()
     await this.terminals.dispose()
     try {
       // A second process that already exited wrote its own final state over ours

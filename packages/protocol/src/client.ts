@@ -341,6 +341,7 @@ export class RemoteAgentClient {
     const query: string[] = []
     if (options.limit !== undefined) query.push(`limit=${encodeURIComponent(String(options.limit))}`)
     if (options.from !== undefined) query.push(`from=${encodeURIComponent(String(options.from))}`)
+    if (options.includePending === true) query.push('includePending=1')
     const suffix = query.length === 0 ? '' : `?${query.join('&')}`
     return this.#request(`${sessionPath(sessionId)}${suffix}`, isSessionSnapshot)
   }

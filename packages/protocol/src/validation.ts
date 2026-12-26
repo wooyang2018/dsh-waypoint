@@ -352,6 +352,7 @@ export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
     && Array.isArray(value.events)
     && value.events.every(isRemoteEvent)
     && typeof value.truncated === 'boolean'
+    && (value.pending === undefined || isRemoteSessionPending(value.pending))
 }
 
 /** Guard for `session.create`. */

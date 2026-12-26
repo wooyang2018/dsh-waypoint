@@ -803,6 +803,16 @@ export class RemoteHostsService {
     )
   }
 
+  /**
+   * One host view by id, or undefined when this process has no such record.
+   *
+   * Backed by the registry's existing map, so callers on hot paths can ask by
+   * id without copying and sorting the whole roster.
+   */
+  hostView(id: string): HostView | undefined {
+    return this.#records.has(id) ? this.view(id) : undefined
+  }
+
   /** Profile-wide default used by records that never chose explicitly. */
   #defaultModelSource(): ModelSource {
     if (!this.securityState().effective.allowLocalModelCredentials) return 'direct'
@@ -1531,12 +1541,21 @@ export class RemoteHostsService {
    * Read one session snapshot.
    *
    * `from` is the inclusive sequence to start at; omitting it keeps the newest
-   * window that seeding and compatibility callers expect.
+   * window that seeding and compatibility callers expect. `includePending`
+   * asks a capable agent to include the Session's pending input in the same
+   * response.
    */
-  async snapshot(id: string, sessionId: string, limit?: number, from?: number): Promise<SessionSnapshot> {
+  async snapshot(
+    id: string,
+    sessionId: string,
+    limit?: number,
+    from?: number,
+    includePending = false,
+  ): Promise<SessionSnapshot> {
     return this.#withClient(id, client => client.snapshotSession(sessionId, {
       ...limit === undefined ? {} : { limit },
       ...from === undefined ? {} : { from },
+      ...includePending ? { includePending: true } : {},
     }))
   }
 
