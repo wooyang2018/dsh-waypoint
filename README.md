@@ -106,8 +106,7 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 Only the official DSH Desktop client is a verified GUI target. Other DSH GUI plugins, community forks,
 modified clients, and non-DSH GUIs have **not** been tested. This release supports the DSH 0.3 line
 (`>=0.3.0-rc.1 <0.4.0-0`); earlier minor lines are refused by the package's dependency range. New
-remote installs follow the local DSH runtime version by default and can be pinned with
-`remoteDshVersion`.
+remote installs follow the local DSH runtime version.
 
 ## What works now
 
@@ -404,7 +403,6 @@ The common settings, as a profile override:
     remoteDshHome: ~/.dsh
     # npm globals (pnpm and @deepseek-ai/dsh) go into this prefix; empty asks `npm prefix -g`.
     remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.3.0-rc.4  # pin a remote DSH version; omit to follow the local DSH version
     remotePnpmVersion: 11.21.0
     # Remote-visible proxy for npm and DSH downloads. Empty means inspect the remote login shell.
     remoteInstallProxy: ''
@@ -504,8 +502,8 @@ each with its manual steps and why no automation exists.
 
 The pages under `docs/` are written in Chinese; [docs/README.md](docs/README.md) is their index, with a
 one-line summary per page, three entry points (install, change code, troubleshoot), and the same
-four-directory split used here. This list names every page so the repository needs only one place to
-look.
+reader-facing directories used here, plus approved designs under `docs/specs/`. This list names every
+page so the repository needs only one place to look.
 
 **`docs/usage/` — getting started and operating**
 
@@ -560,6 +558,10 @@ look.
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+**`docs/specs/` — approved designs**
+
+- [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 
 ## Packages
 

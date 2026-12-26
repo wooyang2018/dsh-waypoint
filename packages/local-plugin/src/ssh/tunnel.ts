@@ -22,7 +22,7 @@ export interface TunnelOptions {
   readonly target: ParsedSshTarget
   readonly remotePort: number
   readonly connectTimeoutMs: number
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   /** Local IPv4 loopback address to bind; a fresh endpoint is allocated when absent. */
   readonly localHost?: string
   /** Reverse forward used by the local model credential proxy. */

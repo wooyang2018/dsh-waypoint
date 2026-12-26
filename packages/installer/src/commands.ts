@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
   isAgentDiscoveryState,
-  isAgentLive,
   type AgentDiscoveryState,
 } from '@dsh-waypoint/protocol'
 import { displayHomePath, fromOptions, nodePathPrelude, shellLiteral, shellPath } from './bootstrap.ts'
@@ -263,11 +262,11 @@ echo "dsh_web_processes=$(pgrep -fc "$COUNT_PATTERN" 2>/dev/null || echo 0)"
 /** Discover the remote agent state. Never returns the token. */
 export async function commandDiscover(options: InstallerOptions): Promise<string> {
   const target = requireTarget(options)
-  const state = await discoverState(target, options)
+  const { state, live } = await probeState(target, options)
   const summary = {
     host: target.canonical,
     port: state.port,
-    live: isAgentLive(state),
+    live,
     agentVersion: state.agentVersion,
     dshVersion: state.dshVersion,
     startedAt: state.startedAt,
@@ -283,6 +282,80 @@ export async function commandDiscover(options: InstallerOptions): Promise<string
     `started: ${summary.startedAt}`,
     `state: ${summary.stateFile}`,
   ].join('\n')
+}
+
+/**
+ * Facts the host probe printed ahead of the state document.
+ *
+ * Purely parses the output of the probe command; the liveness answer is
+ * `alive && command-looks-like-agent && portOpen !== '0'`, never a document
+ * shape. An unreadable command name counts as unknown (not a refusal), matching
+ * the startup squatter rule.
+ */
+export function parseAgentProbeOutput(stdout: string): {
+  readonly document: string
+  readonly alive: boolean
+  readonly command: string
+  readonly portOpen: '0' | '1' | 'unknown'
+} {
+  const alive = /^ALIVE=([01])$/mu.exec(stdout)?.[1] === '1'
+  const command = (/^COMM=(.*)$/mu.exec(stdout)?.[1] ?? '').trim()
+  const portRaw = /^PORT_OPEN=(0|1|unknown)$/mu.exec(stdout)?.[1]
+  const portOpen = portRaw === '0' || portRaw === '1' ? portRaw : 'unknown'
+  const document = stdout
+    .split('\n')
+    .filter(line => !/^(?:ALIVE|COMM|PORT_OPEN)=/u.test(line))
+    .join('\n')
+  return { document, alive, command, portOpen }
+}
+
+/** Whether the probe facts say the recorded process is serving. */
+export function probeOutputIsLive(stdout: string): boolean {
+  const facts = parseAgentProbeOutput(stdout)
+  if (!facts.alive) return false
+  if (facts.portOpen === '0') return false
+  if (facts.command !== '' && !/(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(facts.command)) return false
+  return true
+}
+
+/**
+ * Read and validate the state file plus the host-side probe facts in one SSH
+ * round trip. `live` is never inferred from the document's shape.
+ */
+async function probeState(
+  target: ParsedTarget,
+  options: InstallerOptions,
+): Promise<{ readonly state: AgentDiscoveryState; readonly live: boolean }> {
+  const stateFile = remoteStatePath(options)
+  const command = [
+    `DOC="$(cat -- ${stateFile} 2>/dev/null || true)"`,
+    'if [ -z "$DOC" ]; then exit 0; fi',
+    'PID=$(printf "%s" "$DOC" | sed -n \'s/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p\' | head -1)',
+    'PORT=$(printf "%s" "$DOC" | sed -n \'s/.*"port": *\\([0-9][0-9]*\\).*/\\1/p\' | head -1)',
+    'if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then echo "ALIVE=1"; else echo "ALIVE=0"; fi',
+    'COMM=""',
+    'if [ -n "$PID" ]; then COMM=$(ps -p "$PID" -o comm= 2>/dev/null | head -1 | tr -d "\\r"); fi',
+    'echo "COMM=$COMM"',
+    'PORT_STATE=unknown',
+    'if [ -n "$PORT" ] && command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then',
+    '  if timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT" 2>/dev/null; then PORT_STATE=1; else PORT_STATE=0; fi',
+    'fi',
+    'echo "PORT_OPEN=$PORT_STATE"',
+    'printf "%s" "$DOC"',
+  ].join('\n')
+  const result = await runRemote(target, command, { ...sshOptions(options), echoStdout: false })
+  const facts = parseAgentProbeOutput(result.stdout)
+  if (facts.document.trim() === '') {
+    throw new Error(`remote agent state file not found at ${stateFile}`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(facts.document)
+  } catch (error) {
+    throw new Error('remote agent state file is not valid JSON', { cause: error })
+  }
+  if (!isAgentDiscoveryState(parsed)) throw new Error('remote agent state file has an unexpected shape')
+  return { state: parsed, live: probeOutputIsLive(result.stdout) }
 }
 
 /** Print a ready-to-run tunnel command. */

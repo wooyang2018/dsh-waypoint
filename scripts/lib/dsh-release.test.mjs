@@ -110,18 +110,15 @@ describe('declared baseline rewrites', () => {
       'packages/local-plugin/src/remote/namespace-policy.ts':
         ' * The Agent-addressed Remote namespaces a DSH `1.0.0` host exposes.\n',
       'README.md': '| [DSH](https://github.com/deepseek-ai/deepseek-harness) | '
-        + '[**1.0.0**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0) (tested) |\n'
-        + '    # remoteDshVersion: 1.0.0  # pin\n',
+        + '[**1.0.0**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0) (tested) |\n',
       'README.zh.md': '| [DSH](https://github.com/deepseek-ai/deepseek-harness) | '
-        + '[**1.0.0**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0)（已测试） |\n'
-        + '    # remoteDshVersion: 1.0.0  # 固定\n',
+        + '[**1.0.0**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0)（已测试） |\n',
       'packages/local-plugin/README.md': '[`1.0.0`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0)\n'
         + 'supports the DSH 0.3 line (`1.0.0` tested, range `>=0.3.0-rc.1 <0.4.0-0`)\n',
       'SECURITY.md': '[`1.0.0`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0)\n',
       'CONTRIBUTING.md': '[`1.0.0`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0)\n'
         + 'CI runs against `DSH_TARGET` (`1.0.0`), re-pinning.\n',
       'RELEASING.md': '[`1.0.0`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.0.0); other\n',
-      'examples/local-plugin.patch.yml': '    # remoteDshVersion: 1.0.0  # pin\n',
       'pnpm-workspace.yaml': WORKSPACE.replaceAll('1.0.0', '1.0.0'),
       'package.json': '{"devDependencies":{"@deepseek-ai/dsh-a":"1.0.0","@deepseek-ai/cordis":"4.2.0"}}',
       'packages/local-plugin/package.json': '{"devDependencies":{"@deepseek-ai/dsh-a":"1.0.0"}}',
@@ -135,7 +132,7 @@ describe('declared baseline rewrites', () => {
     })
     assert.deepEqual(problems, [])
     assert.equal(rewritten['CHANGELOG.md'], undefined)
-    assert.match(rewritten['README.md'] ?? '', /\*\*2\.0\.0\*\*[\s\S]*remoteDshVersion: 2\.0\.0/u)
+    assert.match(rewritten['README.md'] ?? '', /\*\*2\.0\.0\*\*/u)
     assert.match(rewritten['pnpm-workspace.yaml'] ?? '', /'@deepseek-ai\/cordis': 4\.2\.0/u)
     assert.equal(rewritten['packages/local-plugin/README.md'], files['packages/local-plugin/README.md'].replaceAll('1.0.0', '2.0.0'))
   })

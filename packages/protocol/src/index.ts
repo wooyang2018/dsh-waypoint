@@ -219,11 +219,7 @@ export type {
   WebUrlResult,
 } from './types.ts'
 
-export {
-  DISCOVERY_STATE_VERSION,
-  isAgentLive,
-  isAgentReachable,
-} from './discovery.ts'
+export { DISCOVERY_STATE_VERSION } from './discovery.ts'
 export type { AgentDiscoveryState } from './discovery.ts'
 
 export {

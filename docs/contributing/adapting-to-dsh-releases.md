@@ -141,7 +141,7 @@ node scripts/check/check-dsh-version.mjs
 | 类别 | 落点 | 判定 |
 |---|---|---|
 | 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里的散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/dev/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
-| 支持矩阵与示例 | `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`examples/local-plugin.patch.yml` | 每一处**形状**（徽章标签、徽章链接的 tag、`remoteDshVersion` 示例）都必须等于，不是"文件里出现过就行" |
+| 支持矩阵与示例 | `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`examples/local-plugin.patch.yml` | 每一处**形状**（徽章标签、徽章链接的 tag）都必须等于，不是"文件里出现过就行" |
 | 声明不扫 | `CHANGELOG.md`（已发布段落记录了当时版本） | 豁免，理由写在 `EXEMPT` 里 |
 
 门禁是**显式站点表**，不是"grep 旧版本号"；两种结构性失败同样是**硬失败**：站点文件不存在（清单与磁盘漂移），或某个站点的正则匹配不到（那一行被重写，于是这个钉静默地不再被检查）。

@@ -60,29 +60,17 @@ function host(options: { readonly resumable?: boolean } = {}) {
  * Build the service without running its start-up graph.
  *
  * The constructor is private because `create` also opens the state file, binds
- * the listener and probes the PTY — none of which this file is about. It still
- * wants the state record those steps would have produced, so the stub is the
- * minimum `AgentState` the identity fields read.
+ * the listener and probes the PTY — none of which this file is about. The stub
+ * passes the identity fields the constructor now takes directly.
  */
 function serviceFor(ctx: unknown): RemoteAgentService {
-  const state = {
-    version: 1,
-    token: 'test-token-0123456789',
-    port: 40_001,
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    agentVersion: '0.0.0-test',
-    dshVersion: '0.3.0-rc.2',
-    url: 'http://127.0.0.1:40001',
-  }
   return new (RemoteAgentService as unknown as {
-    new (ctx: unknown, config: unknown, state: unknown, token: string, dshVersion: string): RemoteAgentService
+    new (ctx: unknown, config: unknown, token: string, startedAt: string, dshVersion: string): RemoteAgentService
   })(ctx, {
     defaultSnapshotEvents: 500,
     maxSnapshotEvents: 2_000,
     heartbeatMs: 15_000,
-  }, state, state.token, state.dshVersion)
+  }, 'test-token-0123456789', new Date().toISOString(), '0.3.0-rc.2')
 }
 
 describe('following a cold Session', () => {

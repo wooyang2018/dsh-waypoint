@@ -20,7 +20,7 @@ import { describeLiveSquatter, type AgentState } from '../src/state.ts'
 /** A state file naming `pid`, which a running agent wrote. */
 function state(pid: number, extra: Partial<AgentState> = {}): AgentState {
   return {
-    version: 1,
+    version: 2,
     token: 'a'.repeat(64),
     port: 41_234,
     pid,
@@ -61,13 +61,6 @@ describe('refusing to be the second dsh web on one DSH_HOME', () => {
   it('allows the process asking, which is the one that will write next', () => {
     // The restart path re-reads its own state file with its own pid in it.
     assert.equal(describeLiveSquatter(state(process.pid), table({ [process.pid]: 'node' })), undefined)
-  })
-
-  it('allows a record that says its owner stopped', () => {
-    // `withStopped` marks a clean exit. That pid may still be alive as something
-    // else, and the note is the evidence that this listener is gone.
-    const stopped = state(4242, { port: null, url: null, stoppedAt: '2026-01-01T00:00:09.000Z' })
-    assert.equal(describeLiveSquatter(stopped, table({ 4242: 'node' })), undefined)
   })
 
   it('allows an unnameable pid rather than guessing', () => {

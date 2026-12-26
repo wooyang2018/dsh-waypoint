@@ -47,7 +47,7 @@
     mirrorMaxEvents: 5000
 ```
 
-远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键，其中只有 `remoteDshVersion`（空值表示跟随本地 DSH 版本）是注释掉的。
+远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键。
 
 一个 `~` 开头的路径在这里的展开规则值得注意：`stateDir` 这类本地路径按 **`DSH_HOME`** 展开，不是按操作系统 home。所以要指到真正的家目录要用绝对路径；`~/.dsh/remote` 会变成 `<DSH_HOME>/.dsh/remote`。远端路径（`remoteDshHome`）不做本地展开——它原样送到远端 shell，由那边展开。
 
@@ -74,15 +74,15 @@
 | `reconnect` | `true` | 传输失败后是否自动重连 | 只在确实要手动掌控连接时关掉。关掉后隧道一断就停在断开态 |
 | `maxReconnectDelayMs` | `30000`（1 000–600 000） | 重连退避的上限；窗口用尽后的低频探测也用它当间隔 | 主机启动很慢时调大，减少无效尝试 |
 | `reconnectWindowMs` | `120000`（0–3 600 000） | **一段故障**允许持续多久之后停止自动重连。从第一次失败开始计时，不是从上次健康开始——所以几次小抖动不会累加成一次放弃。`0` = 永不放弃 | 一台你预期会重启、但重启要一两分钟的主机 |
-| `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `ask` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
+| `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
 
 `reconnectWindowMs` 量的是**一段故障**的长度，因为那才是运维知道的事：「这台机器重启要一分钟」是一句关于时钟的话，而一分钟里能塞几次尝试取决于每次尝试本身多慢。
 
 窗口用尽**不等于放弃**：主机进 `waiting`（不是 `error`），插件此后只按 `maxReconnectDelayMs` 低频探测一次 discovery，主机一回来就自动接上。点 **Connect** 仍然立即尝试。
 
-`agent.json` 写着 `port: null` / `stoppedAt`（一次优雅停机，或 `systemctl restart` 的半路）是独立的事实 `agent/stopped`，连接会去**重启**远端，而不是把它当成「这台主机没装过」而跑一次完整的 `npm install`。
+`agent.json` 只在远端 agent 绑定监听端口后写一次，记录那个进程的 pid、端口与版本；进程退出或被杀不会改写它。连接时由宿主机探针回答 pid 是否存活、命令是否像 `node`/`dsh`、记录的端口能否连上：探针报告 `not-running` 时，`autoProvision` 打开且 `remoteStart` 不是 `none` 就**重启**远端，而不是把它当成「这台主机没装过」而跑一次完整的 `npm install`；状态文件缺失（`absent`）才安装。
 
-`strictHostKeyChecking: ask` 在这个插件里是**不推荐**的：连接在后台起，没有人会看到那个提示，于是它表现为挂住而不是询问。
+`strictHostKeyChecking` 不再接受 `ask`：连接在后台起，没有人会回答那个交互式提示，它只会表现为挂住；写入 `ask` 会被配置校验拒绝。
 
 ### 2.3 部署（provisioning）
 
@@ -91,7 +91,6 @@
 | `autoProvision` | `true` | 发现不到 agent 时，是否自己装 DSH 与 agent | 一台必须人工维护的主机：关掉它，插件就只连不管。这是"人工维护"的受支持做法，比反复重装靠谱 |
 | `remoteDshHome` | `~/.dsh` | 远端 DSH home | 远端用独立的 home（测试环境、多账户）时 |
 | `remoteGlobalPrefix` | `''` → `npm prefix -g` | 拥有 `dsh` 与 `pnpm` 的 npm 全局前缀 | npm 写不了默认前缀时，设为你拥有的目录（如 `~/npm-global`）。**没有回退位置** |
-| `remoteDshVersion` | `''` → 跟随本地运行时版本 | 钉住远端装的 DSH 版本 | 想固定版本、或远端需要比本地更新的版本时 |
 | `remotePnpmVersion` | `11.21.0` | 装到远端的 pnpm 版本 | pnpm 上游有影响你工作流的变更时；一般不必动 |
 | `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
 | `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |

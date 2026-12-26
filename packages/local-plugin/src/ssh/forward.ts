@@ -57,7 +57,7 @@ export interface PortForwardOptions {
   /** The one port this child publishes. */
   readonly forward: ForwardSpec
   readonly connectTimeoutMs: number
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   /** Called once when an unexpected exit happens. */
   readonly onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; stderr: string }) => void
 }

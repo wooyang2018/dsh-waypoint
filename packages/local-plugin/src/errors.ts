@@ -21,19 +21,21 @@ export type LocalErrorCode =
   | 'ssh/tunnel-failed'
   | 'agent/unavailable'
   /**
-   * The agent is installed but holds no live listener.
+   * The agent is installed (a valid state record names the last bound listener)
+   * but its process or port is not currently serving.
    *
-   * Its own code because the remedy is its own: the process that answers
-   * `agent.json` wrote `port: null` and `stoppedAt` on its way out, so this host
-   * needs *starting*, not installing. Folding it into `agent/unavailable` made
-   * every graceful shutdown — an operator's `systemctl restart`, a host reboot —
-   * look like "never provisioned here", and the auto-provision branch answered
-   * that with a full `npm install` plus a restart, on a host whose only problem
-   * was that nothing was listening. That is also why the acceptance fault
-   * scenario kills with SIGKILL: a graceful stop went through this confusion and
-   * measured a different bug than the one it meant to test.
+   * Its own code because the remedy is starting the remote DSH, not installing
+   * it. The state file carries no stop note: a host-side probe answers whether
+   * the recorded process and port are live, and this code reports the result
+   * when automatic starting is not possible or not allowed.
    */
-  | 'agent/stopped'
+  | 'agent/not-running'
+  /**
+   * A manual restart script returned but the new listener did not become ready
+   * within the wait budget. This is a timeout, not a statement about the state
+   * file; reporting it as `agent/stopped` made a slow start look like a stop.
+   */
+  | 'agent/restart-timeout'
   /**
    * The state file exists but cannot be read as a state.
    *
@@ -105,7 +107,8 @@ export class LocalError extends Error {
     this.details = options.details ?? {}
     this.retryable = options.retryable ?? (
       code === 'agent/unavailable'
-      || code === 'agent/stopped'
+      || code === 'agent/not-running'
+      || code === 'agent/restart-timeout'
       || code === 'agent/state-unreadable'
       || code === 'internal'
     )

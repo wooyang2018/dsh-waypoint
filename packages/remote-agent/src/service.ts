@@ -154,12 +154,11 @@ import {
 import {
   describeLiveSquatter,
   openState,
-  readState,
-  stateOwnedByOther,
+  pendingState,
   withListener,
-  withStopped,
   writeState,
   type AgentState,
+  type PendingState,
 } from './state.ts'
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
@@ -349,7 +348,9 @@ export class RemoteAgentService {
    */
   readonly catalog: RemoteCatalogService
 
-  #state: AgentState
+  #state: AgentState | undefined
+  /** Identity fields every state write carries; completed by the bound port. */
+  readonly #baseState: PendingState
   /** Pending approvals, attached streams and their race with the remote UI. */
   readonly #approvals: ApprovalBridge
   /**
@@ -371,7 +372,13 @@ export class RemoteAgentService {
    */
   readonly #subagentReceipts = new SubagentReceipts()
 
-  private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
+  private constructor(
+    ctx: Context,
+    config: ResolvedConfig,
+    token: string,
+    startedAt: string,
+    dshVersion: string,
+  ) {
     this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
@@ -384,10 +391,16 @@ export class RemoteAgentService {
     })
     this.ctx = ctx
     this.config = config
-    this.#state = state
     this.token = token
-    this.startedAt = state.startedAt
+    this.startedAt = startedAt
     this.dshVersion = dshVersion
+    this.#baseState = pendingState({
+      token,
+      pid: process.pid,
+      startedAt,
+      agentVersion: AGENT_VERSION,
+      dshVersion,
+    })
     this.terminals = new RemoteTerminalManager({
       spawnPty,
       roots: () => this.#terminalRoots(),
@@ -398,14 +411,11 @@ export class RemoteAgentService {
       this.#admitForwardedFile(sessionId, data, name), sessionId => resolveLiveAgent(ctx, sessionId))
   }
 
-  /** Open or mint the token, then publish the listener endpoint into the state file. */
+  /** Open or mint the token, refuse a second live owner, then bind and write state. */
   static async create(ctx: Context, config: Config = {}): Promise<RemoteAgentService> {
     const resolved = resolveConfig(config)
     const dshVersion = resolveDshVersion()
-    const opened = await openState(resolved.stateFile, resolved.token, {
-      agentVersion: AGENT_VERSION,
-      dshVersion,
-    })
+    const opened = await openState(resolved.stateFile, resolved.token)
     // Refuse to be the second process on this DSH_HOME. Two `dsh web` sharing one
     // `agent.json` overwrite each other's port, and discovery then reports a
     // listener whose owner has already exited — the failure that made this
@@ -416,12 +426,14 @@ export class RemoteAgentService {
     //
     // A state file whose owner has died, or whose pid the kernel has recycled,
     // describes nobody: refusing there would wedge a host over a stale record.
-    const squatter = describeLiveSquatter(opened.state, inspectProcess)
+    const squatter = opened.existing === undefined
+      ? undefined
+      : describeLiveSquatter(opened.existing, inspectProcess)
     if (squatter !== undefined) {
       ctx.logger.error('dsh-waypoint-agent: refusing to start — %s', squatter)
       throw new Error(`dsh-waypoint-agent: ${squatter}`)
     }
-    const service = new RemoteAgentService(ctx, resolved, opened.state, opened.token, dshVersion)
+    const service = new RemoteAgentService(ctx, resolved, opened.token, new Date().toISOString(), dshVersion)
     service.#bindApprovals()
     service.#bindQuestions()
     await service.#bindListener()
@@ -437,7 +449,7 @@ export class RemoteAgentService {
     }
     ctx.logger.info(
       'dsh-waypoint-agent: listening on %s (state: %s)',
-      service.#state.url ?? 'unknown',
+      service.#state?.url ?? 'unknown',
       resolved.stateFile,
     )
     return service
@@ -450,6 +462,9 @@ export class RemoteAgentService {
 
   /** Current state snapshot (tests and diagnostics). */
   get state(): AgentState {
+    if (this.#state === undefined) {
+      throw new Error('dsh-waypoint-agent: state is not bound yet')
+    }
     return this.#state
   }
 
@@ -2487,29 +2502,15 @@ export class RemoteAgentService {
     return catalogDefaultSelection(groups, current)
   }
 
-  /** Publish the final state and wait for it to reach disk. */
+  /**
+   * Dispose the runtime surfaces this service owns.
+   *
+   * The state file is deliberately left untouched: it records the last process
+   * that bound a listener, and whether that process still serves is answered by
+   * the host-side probe, not by a note written on the way out.
+   */
   async dispose(): Promise<void> {
     await this.terminals.dispose()
-    try {
-      // A second process that already exited wrote its own final state over ours
-      // once (port:null, its pid, a stoppedAt note) while this listener was still
-      // up. Writing unconditionally would do the same back: the state file would
-      // name a stopped pid nobody is listening on while the port this process
-      // owns is what every connected client still dials.
-      const current = await readState(this.config.stateFile).catch(() => undefined)
-      if (current !== undefined && stateOwnedByOther(current, this.#state.pid)) {
-        // Only the state write is skipped; terminals above are already disposed.
-        this.ctx.logger.info(
-          'dsh-waypoint-agent: leaving state file alone; pid %d owns it now',
-          current.pid,
-        )
-        return
-      }
-      this.#state = withStopped(this.#state)
-      await writeState(this.config.stateFile, this.#state)
-    } catch (error) {
-      this.ctx.logger.warn('dsh-waypoint-agent: failed to write stopped state: %s', String(error))
-    }
   }
 
   async #bindListener(): Promise<void> {
@@ -2521,7 +2522,7 @@ export class RemoteAgentService {
       })
     }
     const url = this.ctx.webServer.getOrigin()
-    this.#state = withListener(this.#state, { port, url })
+    this.#state = withListener(this.#baseState, { port, url })
     await writeState(this.config.stateFile, this.#state)
   }
 

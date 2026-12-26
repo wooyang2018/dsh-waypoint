@@ -1,29 +1,23 @@
 /**
- * Neither process on one `DSH_HOME` may erase the other's state record.
+ * An exiting process no longer writes the state file.
  *
- * `describeLiveSquatter` refuses to *start* a second `dsh web`; this is the other
- * half of the same collision, and it is the half nobody could see. A process that
- * was already running when the second one exited writes `withStopped(...)` from
- * its own `dispose()` — `port: null`, a `stoppedAt` note, and the dead process's
- * pid. Discovery then reports "stopped" for a host whose listener is up and whose
- * port every connected client is still dialling, which reads as an agent that
- * died on its own and comes back at random.
- *
- * The guard is therefore about *ownership at write time*: a record naming another
- * live owner belongs to that owner. A record that says its owner stopped, or one
- * that names this process, is this process's to replace — otherwise an ordinary
- * restart could never write its own ending.
+ * The record belongs to the last process that bound a listener; whether that
+ * process still serves is a host-side probe question. That removes the whole
+ * class of collisions where one process's exit note overwrote another
+ * process's live record. These tests pin the two remaining write-related
+ * guarantees: `dispose` leaves the file byte-for-byte alone, and a record this
+ * build cannot read does not block the next start.
  *
  * @module test/agent-state-ownership
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { RemoteAgentService } from '../src/service.ts'
-import { readState, stateOwnedByOther, type AgentState } from '../src/state.ts'
+import { openState, parseState, type AgentState } from '../src/state.ts'
 
 const tempDirectories: string[] = []
 
@@ -40,7 +34,7 @@ after(async () => {
 /** A state record one running agent wrote. */
 function record(pid: number, extra: Partial<AgentState> = {}): AgentState {
   return {
-    version: 1,
+    version: 2,
     token: 'b'.repeat(64),
     port: 41_234,
     pid,
@@ -67,6 +61,7 @@ function stubContext(): { ctx: unknown; warnings: string[] } {
       info() {},
       warn(message: string) { warnings.push(message) },
       debug() {},
+      error() {},
     },
     effect(fn: () => unknown) {
       const dispose = fn()
@@ -84,95 +79,74 @@ function stubContext(): { ctx: unknown; warnings: string[] } {
   return { ctx, warnings }
 }
 
-describe('a state record belongs to the process it names', () => {
-  it('is not ours when it names a different pid with no recorded stop', () => {
-    // The predicate reads only `stoppedAt`; liveness is `describeLiveSquatter`'s
-    // job (it takes a probe). A killed owner also leaves no `stoppedAt`, and this
-    // guard still keeps that record for the startup probe to classify.
-    assert.equal(stateOwnedByOther(record(4242), process.pid), true)
+describe('dispose leaves the state record alone', () => {
+  it('writes a bound version-2 record on start and keeps a survivor record untouched on exit', async () => {
+    const directory = await tempDirectory()
+    const stateFile = join(directory, 'agent.json')
+    const stub = stubContext()
+    const service = await RemoteAgentService.create(stub.ctx as never, {
+      stateFile,
+      token: 'state-ownership-test-token',
+    })
+    // The bind-time record is complete and has no stop marker.
+    const bound = parseState(await readFile(stateFile, 'utf8'))
+    assert.equal(bound.port, 12_345)
+    assert.equal(bound.pid, process.pid)
+    assert.equal(bound.version, 2)
+    assert.equal('stoppedAt' in bound, false)
+
+    // Another owner's live record is left byte-for-byte alone on our exit.
+    const survivor = record(4242, { port: 43_210, url: 'http://127.0.0.1:43210' })
+    const survivorText = `${JSON.stringify(survivor, null, 2)}\n`
+    await writeFile(stateFile, survivorText, 'utf8')
+    await service.dispose()
+    assert.equal(await readFile(stateFile, 'utf8'), survivorText)
+    assert.equal(stub.warnings.length, 0)
   })
 
-  it('is ours once the record says its owner stopped', () => {
-    // The ordinary restart: the previous process wrote its ending, so the file is
-    // history and the next `withStopped` may replace it.
-    const stopped = record(4242, { port: null, url: null, stoppedAt: '2026-01-01T00:00:09.000Z' })
-    assert.equal(stateOwnedByOther(stopped, process.pid), false)
-  })
-
-  it('is ours when it already names this process', () => {
-    assert.equal(stateOwnedByOther(record(process.pid), process.pid), false)
-  })
-
-  it('is ours when there is no record to keep', () => {
-    assert.equal(stateOwnedByOther(undefined, process.pid), false)
+  it('leaves its own record readable after exit so the host probe decides liveness', async () => {
+    const directory = await tempDirectory()
+    const stateFile = join(directory, 'agent.json')
+    const stub = stubContext()
+    const service = await RemoteAgentService.create(stub.ctx as never, {
+      stateFile,
+      token: 'state-ownership-test-token',
+    })
+    const before = await readFile(stateFile, 'utf8')
+    await service.dispose()
+    assert.equal(await readFile(stateFile, 'utf8'), before)
+    const after = parseState(await readFile(stateFile, 'utf8'))
+    assert.equal(after.pid, process.pid)
+    assert.equal(after.port, 12_345)
+    assert.equal(stub.warnings.length, 0, 'a normal exit is not a warning')
   })
 })
 
-describe('an exiting process leaves another owner record alone', () => {
-  it('keeps the state file written by a different owner', async () => {
-    // The measured collision, in order: our listener binds and writes its state,
-    // the second process starts and exits, and *its* dispose overwrites the file
-    // with its own stopped record — after which the first process exits and, before
-    // this guard, did the same back to the survivor.
+describe('an old or unreadable record does not block the next start', () => {
+  it('replaces a corrupted record when the listener binds', async () => {
     const directory = await tempDirectory()
     const stateFile = join(directory, 'agent.json')
-    const stub = stubContext()
-    const service = await RemoteAgentService.create(stub.ctx as never, {
+    // Start, then corrupt the file; a fresh start must overwrite it with a valid record.
+    const stub1 = stubContext()
+    const first = await RemoteAgentService.create(stub1.ctx as never, {
       stateFile,
       token: 'state-ownership-test-token',
     })
-    assert.equal(service.state.port, 12_345)
-
-    const survivor = record(4242, { port: 43_210, url: 'http://127.0.0.1:43210' })
-    await writeFile(stateFile, `${JSON.stringify(survivor, null, 2)}\n`, 'utf8')
-
-    await service.dispose()
-
-    const after = await readState(stateFile)
-    assert.equal(after?.pid, 4242, 'the survivor still owns the record')
-    assert.equal(after?.port, 43_210, 'and its port is still the one clients dial')
-    assert.equal(after?.stoppedAt, undefined, 'the file must not claim the listener stopped')
-  })
-
-  it('writes its own ending when the record is its own', async () => {
-    // The guard must not make the ordinary exit silent: a process that still owns
-    // the file has to say it stopped, or discovery reports a port nobody holds.
-    const directory = await tempDirectory()
-    const stateFile = join(directory, 'agent.json')
-    const stub = stubContext()
-    const service = await RemoteAgentService.create(stub.ctx as never, {
-      stateFile,
-      token: 'state-ownership-test-token',
-    })
-
-    await service.dispose()
-
-    const after = await readState(stateFile)
-    assert.equal(after?.pid, process.pid)
-    assert.equal(after?.port, null, 'a stopped record names no port')
-    assert.equal(typeof after?.stoppedAt, 'string')
-    assert.equal(stub.warnings.length, 0, 'a normal exit is not a warning')
-  })
-
-  it('replaces a record it cannot read, rather than leaving garbage behind', async () => {
-    // `readState` rejects on a malformed file, and that is deliberately read as "no
-    // record names a live owner": `writeState` is atomic (temp + rename), so a
-    // malformed file is corruption rather than a writer caught mid-write, and
-    // leaving it there makes every later read of the host fail. Writing our own
-    // ending is the recovery.
-    const directory = await tempDirectory()
-    const stateFile = join(directory, 'agent.json')
-    const stub = stubContext()
-    const service = await RemoteAgentService.create(stub.ctx as never, {
-      stateFile,
-      token: 'state-ownership-test-token',
-    })
+    await first.dispose()
     await writeFile(stateFile, '{ not json\n', 'utf8')
+    const opened = await openState(stateFile, '')
+    assert.equal(opened.existing, undefined)
+    assert.equal(opened.fileExisted, true)
 
-    await service.dispose()
-
-    const after = await readState(stateFile)
-    assert.equal(after?.pid, process.pid, 'the corrupted record is replaced by a valid one')
-    assert.equal(after?.port, null)
+    const stub2 = stubContext()
+    const second = await RemoteAgentService.create(stub2.ctx as never, {
+      stateFile,
+      token: 'state-ownership-test-token',
+    })
+    const after = parseState(await readFile(stateFile, 'utf8'))
+    assert.equal(after.pid, process.pid)
+    assert.equal(after.port, 12_345)
+    assert.equal(after.token, 'state-ownership-test-token')
+    await second.dispose()
   })
 })

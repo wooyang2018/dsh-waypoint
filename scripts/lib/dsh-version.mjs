@@ -92,19 +92,9 @@ export const MENTION_SITES = [
     patterns: [/\|\s*\[\*\*([^*\]]+)\*\*\]\(https:\/\/github\.com\/deepseek-ai\/deepseek-harness\/releases\/tag\/dsh-v([^)]+)\)/u],
   },
   {
-    file: 'README.md',
-    what: 'the `remoteDshVersion` example',
-    patterns: [/# remoteDshVersion: ([^\s#]+)/u],
-  },
-  {
     file: 'README.zh.md',
     what: 'the support-matrix badge rows',
     patterns: [/\|\s*\[\*\*([^*\]]+)\*\*\]\(https:\/\/github\.com\/deepseek-ai\/deepseek-harness\/releases\/tag\/dsh-v([^)]+)\)/u],
-  },
-  {
-    file: 'README.zh.md',
-    what: 'the `remoteDshVersion` example',
-    patterns: [/# remoteDshVersion: ([^\s#]+)/u],
   },
   {
     file: join('packages', 'local-plugin', 'README.md'),
@@ -135,11 +125,6 @@ export const MENTION_SITES = [
     file: 'RELEASING.md',
     what: 'the supported release link',
     patterns: [/\[`([^`]+)`\]\(https:\/\/github\.com\/deepseek-ai\/deepseek-harness\/releases\/tag\/dsh-v([^)]+)\)/u],
-  },
-  {
-    file: join('examples', 'local-plugin.patch.yml'),
-    what: 'the `remoteDshVersion` example',
-    patterns: [/# remoteDshVersion: ([^\s#]+)/u],
   },
 ]
 

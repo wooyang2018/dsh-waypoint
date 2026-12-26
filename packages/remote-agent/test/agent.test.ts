@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, stat, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -36,9 +36,9 @@ import { SUBAGENT_RECEIPT_LIMIT, SubagentReceipts } from '../src/subagent-receip
 import { asPromptRequest, asSubagentStartRequest } from '../src/http-bodies.ts'
 import {
   openState,
+  pendingState,
   parseState,
   withListener,
-  withStopped,
   writeState,
 } from '../src/state.ts'
 import { AGENT_VERSION } from '../src/version.ts'
@@ -100,11 +100,19 @@ describe('config', () => {
 })
 
 describe('state file', () => {
-  it('atomically writes mode 0600 and reuses the token', async () => {
+  it('atomically writes a version-2 bound record with mode 0600 and reuses the token', async () => {
     const dir = await tempDir()
     const file = join(dir, 'agent.json')
-    const opened = await openState(file, '', { agentVersion: AGENT_VERSION, dshVersion: '0.2.1-rc.2' })
-    const bound = withListener(opened.state, { port: 41234, url: 'http://127.0.0.1:41234' })
+    const opened = await openState(file, '')
+    assert.equal(opened.fileExisted, false)
+    assert.equal(opened.existing, undefined)
+    const bound = withListener(pendingState({
+      token: opened.token,
+      pid: process.pid,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      agentVersion: AGENT_VERSION,
+      dshVersion: '0.2.1-rc.2',
+    }), { port: 41234, url: 'http://127.0.0.1:41234' })
     await writeState(file, bound)
 
     // Windows has no POSIX permission bits; chmod is a no-op there, so the
@@ -113,29 +121,69 @@ describe('state file', () => {
       assert.equal((await stat(file)).mode & 0o777, 0o600)
     }
     const parsed = parseState(await readFile(file, 'utf8'))
+    assert.equal(parsed.version, 2)
     assert.equal(parsed.token, opened.token)
     assert.equal(parsed.port, 41234)
+    assert.equal('stoppedAt' in parsed, false)
 
-    const reopened = await openState(file, '', { agentVersion: AGENT_VERSION, dshVersion: '0.2.1-rc.2' })
+    const reopened = await openState(file, '')
     assert.equal(reopened.token, opened.token)
     assert.equal(reopened.fileExisted, true)
-
-    const stopped = withStopped(parsed, '2026-01-01T00:00:00.000Z')
-    assert.equal(stopped.port, null)
-    assert.equal(stopped.stoppedAt, '2026-01-01T00:00:00.000Z')
+    assert.equal(reopened.existing?.port, 41234)
   })
 
   it('honors an explicitly configured token', async () => {
     const dir = await tempDir()
     const file = join(dir, 'agent.json')
     const token = 'configured-token-1234'
-    const opened = await openState(file, token, { agentVersion: AGENT_VERSION, dshVersion: 'x' })
+    const opened = await openState(file, token)
     assert.equal(opened.token, token)
   })
 
   it('rejects malformed state instead of silently rotating the token', () => {
-    assert.throws(() => parseState('{"version":1,"token":"x"}'), /token/)
+    assert.throws(() => parseState(`{"version":1,"token":"${'x'.repeat(32)}"}`), /unsupported state version/)
+    assert.throws(() => parseState('{"version":2,"token":"x"}'), /token/)
     assert.throws(() => parseState('not json'), /valid JSON/)
+  })
+
+  it('treats old-version, stopped-marker and unreadable files as absent for openState', async () => {
+    const dir = await tempDir()
+    const oldToken = 'old-state-token-0123456789'
+    const file = join(dir, 'agent.json')
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      token: oldToken,
+      port: null,
+      pid: 4242,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:09.000Z',
+      agentVersion: '2.2.3',
+      dshVersion: '0.3.0-rc.2',
+      url: null,
+      stoppedAt: '2026-01-01T00:00:09.000Z',
+    }), 'utf8')
+    const fromOld = await openState(file, '')
+    assert.equal(fromOld.existing, undefined)
+    assert.equal(fromOld.fileExisted, true)
+    assert.notEqual(fromOld.token, oldToken, 'an unreadable record is not a token source')
+
+    await writeFile(file, '{ not json\n', 'utf8')
+    const fromCorrupt = await openState(file, '')
+    assert.equal(fromCorrupt.existing, undefined)
+    assert.equal(fromCorrupt.fileExisted, true)
+
+    const bound = withListener(pendingState({
+      token: fromCorrupt.token,
+      pid: process.pid,
+      startedAt: '2026-01-01T00:01:00.000Z',
+      agentVersion: AGENT_VERSION,
+      dshVersion: '0.2.1-rc.2',
+    }), { port: 41235, url: 'http://127.0.0.1:41235' })
+    await writeState(file, bound)
+    const parsed = parseState(await readFile(file, 'utf8'))
+    assert.equal(parsed.port, 41235)
+    assert.equal(parsed.token, fromCorrupt.token)
+    assert.equal('stoppedAt' in parsed, false)
   })
 })
 

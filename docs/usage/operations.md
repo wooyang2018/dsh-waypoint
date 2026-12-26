@@ -274,7 +274,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - **远端 agent**：`⋯` → **Reinstall remote agent**。只要它的版本与打进包里的那个不同就替换（不只是更老时），并重启远端 DSH。
 - **远端 DSH**：卡片报告运行时比本地老时，点 **Update remote DSH**。更新待办期间主机仍然可用；插件替换运行时、重启服务、重连。
 - **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）按主机**记录的实际**部署方式重启、等状态文件、重连：`systemd` 重写并重启那个用户单元，`nohup` 重跑它的启动命令。它保留已装的远端插件，也不覆盖远端 profile，并且不跑 `npm install`／`dsh plugin add`，所以是秒级而不是分钟级。没有 systemd user manager 的容器也走这条路——安装开始时就已选定并记录 `nohup`，重启照同样的方式启动。
-- 新主机跟随本地 DSH 版本，除非 `remoteDshVersion` 钉住一个。既有主机永不被自动升级。
+- 新主机跟随本地 DSH 版本安装（没有钉版本的配置键）；既有主机永不被自动升级，除非显式点更新。
 - 因为 `dsh` 活在 npm 全局前缀里，任何替换它的动作都在下一次重启时生效：一次手动的 `npm i -g @deepseek-ai/dsh@…` 会让那个版本一直跑到下一次 provision 重新钉住目标版本。
 - 远端重启若改变了端口，隧道会断，插件会重连并自己重跑发现；**Restart remote DSH** 或 **Reinstall remote agent** 可随时做同样的事。
 

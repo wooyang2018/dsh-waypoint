@@ -84,7 +84,7 @@
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
 | 远端系统 | Linux 或 macOS |
 
-只有官方桌面客户端是经过验证的 GUI 目标。其它 DSH GUI 插件、社区分支、改装客户端与非 DSH GUI **未**经过测试。本版本只支持 DSH 0.3 线（`>=0.3.0-rc.1 <0.4.0-0`），更早的次版本会被依赖范围拒绝。新装远端默认跟随本地 DSH 运行时版本，可用 `remoteDshVersion` 固定。
+只有官方桌面客户端是经过验证的 GUI 目标。其它 DSH GUI 插件、社区分支、改装客户端与非 DSH GUI **未**经过测试。本版本只支持 DSH 0.3 线（`>=0.3.0-rc.1 <0.4.0-0`），更早的次版本会被依赖范围拒绝。新装远端跟随本地 DSH 运行时版本。
 
 ## 已实现功能
 
@@ -248,7 +248,6 @@ node scripts/dev/install-local.mjs --profile web
     remoteDshHome: ~/.dsh
     # pnpm 与 @deepseek-ai/dsh 装进这个前缀；留空则问 `npm prefix -g`。
     remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.3.0-rc.4  # 固定远端 DSH 版本；省略则跟随本地 DSH 版本
     remotePnpmVersion: 11.21.0
     # 远端可见的 npm/DSH 下载代理。留空表示读取远端登录 shell。
     remoteInstallProxy: ''
@@ -309,7 +308,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 ## 文档
 
-`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），并按读者分成四个目录。下面这份列表逐一列出所有页面。
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），按读者分成 `usage/`、`internals/`、`contributing/` 三个目录，另设 `specs/` 存放已批准的设计规格。下面这份列表逐一列出所有页面。
 
 **`docs/usage/` 上手与运维**
 
@@ -343,6 +342,10 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [参与贡献](CONTRIBUTING.md)
 - [变更记录](CHANGELOG.md)
 - [第三方声明](THIRD_PARTY_NOTICES.md)
+
+**`docs/specs/` 已批准的设计规格**
+
+- [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 
 ## 包结构
 

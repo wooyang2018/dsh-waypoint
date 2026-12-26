@@ -4,6 +4,12 @@
  * This is the only command the local plugin runs before a tunnel exists. It
  * is fixed, bounded, and never interpolates user input into shell syntax.
  *
+ * The state file names the last process that bound a listener. Liveness is a
+ * host-side fact — pid existence, command name, and whether the recorded port
+ * accepts a connection — so the probe reports those beside the document and the
+ * result distinguishes `live`, `not-running`, `unreadable` and `absent` instead
+ * of inferring health from the document's shape.
+ *
  * @module dsh-waypoint/ssh/probe
  */
 
@@ -12,8 +18,6 @@ import { promisify } from 'node:util'
 import { sshBaseArgs } from '@dsh-waypoint/installer'
 import {
   isAgentDiscoveryState,
-  isAgentLive,
-  isAgentReachable,
   type AgentDiscoveryState,
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
@@ -26,15 +30,47 @@ const execFileAsync = promisify(execFile)
 export interface AgentProbeOptions {
   readonly sshBinary: string
   readonly timeoutMs: number
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly remoteStateFile: string
 }
 
-/** Successful discovery. */
-export interface DiscoveryResult {
+/** Why a valid state record does not describe a serving listener. */
+export type NotRunningReason = 'pid-dead' | 'command-mismatch' | 'port-closed'
+
+/** The recorded process is alive and its port answers (or could not be checked). */
+export interface DiscoveryLive {
+  readonly kind: 'live'
   readonly state: AgentDiscoveryState
   readonly latencyMs: number
 }
+
+/** A valid state record whose process or port is not serving. */
+export interface DiscoveryNotRunning {
+  readonly kind: 'not-running'
+  readonly state: AgentDiscoveryState
+  readonly latencyMs: number
+  readonly reason: NotRunningReason
+}
+
+/** A state file that exists but is not a valid version-2 discovery document. */
+export interface DiscoveryUnreadable {
+  readonly kind: 'unreadable'
+  readonly latencyMs: number
+  readonly reason: string
+}
+
+/** No state file (or an empty one): this host has no record of an installed agent. */
+export interface DiscoveryAbsent {
+  readonly kind: 'absent'
+  readonly latencyMs: number
+}
+
+/** What one discovery probe observed on the host. */
+export type DiscoveryResult =
+  | DiscoveryLive
+  | DiscoveryNotRunning
+  | DiscoveryUnreadable
+  | DiscoveryAbsent
 
 /** Shell-quote one literal for the fixed remote command. */
 export function shellQuote(value: string): string {
@@ -59,33 +95,46 @@ export function discoveryCommand(remoteStateFile: string): string {
 }
 
 /**
- * The same read, plus the one fact the file cannot state about itself.
+ * The read plus the facts only the host can answer.
  *
- * A process killed by a signal gets no turn to rewrite `agent.json`, so the file
- * keeps a port and a pid that are both gone. `isAgentLive` can only check the
- * document's shape, so a caller that trusted it spent a reconnect budget dialing
- * a dead port — measured on a real host, where SIGKILLing `dsh web` left
- * `port: 40023, pid: 749387` and no process at all.
- *
- * The liveness test runs **on the host**, because that is where the pid lives:
- * `kill -0` succeeds for an owned process and fails for a pid that is gone. The
- * answer is emitted as a separate `ALIVE=` line so the state document itself stays
- * byte-for-byte what the agent wrote.
+ * A signalled or exited process leaves a document naming a port and a pid that
+ * are both gone. The probe therefore runs on the host: `kill -0` answers whether
+ * the pid exists, `ps -p <pid> -o comm=` names what it is (empty when `ps` is
+ * unavailable), and a one-second bash `/dev/tcp` attempt answers whether the
+ * recorded port accepts a connection (`unknown` when bash or `timeout` is not
+ * available). The document itself is printed last, byte-for-byte.
  *
  * @param remoteStateFile - the state path from plugin config.
- * @returns a script that prints `ALIVE=0|1` and then the document, or nothing.
+ * @returns a script printing `ALIVE=`, `COMM=`, `PORT_OPEN=` and the document.
  */
-export function discoveryWithLivenessCommand(remoteStateFile: string): string {
+export function discoveryProbeCommand(remoteStateFile: string): string {
   const read = discoveryCommand(remoteStateFile)
-  // `python3` is not guaranteed on every host, so the liveness line is best-effort
-  // shell: `sed` pulls the pid out of the document this command already read.
   return [
     'DOC="$(' + read + ')"',
     'if [ -z "$DOC" ]; then exit 0; fi',
     'PID=$(printf "%s" "$DOC" | sed -n \'s/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p\' | head -1)',
+    'PORT=$(printf "%s" "$DOC" | sed -n \'s/.*"port": *\\([0-9][0-9]*\\).*/\\1/p\' | head -1)',
     'if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then echo "ALIVE=1"; else echo "ALIVE=0"; fi',
+    'COMM=""',
+    'if [ -n "$PID" ]; then COMM=$(ps -p "$PID" -o comm= 2>/dev/null | head -1 | tr -d "\\r"); fi',
+    'echo "COMM=$COMM"',
+    'PORT_STATE=unknown',
+    'if [ -n "$PORT" ] && command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then',
+    '  if timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT" 2>/dev/null; then PORT_STATE=1; else PORT_STATE=0; fi',
+    'fi',
+    'echo "PORT_OPEN=$PORT_STATE"',
     'printf "%s" "$DOC"',
   ].join('\n')
+}
+
+/**
+ * Whether a reported command name looks like the node/dsh process that hosts
+ * the agent. `undefined` means the host could not name the process.
+ */
+export function agentCommandKind(command: string): boolean | undefined {
+  const trimmed = command.trim()
+  if (trimmed === '') return undefined
+  return /(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(trimmed)
 }
 
 /**
@@ -97,32 +146,25 @@ export function discoveryWithLivenessCommand(remoteStateFile: string): string {
  */
 export function baseSshArgs(target: ParsedSshTarget, options: {
   timeoutMs: number
-  strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
 }): string[] {
   return sshBaseArgs(target, options)
 }
 
 /**
- * Discover one host's running agent.
+ * Discover one host's agent state and its host-side liveness facts.
  *
- * The four ways this fails are four different problems with four different
- * remedies, and the code each one throws is what lets a caller tell them apart.
- * They used to share `agent/unavailable`, which the connect path reads as "this
- * host was never provisioned here" and answers by reinstalling — so a graceful
- * `systemctl restart` (which leaves `port: null` and a `stoppedAt` behind) ran a
- * full `npm install` against a host whose only problem was that nothing was
- * listening. See {@link LocalErrorCode}.
+ * Only a failure to run SSH at all throws (`ssh/probe-failed`). Everything the
+ * document and the host probe say comes back as one of four results; callers
+ * apply the recovery policy, never a guess based on the document's shape.
  */
 export async function discoverAgent(
   target: ParsedSshTarget,
   options: AgentProbeOptions,
 ): Promise<DiscoveryResult> {
   const started = Date.now()
-  // The liveness line is the host's own answer, not an inference from the file:
-  // a signalled process leaves a document that still names a port and a pid.
-  const command = discoveryWithLivenessCommand(options.remoteStateFile)
+  const command = discoveryProbeCommand(options.remoteStateFile)
   let stdout: string
-  let stderr: string
   try {
     const invocation = resolveCommand(options.sshBinary)
     const result = await execFileAsync(
@@ -136,7 +178,6 @@ export async function discoverAgent(
       },
     )
     stdout = result.stdout
-    stderr = result.stderr
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string; killed?: boolean; signal?: string }
     const detail = (failure.stderr ?? '').trim().split('\n')[0] ?? ''
@@ -151,58 +192,56 @@ export async function discoverAgent(
     })
   }
 
-  // The script prints `ALIVE=0|1` and then the document. Splitting here keeps the
-  // JSON parseable and gives the liveness answer a name of its own instead of
-  // smuggling it into the state file's shape.
+  const latencyMs = Date.now() - started
+  return interpretDiscoveryOutput(stdout, latencyMs)
+}
+
+/**
+ * Turn one probe's stdout into a discovery result. Pure apart from the latency
+ * the caller measured, so the classification can be tested without SSH.
+ */
+export function interpretDiscoveryOutput(stdout: string, latencyMs: number): DiscoveryResult {
   const aliveLine = /^ALIVE=([01])$/mu.exec(stdout)
   const pidAlive = aliveLine?.[1] === '1'
-  const document = stdout.split('\n').filter(line => !line.startsWith('ALIVE=')).join('\n')
-
+  const commLine = /^COMM=(.*)$/mu.exec(stdout)
+  const commandName = commLine?.[1] ?? ''
+  const portLine = /^PORT_OPEN=(0|1|unknown)$/mu.exec(stdout)
+  const portOpen = portLine?.[1] ?? 'unknown'
+  const document = stdout
+    .split('\n')
+    .filter(line => !/^(?:ALIVE|COMM|PORT_OPEN)=/u.test(line))
+    .join('\n')
   if (document.trim() === '') {
-    const hint = stderr.trim() === '' ? '' : ` (${stderr.trim().split('\n')[0]})`
-    throw new LocalError(
-      'agent/unavailable',
-      `remote agent state file was not found at ${options.remoteStateFile}; install dsh-waypoint-agent and start the remote DSH web host${hint}`,
-      { details: { host: target.canonical, remoteStateFile: options.remoteStateFile } },
-    )
+    return { kind: 'absent', latencyMs }
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(document)
-  } catch (error) {
-    // A torn read of a file another process is rewriting lands here. Nothing is
-    // missing from the host, so this must not invite a reinstall.
-    throw new LocalError('agent/state-unreadable', 'remote agent state file is not valid JSON', {
-      details: { host: target.canonical, remoteStateFile: options.remoteStateFile },
-      cause: error,
-    })
+  } catch {
+    return {
+      kind: 'unreadable',
+      latencyMs,
+      reason: 'remote agent state file is not valid JSON',
+    }
   }
   if (!isAgentDiscoveryState(parsed)) {
-    throw new LocalError('agent/state-unreadable', 'remote agent state file has an unexpected shape', {
-      details: { host: target.canonical, remoteStateFile: options.remoteStateFile },
-    })
+    return {
+      kind: 'unreadable',
+      latencyMs,
+      reason: 'remote agent state file has an unexpected shape',
+    }
   }
-  // Two independent facts, and both must hold. `isAgentLive` reads the document;
-  // `pidAlive` is the host saying the process it names still exists. A signalled
-  // process leaves the first true and the second false — the case that used to
-  // spend a whole reconnect budget dialing a port nobody listens on.
-  if (!isAgentReachable(parsed, pidAlive)) {
-    throw new LocalError(
-      'agent/stopped',
-      isAgentLive(parsed)
-        ? 'remote agent state file names a process that is no longer running; start `dsh web` on the remote host'
-        : 'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host',
-      {
-        details: {
-          host: target.canonical,
-          remoteStateFile: options.remoteStateFile,
-          pid: parsed.pid,
-          pidAlive,
-          ...parsed.stoppedAt === undefined ? {} : { stoppedAt: parsed.stoppedAt },
-        },
-      },
-    )
+
+  const looksLikeAgent = agentCommandKind(commandName)
+  if (!pidAlive) {
+    return { kind: 'not-running', state: parsed, latencyMs, reason: 'pid-dead' }
   }
-  return { state: parsed, latencyMs: Date.now() - started }
+  if (looksLikeAgent === false) {
+    return { kind: 'not-running', state: parsed, latencyMs, reason: 'command-mismatch' }
+  }
+  if (portOpen === '0') {
+    return { kind: 'not-running', state: parsed, latencyMs, reason: 'port-closed' }
+  }
+  return { kind: 'live', state: parsed, latencyMs }
 }

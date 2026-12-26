@@ -42,7 +42,6 @@ import {
   type DeleteWorkspaceResult,
   type ForkSessionRequest,
   type ForkSessionResult,
-  isAgentLive,
   isTokenLengthAcceptable,
   MIN_TOKEN_LENGTH,
   type HostInfo,
@@ -140,7 +139,8 @@ import {
 import { uiForErrorCode, type UiTextKey } from './messages.ts'
 import { scanSshConfig } from './ssh/config.ts'
 import { mergeAliasGroups } from './ssh/alias-groups.ts'
-import { discoverAgent } from './ssh/probe.ts'
+import { discoverAgent, type DiscoveryResult } from './ssh/probe.ts'
+import { planEndpointRecovery, planSlowProbe } from './endpoint-policy.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
 import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort } from './ssh/forward.ts'
 import { Tunnel } from './ssh/tunnel.ts'
@@ -388,6 +388,14 @@ export interface RemoteHostsServiceOptions {
    * fixture host has nothing to wait for at all, which is why it is a seam.
    */
   readonly restartReadyTimeoutMs?: number
+  /**
+   * Replace the SSH discovery probe; defaults to {@link discoverAgent}.
+   *
+   * Recovery cases need to drive each discovery kind without an SSH host, so
+   * tests inject the observation while the recovery policy and service paths
+   * stay the shipped ones.
+   */
+  readonly discover?: typeof discoverAgent
 }
 
 /**
@@ -456,6 +464,7 @@ export class RemoteHostsService {
   readonly #resolveModelKey: (() => Promise<string | undefined>) | undefined
   readonly #localDshVersion: string | undefined
   readonly #restartReadyTimeoutMs: number
+  readonly #discoverAgent: typeof discoverAgent
   #proxy: ModelCredentialProxy | undefined
   #proxyAddress: CredentialProxyAddress | undefined
   #directModel: { readonly baseUrl: string; readonly apiKey: string } | undefined
@@ -608,6 +617,7 @@ export class RemoteHostsService {
     this.#planLocalPort = options.planLocalPort ?? planLocalPort
     this.#resolveModelKey = options.resolveModelKey
     this.#restartReadyTimeoutMs = options.restartReadyTimeoutMs ?? 90_000
+    this.#discoverAgent = options.discover ?? discoverAgent
   }
 
   /** Load the registry and auto-connect opted-in hosts. */
@@ -962,6 +972,10 @@ export class RemoteHostsService {
 
     const target = parseSshTarget(record.sshTarget)
     const discovery = await this.#discover(target)
+    if (discovery.kind !== 'live') {
+      const failure = this.#discoveryFailure(discovery)
+      throw this.#markError(id, failure, failure.code)
+    }
     if (discovery.state.port !== record.remoteAgentPort || discovery.state.token !== record.token) {
       await this.#saveRecord(id, {
         remoteAgentPort: discovery.state.port,
@@ -1368,13 +1382,14 @@ export class RemoteHostsService {
     do {
       try {
         const discovery = await this.#discover(target)
-        if (isAgentLive(discovery.state)) {
+        if (discovery.kind === 'live') {
           await this.#saveRecord(id, {
             remoteAgentPort: discovery.state.port,
             token: discovery.state.token,
           })
           return this.connect(id)
         }
+        lastError = this.#discoveryFailure(discovery)
       } catch (error) {
         lastError = error
       }
@@ -1384,8 +1399,9 @@ export class RemoteHostsService {
     const failure = new LocalError(
       // Not `agent/unavailable`: the restart script ran, so the agent is installed
       // and the runtime is there — it simply did not come back listening in time.
-      // Reporting it as "unavailable" is what told the connect path to install.
-      'agent/stopped',
+      // This is a timeout, not a state-file fact; its own code keeps it out of
+      // every discovery branch.
+      'agent/restart-timeout',
       `the remote DSH did not become ready within ${String(this.#restartReadyTimeoutMs)}ms of a restart`,
       {
         details: {
@@ -1397,7 +1413,7 @@ export class RemoteHostsService {
       },
     )
     this.#scheduleReconnect(id)
-    throw this.#markError(id, failure, 'agent/stopped')
+    throw this.#markError(id, failure, 'agent/restart-timeout')
   }
 
   /**
@@ -2884,40 +2900,69 @@ export class RemoteHostsService {
     },
   ): Promise<{ remotePort: number, token: string }> {
     const { proxy, proxyToken, direct } = model
-    let remotePort = record.remoteAgentPort
-    let token = record.token
+    let discovery: DiscoveryResult
     try {
-      const discovery = await this.#discover(target)
-      remotePort = discovery.state.port
-      token = discovery.state.token
-      if (remotePort === null) {
-        throw new LocalError('agent/unavailable', 'remote agent has no active listener port')
-      }
-      await this.#saveRecord(id, { remoteAgentPort: remotePort, token })
+      discovery = await this.#discover(target)
     } catch (error) {
       const failure = asLocalError(error, 'ssh/probe-failed')
-      // Branch on the fact, not on the code alone: only "this host has no agent"
-      // is answered by installing one. `agent/stopped` means the agent is there
-      // and nothing is listening — a restart, not an install — and
-      // `agent/state-unreadable` means the file is mid-rewrite, which the next
-      // probe normally clears. Folding those into `agent/unavailable` is what made
-      // a graceful `systemctl restart` run a full `npm install` against a healthy
-      // host.
-      if (this.#autoProvisionFor(record) && failure.code === 'agent/unavailable') {
-        // A previous attempt proved this host cannot be provisioned as it
-        // stands. Re-uploading the agent and re-running the whole bootstrap
-        // every 30 seconds cannot change that, so stop and keep the original
-        // cause visible instead of replacing it with a timeout later.
-        const blocked = this.#installBlocked.get(id)
-        if (blocked !== undefined) {
+      // Only a transport-level failure is eligible for the cached endpoint:
+      // state facts arrive as a DiscoveryResult, never as a thrown error.
+      if (failure.code === 'ssh/probe-failed' || failure.code === 'host/invalid') {
+        if (record.token !== null && record.remoteAgentPort !== null) {
           this.ctx.logger.warn(
-            'dsh-waypoint: skipping provisioning for %s until it is reinstalled: %s',
+            'dsh-waypoint: discovery for %s failed; using cached port %s: %s',
             id,
-            blocked.message,
+            String(record.remoteAgentPort),
+            String(error),
           )
-          this.#markError(id, blocked, 'agent/unavailable')
-          throw blocked
+          return { remotePort: record.remoteAgentPort, token: record.token }
         }
+      }
+      const marked = this.#markError(id, failure, failure.code)
+      this.#scheduleReconnect(id)
+      throw marked
+    }
+
+    const plan = planEndpointRecovery({
+      discovery,
+      autoProvision: this.#autoProvisionFor(record),
+      startMode: this.config.remoteStart,
+      installBlocked: this.#installBlocked.has(id),
+      cachedPort: record.remoteAgentPort,
+      cachedToken: record.token,
+    })
+
+    switch (plan.kind) {
+      case 'use-live': {
+        await this.#saveRecord(id, { remoteAgentPort: plan.port, token: plan.token })
+        return { remotePort: plan.port, token: plan.token }
+      }
+      case 'use-cache': {
+        this.ctx.logger.warn('dsh-waypoint: %s', plan.warning)
+        return { remotePort: plan.port, token: plan.token }
+      }
+      case 'fail': {
+        if (plan.reason === 'install-blocked') {
+          const blocked = this.#installBlocked.get(id)
+          if (blocked !== undefined) {
+            this.ctx.logger.warn(
+              'dsh-waypoint: skipping provisioning for %s until it is reinstalled: %s',
+              id,
+              blocked.message,
+            )
+            this.#markError(id, blocked, 'agent/unavailable')
+            throw blocked
+          }
+        }
+        const failure = new LocalError(plan.code, plan.message, {
+          details: { host: target.canonical, ...plan.details },
+          retryable: true,
+        })
+        const marked = this.#markError(id, failure, plan.code)
+        this.#scheduleReconnect(id)
+        throw marked
+      }
+      case 'install': {
         this.#setRuntime(id, {
           ...this.#runtimeFor(id),
           phase: 'installing',
@@ -2933,10 +2978,6 @@ export class RemoteHostsService {
           })
           this.#setInstallBlocked(id, undefined)
           this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'readingState' })
-          const discovery = await this.#discover(target)
-          remotePort = discovery.state.port
-          token = discovery.state.token
-          await this.#saveRecord(id, { remoteAgentPort: remotePort, token })
         } catch (provisionError) {
           const provisionFailure = this.#markError(id, provisionError, 'agent/unavailable')
           if (isPermanentInstallFailure(provisionError)) {
@@ -2951,16 +2992,23 @@ export class RemoteHostsService {
           this.#scheduleReconnect(id)
           throw provisionFailure
         }
-      } else if (failure.code === 'agent/stopped') {
-        // Installed, not listening. A cold `dsh web` start is what the state file
-        // is waiting for, so spend the attempt on starting it rather than on a
-        // reinstall. `autoProvision: false` means the operator maintains this host
-        // by hand, so even this write is theirs to make.
-        if (!this.#autoProvisionFor(record)) {
-          const marked = this.#markError(id, failure, 'agent/stopped')
-          this.#scheduleReconnect(id)
+        // `remoteStart: none` installs and deliberately starts nothing, so there
+        // is no bound listener to confirm. Report the honest state and let the
+        // slow probe notice when the operator starts it; reconnecting here would
+        // rediscover `absent` and reinstall on every attempt.
+        if (this.config.remoteStart === 'none') {
+          const failure = new LocalError(
+            'agent/not-running',
+            'remote DSH was installed, but remoteStart is none; start dsh web on the remote host',
+            { details: { host: target.canonical, reason: 'start-mode-none' }, retryable: true },
+          )
+          const marked = this.#markError(id, failure, 'agent/not-running')
+          this.#scheduleSlowProbe(id)
           throw marked
         }
+        return await this.#confirmEndpointAfterAction(id, target, 'install')
+      }
+      case 'restart': {
         this.ctx.logger.info('dsh-waypoint: %s has an agent but no listener; starting it', id)
         this.#setRuntime(id, {
           ...this.#runtimeFor(id),
@@ -2976,43 +3024,73 @@ export class RemoteHostsService {
             onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
           })
           this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'readingState' })
-          const discovery = await this.#discover(target)
-          remotePort = discovery.state.port
-          token = discovery.state.token
-          await this.#saveRecord(id, { remoteAgentPort: remotePort, token })
         } catch (restartError) {
-          // A restart that could not run is not a permanent install failure: the
-          // runtime is there, so the attempt is worth repeating on the backoff.
-          const restartFailure = this.#markError(id, restartError, 'agent/stopped')
+          const restartFailure = this.#markError(id, restartError, 'agent/error')
           this.#scheduleReconnect(id)
           throw restartFailure
         }
-      } else if (token !== null && remotePort !== null) {
-        this.ctx.logger.warn(
-          'dsh-waypoint: discovery for %s failed; using cached port %s: %s',
-          id,
-          String(remotePort),
-          String(error),
-        )
-      } else {
-        const marked = this.#markError(id, error, failure.code)
-        this.#scheduleReconnect(id)
-        throw marked
+        return await this.#confirmEndpointAfterAction(id, target, 'restart')
       }
     }
+  }
 
-    if (remotePort === null || token === null) {
-      const failure = this.#markError(
-        id,
-        new LocalError('agent/unavailable', 'no remote agent token or port is available'),
-        'agent/unavailable',
-      )
-      this.#scheduleReconnect(id)
-      throw failure
+  /** Turn a non-live discovery result into the error the caller reports. */
+  #discoveryFailure(discovery: DiscoveryResult): LocalError {
+    switch (discovery.kind) {
+      case 'not-running':
+        return new LocalError(
+          'agent/not-running',
+          `remote DSH is installed but not running (${discovery.reason})`,
+          { details: { reason: discovery.reason, pid: discovery.state.pid }, retryable: true },
+        )
+      case 'unreadable':
+        return new LocalError('agent/state-unreadable', discovery.reason, { retryable: true })
+      case 'absent':
+        return new LocalError('agent/unavailable', 'remote agent state file was not found', { retryable: true })
+      case 'live':
+        return new LocalError('internal', 'live discovery is not a failure')
     }
+  }
 
-    return { remotePort, token }
-
+  /**
+   * Re-discover after an install or restart and accept only a live result.
+   * Anything else fails once and schedules a retry; an attempt never installs in
+   * a loop within the same connection attempt.
+   */
+  async #confirmEndpointAfterAction(
+    id: string,
+    target: ParsedSshTarget,
+    action: 'install' | 'restart',
+  ): Promise<{ remotePort: number, token: string }> {
+    let discovery: DiscoveryResult
+    try {
+      discovery = await this.#discover(target)
+    } catch (error) {
+      const failure = asLocalError(error, 'ssh/probe-failed')
+      const marked = this.#markError(id, failure, failure.code)
+      this.#scheduleReconnect(id)
+      throw marked
+    }
+    if (discovery.kind === 'live') {
+      await this.#saveRecord(id, { remoteAgentPort: discovery.state.port, token: discovery.state.token })
+      return { remotePort: discovery.state.port, token: discovery.state.token }
+    }
+    const reason = discovery.kind === 'not-running'
+      ? discovery.reason
+      : discovery.kind === 'absent' ? 'state-missing' : 'unreadable'
+    const code = discovery.kind === 'unreadable' ? 'agent/state-unreadable' : 'agent/not-running'
+    const message = discovery.kind === 'unreadable'
+      ? discovery.reason
+      : discovery.kind === 'absent'
+        ? `remote DSH did not publish a state file after ${action}`
+        : `remote DSH is installed but not running (${discovery.reason})`
+    const failure = new LocalError(code, message, {
+      details: { host: target.canonical, reason },
+      retryable: true,
+    })
+    const marked = this.#markError(id, failure, code)
+    this.#scheduleReconnect(id)
+    throw marked
   }
 
 
@@ -3440,7 +3518,7 @@ export class RemoteHostsService {
   }
 
   async #discover(target: ParsedSshTarget) {
-    return discoverAgent(target, {
+    return this.#discoverAgent(target, {
       sshBinary: this.config.sshBinary,
       timeoutMs: this.config.probeTimeoutMs,
       strictHostKeyChecking: this.config.strictHostKeyChecking,
@@ -3615,18 +3693,21 @@ export class RemoteHostsService {
     if (this.#disposed || this.#manualDisconnect.has(id)) return
     const record = this.#records.get(id)
     if (record === undefined) return
-    let live = false
+    let action: 'connect' | 'wait' = 'wait'
     try {
       const discovery = await this.#discover(parseSshTarget(record.sshTarget))
-      live = isAgentLive(discovery.state)
+      action = planSlowProbe(discovery, {
+        autoProvision: this.#autoProvisionFor(record),
+        startMode: this.config.remoteStart,
+      })
     } catch {
       // A host still down answers this the same way it answered the attempt that
       // spent the window; the probe's job is to notice the change, not to report
       // the reason it has not changed.
-      live = false
+      action = 'wait'
     }
     if (this.#disposed || this.#manualDisconnect.has(id)) return
-    if (!live) {
+    if (action === 'wait') {
       this.#scheduleSlowProbe(id)
       return
     }

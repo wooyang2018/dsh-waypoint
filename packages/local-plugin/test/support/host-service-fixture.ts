@@ -16,11 +16,12 @@ import { join } from 'node:path'
 
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
 import { listenReachable } from '../../../../scripts/test/listen.ts'
-import { resolveConfig } from '../../src/config.ts'
+import { resolveConfig, type Config } from '../../src/config.ts'
 import { RemoteHostsService } from '../../src/service.ts'
 import type { PortForwardOptions, PortForwardTunnel } from '../../src/ssh/forward.ts'
 import type { Tunnel, TunnelOptions } from '../../src/ssh/tunnel.ts'
 import type { RemoteProvisioner } from '../../src/remote/provisioner.ts'
+import type { discoverAgent } from '../../src/ssh/probe.ts'
 
 /** The smallest health document `isHostInfoValue` accepts. */
 export function healthDocument(): Record<string, unknown> {
@@ -54,6 +55,8 @@ export async function fakeAgent(options: {
   readonly webUrlError?: { readonly code: string; readonly message: string }
   /** Override the health document's advertised capabilities. */
   readonly capabilities?: readonly string[]
+  /** Override the health document's advertised agent version. */
+  readonly agentVersion?: string
 } = {}): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer((request, response) => {
     if (request.url === '/dsh-waypoint-agent/api/v1/health') {
@@ -64,6 +67,7 @@ export async function fakeAgent(options: {
         data: {
           ...healthDocument(),
           ...options.capabilities === undefined ? {} : { capabilities: options.capabilities },
+          ...options.agentVersion === undefined ? {} : { agentVersion: options.agentVersion },
         },
       }))
       return
@@ -137,6 +141,7 @@ export async function hostServiceFixture(overrides: {
   /** A protocol failure for `/web-url` instead of a successful answer. */
   readonly webUrlError?: { readonly code: string; readonly message: string }
   readonly capabilities?: readonly string[]
+  readonly agentVersion?: string
   readonly startTunnel?: (options: TunnelOptions) => Promise<Tunnel>
   readonly startForward?: (options: PortForwardOptions) => Promise<PortForwardTunnel>
   /**
@@ -155,6 +160,10 @@ export async function hostServiceFixture(overrides: {
   readonly resolveModelKey?: () => Promise<string | undefined>
   /** Optional fake provisioner for restart/install assertions. */
   readonly provisioner?: RemoteProvisioner
+  /** Optional config overrides layered over the fixture defaults. */
+  readonly config?: Config
+  /** Optional discovery probe replacing SSH. */
+  readonly discover?: typeof discoverAgent
 } = {}): Promise<HostServiceFixture> {
   const home = await mkdtemp(join(tmpdir(), 'dshwp-host-service-'))
   const config = resolveConfig({
@@ -166,11 +175,13 @@ export async function hostServiceFixture(overrides: {
     autoProvision: false,
     probeTimeoutMs: 1_000,
     connectTimeoutMs: 1_000,
+    ...overrides.config,
   }, { DSH_HOME: home })
   const agent = await fakeAgent({
     ...overrides.webUrl === undefined ? {} : { webUrl: overrides.webUrl },
     ...overrides.webUrlError === undefined ? {} : { webUrlError: overrides.webUrlError },
     ...overrides.capabilities === undefined ? {} : { capabilities: overrides.capabilities },
+    ...overrides.agentVersion === undefined ? {} : { agentVersion: overrides.agentVersion },
   })
   const tunnels: RecordedTunnel[] = []
   const forwards: RecordedForward[] = []
@@ -212,6 +223,7 @@ export async function hostServiceFixture(overrides: {
     ...overrides.provisioner === undefined ? {} : { provisioner: overrides.provisioner },
     startTunnel,
     startForward,
+    ...overrides.discover === undefined ? {} : { discover: overrides.discover },
     ...overrides.planLocalPort === undefined ? {} : { planLocalPort: overrides.planLocalPort },
   })
   await service.start()

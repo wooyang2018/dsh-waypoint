@@ -115,6 +115,11 @@ describe('config', () => {
     // to keep setting it. `resolveConfig` no longer carries the field.
     assert.equal('provisionRetryLimit' in config, false)
     assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' }), /strictHostKeyChecking/)
+    assert.throws(
+      () => resolveConfig({ strictHostKeyChecking: 'ask' }),
+      /strictHostKeyChecking/,
+      'the background connection cannot answer an interactive prompt',
+    )
   })
 
   it('reads the mirrorRemote key and rejects the removed mirrorSessions spelling', () => {
@@ -130,9 +135,16 @@ describe('config', () => {
     )
   })
 
-  it('leaves remoteDshVersion empty for local-runtime provisioning', () => {
-    assert.equal(resolveConfig({}).remoteDshVersion, '')
-    assert.equal(resolveConfig({ remoteDshVersion: ' 0.3.0-rc.1 ' }).remoteDshVersion, '0.3.0-rc.1')
+  it('removed remoteDshVersion: the key is absent and a legacy key is rejected', () => {
+    assert.equal('remoteDshVersion' in resolveConfig({}), false)
+    assert.throws(
+      () => resolveConfig({ remoteDshVersion: '0.3.0-rc.1' } as never),
+      /remoteDshVersion was removed/u,
+    )
+    assert.throws(
+      () => resolveConfig({ remoteDshVersion: '' } as never),
+      /remoteDshVersion was removed/u,
+    )
   })
 
   it('ships a bundle patch whose keys are all live schema keys', async () => {

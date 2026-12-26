@@ -111,7 +111,7 @@ function validate(raw: string, user: string | null, host: string, port: number |
 /** Options shared by every remote command. */
 export interface SshOptions {
   readonly binary: string
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly timeoutMs: number
   readonly verbose: boolean
   /**
@@ -145,7 +145,7 @@ export interface RemoteResult {
  */
 export function sshBaseArgs(
   target: ParsedTarget,
-  options: { readonly timeoutMs: number; readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new' },
+  options: { readonly timeoutMs: number; readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new' },
 ): string[] {
   return [
     '-o', 'BatchMode=yes',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { fromOptions, pnpmResolutionPrelude, renderBootstrapScript, renderSystemdUnit, shellPath } from '../src/bootstrap.ts'
+import { parseAgentProbeOutput, probeOutputIsLive } from '../src/commands.ts'
 import { renderDeploymentSelect } from '../src/deployment.ts'
 import { HELP, parseArgs, UsageError } from '../src/options.ts'
 import { parseTarget, sshBaseArgs, type SshOptions } from '../src/ssh.ts'
@@ -36,6 +37,15 @@ describe('installer options', () => {
     assert.throws(() => parseArgs([...baseArgs, '--nope']), UsageError)
   })
 
+  it('refuses the removed interactive ask host-key policy', () => {
+    assert.equal(parseArgs([...baseArgs, '--strict-host-key-checking', 'yes']).strictHostKeyChecking, 'yes')
+    assert.equal(parseArgs([...baseArgs, '--strict-host-key-checking', 'accept-new']).strictHostKeyChecking, 'accept-new')
+    assert.throws(
+      () => parseArgs([...baseArgs, '--strict-host-key-checking', 'ask']),
+      (error: unknown) => error instanceof UsageError && /yes, no, or accept-new/u.test(error.message),
+    )
+  })
+
   it('docs the security model in help', () => {
     // Direct mode does write the key to the remote host, so help must not
     // claim the key is never copied; it has to name both modes instead.
@@ -58,6 +68,39 @@ describe('installer options', () => {
     assert.throws(() => parseArgs([...baseArgs, '--global-prefix', '/opt/npm;rm']), UsageError)
     assert.throws(() => parseArgs([...baseArgs, '--global-prefix', '~/']), UsageError)
     assert.match(HELP, /--global-prefix/)
+  })
+})
+
+describe('installer discover liveness facts', () => {
+  const doc = JSON.stringify({
+    version: 2,
+    token: 'a'.repeat(64),
+    port: 41_234,
+    pid: 4_242,
+    startedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:05.000Z',
+    agentVersion: '2.2.3',
+    dshVersion: '0.3.0-rc.2',
+    url: 'http://127.0.0.1:41234',
+  })
+  const output = (alive: 0 | 1, command: string, portOpen: string): string =>
+    `ALIVE=${alive}\nCOMM=${command}\nPORT_OPEN=${portOpen}\n${doc}`
+
+  it('never reports live from the document shape alone', () => {
+    assert.equal(probeOutputIsLive(output(0, 'node', '1')), false)
+    assert.equal(probeOutputIsLive(output(1, 'nginx', '1')), false)
+    assert.equal(probeOutputIsLive(output(1, 'node', '0')), false)
+    assert.equal(probeOutputIsLive(output(1, 'node', '1')), true)
+    assert.equal(probeOutputIsLive(output(1, 'node', 'unknown')), true)
+    assert.equal(probeOutputIsLive(output(1, '', '1')), true)
+  })
+
+  it('keeps the state document out of the probe facts', () => {
+    const parsed = parseAgentProbeOutput(output(1, 'node', '1'))
+    assert.equal(parsed.document.trim(), doc)
+    assert.equal(parsed.alive, true)
+    assert.equal(parsed.command, 'node')
+    assert.equal(parsed.portOpen, '1')
   })
 })
 

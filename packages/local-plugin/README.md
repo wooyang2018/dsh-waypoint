@@ -106,7 +106,7 @@ This plugin targets the official **DSH Desktop** application. Supported versions
 
 Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
 supports the DSH 0.3 line (`0.3.0-rc.4` tested, range `>=0.3.0-rc.1 <0.4.0-0`); new remote installs
-follow the local DSH runtime version by default. Pin `remoteDshVersion` to override it.
+follow the local DSH runtime version.
 
 ## What it does
 

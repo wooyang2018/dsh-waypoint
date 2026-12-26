@@ -47,21 +47,19 @@ describe('agent install target', () => {
 })
 
 describe('remote DSH version selection', () => {
-  it('follows the local runtime when no version is configured', () => {
-    assert.equal(resolveRemoteDshVersion('', '0.3.0-rc.2'), '0.3.0-rc.2')
-    assert.equal(resolveRemoteDshVersion(undefined, '0.3.0-rc.2'), '0.3.0-rc.2')
+  it('follows the local runtime', () => {
+    assert.equal(resolveRemoteDshVersion('0.3.0-rc.2'), '0.3.0-rc.2')
+    assert.equal(resolveRemoteDshVersion(' 0.3.0-rc.2 '), '0.3.0-rc.2')
   })
 
-  it('pins an explicitly configured version', () => {
-    assert.equal(resolveRemoteDshVersion('0.3.0-rc.1', '0.3.0-rc.2'), '0.3.0-rc.1')
-  })
-
-  it('lets a manual upgrade override the configured version', () => {
-    assert.equal(resolveRemoteDshVersion('0.3.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.2'), '0.3.0-rc.2')
+  it('lets a manual upgrade override the local version', () => {
+    assert.equal(resolveRemoteDshVersion('0.3.0-rc.1', '0.3.0-rc.2'), '0.3.0-rc.2')
+    assert.equal(resolveRemoteDshVersion('0.3.0-rc.2', '  '), '0.3.0-rc.2')
   })
 
   it('falls back when the local runtime version is unknown', () => {
-    assert.equal(resolveRemoteDshVersion('', undefined), '0.3.0-rc.4')
+    assert.equal(resolveRemoteDshVersion(undefined), '0.3.0-rc.4')
+    assert.equal(resolveRemoteDshVersion('   '), '0.3.0-rc.4')
   })
 })
 

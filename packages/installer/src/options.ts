@@ -20,7 +20,7 @@ export interface InstallerOptions extends RemoteEnvironment {
   readonly globalPrefix: string
   readonly agentTarball: string | undefined
   readonly sshBinary: string
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly timeoutMs: number
   readonly json: boolean
   readonly verbose: boolean
@@ -199,8 +199,8 @@ export function parseGlobalPrefix(raw: string): string {
 }
 
 function parseStrict(raw: string): InstallerOptions['strictHostKeyChecking'] {
-  if (raw === 'yes' || raw === 'no' || raw === 'ask' || raw === 'accept-new') return raw
-  throw new UsageError('--strict-host-key-checking must be yes, no, ask, or accept-new')
+  if (raw === 'yes' || raw === 'no' || raw === 'accept-new') return raw
+  throw new UsageError('--strict-host-key-checking must be yes, no, or accept-new')
 }
 
 /** Help text shown by `dsh-waypoint-install help`. */

@@ -3,13 +3,15 @@
  *
  * This is the one file the local plugin reads over SSH before it opens a
  * tunnel. It is intentionally small and contains only the token, the live
- * loopback port, and liveness metadata.
+ * loopback port, and the metadata of the process that bound that port. It is
+ * written once, after the listener binds; whether the recorded process still
+ * serves is a host-side probe question, never a fact inferred from this shape.
  *
  * @module @dsh-waypoint/protocol/discovery
  */
 
 /** Current discovery-state schema version. */
-export const DISCOVERY_STATE_VERSION = 1
+export const DISCOVERY_STATE_VERSION = 2
 
 /**
  * Minimum accepted bearer-token length.
@@ -31,54 +33,15 @@ export function isTokenLengthAcceptable(token: string): boolean {
   return token.trim().length >= MIN_TOKEN_LENGTH
 }
 
-/** One running agent's discovery state. */
+/** One running agent's discovery state, as the process wrote it after binding. */
 export interface AgentDiscoveryState {
   readonly version: number
   readonly token: string
-  readonly port: number | null
+  readonly port: number
   readonly pid: number
   readonly startedAt: string
   readonly updatedAt: string
   readonly agentVersion: string
   readonly dshVersion: string
-  readonly url: string | null
-  readonly stoppedAt?: string
-}
-
-/**
- * Whether a discovery state describes a running listener.
- *
- * This is a *shape* check, not a liveness proof: it can say "the file describes a
- * listener" but never "that listener is still there". A process killed by a
- * signal gets no chance to rewrite its state, so `agent.json` keeps the port and
- * pid of a process that no longer exists — measured on a real host, where a
- * SIGKILLed `dsh web` left `port: 40023, pid: 749387, stoppedAt: undefined` and
- * every caller that trusted this predicate spent its reconnect budget dialing a
- * dead port.
- *
- * A caller that can ask the host must therefore combine this with
- * {@link isAgentReachable} and the pid liveness the probe reports; `discoverAgent`
- * does, and `agent/stopped` is what it reports when the pid is gone.
- *
- * @param state - the parsed state file.
- * @returns true when the document names a port and carries no stop note.
- */
-export function isAgentLive(state: AgentDiscoveryState): boolean {
-  return state.port !== null && state.stoppedAt === undefined
-}
-
-/**
- * Whether the process a state file names is still running.
- *
- * Separate from {@link isAgentLive} on purpose, and deliberately not folded into
- * it: this package cannot inspect another machine's processes, so the answer has
- * to come from the probe that runs on the host. Keeping them apart means a reader
- * cannot mistake the shape check for a liveness proof.
- *
- * @param state - the parsed state file.
- * @param alive - the pid's liveness, as the host reported it.
- * @returns true when the file describes a listener and its owner still exists.
- */
-export function isAgentReachable(state: AgentDiscoveryState, alive: boolean): boolean {
-  return isAgentLive(state) && alive
+  readonly url: string
 }

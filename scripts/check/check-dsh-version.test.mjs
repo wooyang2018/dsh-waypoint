@@ -60,11 +60,9 @@ function tree(version) {
     'packages/local-plugin/src/remote/namespace-policy.ts':
       ` * The Agent-addressed Remote namespaces a DSH \`${version}\` host exposes.\n`,
     'README.md': `| [DSH](https://github.com/deepseek-ai/deepseek-harness) | `
-      + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}) (tested) |\n`
-      + `    # remoteDshVersion: ${version}  # pin a remote DSH version\n`,
+      + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}) (tested) |\n`,
     'README.zh.md': `| [DSH](https://github.com/deepseek-ai/deepseek-harness) | `
-      + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})（已测试） |\n`
-      + `    # remoteDshVersion: ${version}  # 固定\n`,
+      + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})（已测试） |\n`,
     'packages/local-plugin/README.md':
       `- DSH [\`${version}\`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})\n`
       + `supports the DSH 0.3 line (\`${version}\` tested, range \`>=0.3.0-rc.1 <0.4.0-0\`)\n`,
@@ -76,7 +74,6 @@ function tree(version) {
       + `- CI runs against \`DSH_TARGET\` (\`${version}\`), re-pinning every package.\n`,
     'RELEASING.md':
       `[\`${version}\`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}); other\n`,
-    'examples/local-plugin.patch.yml': `    # remoteDshVersion: ${version}  # pin\n`,
   }
 }
 
@@ -132,7 +129,6 @@ describe('a site that drifted', () => {
     const files = tree('1.2.3-rc.4')
     files['README.md'] = `| [DSH](https://github.com/deepseek-ai/deepseek-harness) | `
       + `[**0.9.9**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v1.2.3-rc.4) (tested) |\n`
-      + `    # remoteDshVersion: 1.2.3-rc.4\n`
     const { problems } = checkVersions({ ciText: CI, read: reader(files) })
     assert.equal(problems.length, 1)
     assert.equal(problems[0]?.found, '0.9.9')

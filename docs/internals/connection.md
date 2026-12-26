@@ -7,7 +7,7 @@
 | 你要做什么 | 从这节开始 |
 |---|---|
 | 看一遍从 `host/add` 到 `connected` 的全过程 | [1. 连接序列](#1-连接序列) |
-| 搞清「装了但没在跑」为什么是单独的事实 | [2. 发现：只读一个文件](#2-发现只读一个文件) |
+| 搞清「装了但没在跑」和「没装过」怎么区分 | [2. 发现：状态文件记录最后一次绑定，宿主探测回答是否还在服务](#2-发现状态文件记录最后一次绑定宿主探测回答是否还在服务) |
 | 装不上时到底发生了什么 | [3. 装不了就说装不了：bootstrap 边界](#3-装不了就说装不了bootstrap-边界) |
 | 隧道为什么是一条 `-L`，什么时候多一条 `-R` | [4. 隧道](#4-隧道一条--l代理模式下再加一条--r) |
 | 主机掉线之后它怎么自己回来 | [5. 连接维持](#5-连接维持健康检查重连上限与降级边界) |
@@ -38,35 +38,39 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/stopped`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/restart-timeout`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
-## 2. 发现：只读一个文件
+## 2. 发现：状态文件记录最后一次绑定，宿主探测回答是否还在服务
 
-连接的第一步不是拉隧道，而是取端点。`discoverAgent` 用 `execFile` 跑**一条固定形状**的 `cat`，读远端那个私有状态文件，再用 `isAgentDiscoveryState` 校验它的形状、用 `isAgentReachable(parsed, pidAlive)` 把「文档写出监听端口」与「那个 pid 还活着」合起来判断（`discoverAgent` in `packages/local-plugin/src/ssh/probe.ts`）。命令本身由 `discoveryCommand` 拼出来，路径只来自插件配置并且做了引号转义（`discoveryCommand` in 同一文件）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
+连接的第一步不是拉隧道，而是取端点。`discoverAgent`（`packages/local-plugin/src/ssh/probe.ts`）用 `execFile` 跑**一条固定形状**的探针命令（`discoveryProbeCommand`）：读远端状态文件，并在**宿主机上**用 `kill -0` 问记录的 pid 是否存活、用 `ps -p <pid> -o comm=` 取得命令名（不可得时为空）、用限时 1 秒的 bash `/dev/tcp` 问记录的端口是否接受连接（bash 或 `timeout` 不可用时为 `unknown`），最后原样打印状态文档。路径只来自插件配置并做了引号转义（`discoveryCommand`）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
 
-```ts
-export async function discoverAgent(target, options): Promise<DiscoveryResult> {
-  // ...
-  if (!isAgentDiscoveryState(parsed)) throw new LocalError('agent/state-unreadable', 'remote agent state file has an unexpected shape', ...)
-  if (!isAgentReachable(parsed, pidAlive)) throw new LocalError('agent/stopped',
-    'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host', ...)
-}
-```
+状态文件是版本 2 的文档（`AgentDiscoveryState` / `STATE_VERSION`），**只在 agent 绑定监听端口之后写一次**，含 token、端口、pid、时间戳、agent/DSH 版本与 URL；没有 `stoppedAt` 字段，`dispose` 也不再改写它。是否仍在服务完全由探针回答：
 
-**四个失败是四件事，所以是四个码。** 连接路径按码分支：`autoProvision` 打开且状态文件不存在（`agent/unavailable`）才跑完整的 `ensureInstalled`。优雅停机——`systemctl restart`，或主机重启——会留下 `port: null` 和 `stoppedAt`（`withStopped` in `packages/remote-agent/src/state.ts`），发现过程报告「装了但没在听」，走重启路径而不是几分钟的 `npm install`。连接路径按**事实**分：
-
-| 事实 | 码 | `#resolveAgentEndpoint` 的动作 |
+| 事实 | 发现结果 | 含义 |
 |---|---|---|
-| 状态文件不存在 | `agent/unavailable` | 真的没装：`ensureInstalled`（受 `#installBlocked` 约束） |
-| 装了，`port: null` / `stoppedAt` | `agent/stopped` | **重启**远端（`restartRemote`），不装；`autoProvision: false` 的主机连这个写都不做，只报错重连 |
-| JSON 读不动、形状不对 | `agent/state-unreadable` | 撕裂读，交给下一次探测；不装 |
-| SSH 本身失败 | `ssh/probe-failed` | 有缓存端口就用缓存端口，否则报错重连 |
+| 状态文件缺失或为空 | `absent` | 没有装过、或记录被删；`autoProvision` 打开时由 `ensureInstalled` 处理 |
+| 文件存在但不是合法 v2 文档 | `unreadable` | 旧版本、损坏或形状不对；不安装，有缓存端点则沿用缓存 |
+| 文档合法，但 pid 已死、命令明确不是 `node`/`dsh`、或端口连不上 | `not-running` | 已安装，进程或端口不在；原因记在 `reason`（`pid-dead` / `command-mismatch` / `port-closed`） |
+| 文档合法，pid 存活、命令未显示为其他程序，端口开放或探测未知 | `live` | 使用文档里的端口与 token |
+| SSH 调用本身失败或超时 | 抛 `ssh/probe-failed` | 传输事实，不属于状态文件事实 |
 
-这个分类是 `host-restart-graceful` 覆盖的：同一个恢复走 `SIGTERM` 那条路，断言进程换了而构建没换（`pidChanged` 且 `agentVersionUnchanged`），所以它证明的是重启而不是重装。
+`discoverAgent` 对能读到的文档不再抛 `agent/stopped` 之类的状态错误；四种结果是判别联合 `DiscoveryResult`，恢复由纯函数 `planEndpointRecovery`（`packages/local-plugin/src/endpoint-policy.ts`）决定：
 
-状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts`，`writeState` in `packages/remote-agent/src/state.ts`）。
+| 发现结果 | `autoProvision` | `remoteStart` | `#resolveAgentEndpoint` 的动作 |
+|---|---|---|---|
+| `live` | 任意 | 任意 | 使用发现到的端口与 token |
+| `absent` | 开 | 任意 | `ensureInstalled`（受 `#installBlocked` 约束）；`none` 只安装不启动，报 `agent/not-running` |
+| `absent` | 关 | 任意 | 报 `agent/unavailable` 并重连 |
+| `not-running` | 开 | `systemd` / `nohup` | `restartRemote`，随后重新发现；仍非 `live` 报 `agent/not-running` |
+| `not-running` | 开 | `none` | 不调用 `restartRemote`、不安装、不改状态文件；报 `agent/not-running` 并重连 |
+| `not-running` | 关 | 任意 | 不写远端；报 `agent/not-running` 并重连 |
+| `unreadable` 或 `ssh/probe-failed` | 任意 | 任意 | 有缓存端口与 token 时按缓存连接并记 warn，否则报对应错误 |
 
-**写这个文件的前提是「它现在是我的」。** 退出路上的 `dispose` 也是写者，而两个进程先后写同一个 `agent.json` 时，先退出的那个会把**还活着**的那个写成 `port: null` + 自己的 `stoppedAt`：发现过程于是如实报告「装了但没在听」，而客户端拨的那个端口其实还在听——这就是主机「反复掉线」的那条。所以 `dispose` 在写之前先读一次文件，只有记录的 pid 是自己、或者记录已经写明主人停机，才写自己的结局；一个记着**别人**且没有 `stoppedAt` 的文件属于另一个未记录停机的所有者，原样留着（`stateOwnedByOther` in `packages/remote-agent/src/state.ts`；它只读 `stoppedAt`，不做存活探测，那一步在 `describeLiveSquatter` 用 `probe` 完成）。这与启动闸 `describeLiveSquatter` 是同一件事的两半：那道闸让第二个进程起不来，这一条让先来的那个不去抹掉后来者的记录。`agent-state-ownership.test.ts` 用一个真实的 `RemoteAgentService` 钉住两侧——别人的活记录不动，自己的记录照常写 `stoppedAt`。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/local-plugin/src/remote/provisioner.ts` 传 `options.port ?? 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
+慢探测（`#runSlowProbe`）也问 `planSlowProbe`：`live` 直接触发 `connect`；`not-running`/`absent` 仅在 `autoProvision` 打开、且 `remoteStart` 不是 `none` 时触发 `connect`（统一走上面的规则表）；`unreadable` 与 `ssh/probe-failed` 只重排下一次慢探测。重连窗口耗尽后，停止态主机由慢探测触发重启而不是永远停在 `waiting`。
+
+手动重启的等待超时抛 `agent/restart-timeout`（映射 `error.dshRestartTimeout`），`restartRemote` 的失败包装为 `agent/error` 并保留 `installerCode`；两者都不再借用停机或不可用的错误码。这个恢复路径由 `host-restart-graceful` 与 `host-restart-recovery` 覆盖：`SIGTERM` 后状态文件仍指向已死的 pid，探针报告 `not-running`，插件重启远端而不是重装。
+
+状态文件由远端 agent 自己在 `#bindListener` 中从 `ctx.webServer.port` 取真实端口后原子写入（`writeState` in `packages/remote-agent/src/state.ts`）。**写这个文件的前提是「它现在是我的」**只在启动时成立：`describeLiveSquatter` 读取已有状态文件（可解析的 v2 记录），若记录的 pid 不是自己、探针说它仍存活且命令像 `node`/`dsh`，就拒绝启动，让同一个 `DSH_HOME` 上永远只有一个 `dsh web`。旧版或不可读的记录在 `openState` 中按不存在处理，不阻止启动，新进程绑定端口后原子覆盖；退出路径不写文件，因此也不存在两个进程互相覆盖退出注记的问题。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/local-plugin/src/remote/provisioner.ts` 传 `options.port ?? 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
 ## 3. 装不了就说装不了：bootstrap 边界
 

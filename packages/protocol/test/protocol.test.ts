@@ -4,10 +4,12 @@ import type { AddressInfo } from 'node:net'
 import { after, before, describe, it } from 'node:test'
 
 import {
+  DISCOVERY_STATE_VERSION,
   EventCursor,
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
+  isAgentDiscoveryState,
   isWebUrlResult,
   isRemoteQuestionFrame,
   isSubagentObservation,
@@ -783,5 +785,30 @@ describe('question snapshot frame', () => {
   it('rejects a list that is not made of ids', () => {
     assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: 'q-1' }), false)
     assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: [1] }), false)
+  })
+})
+
+describe('discovery state v2', () => {
+  const state = {
+    version: DISCOVERY_STATE_VERSION,
+    token: 'a'.repeat(64),
+    port: 41_234,
+    pid: 4_242,
+    startedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:05.000Z',
+    agentVersion: '2.2.3',
+    dshVersion: '0.3.0-rc.2',
+    url: 'http://127.0.0.1:41234',
+  }
+
+  it('accepts a bound version-2 record', () => {
+    assert.equal(DISCOVERY_STATE_VERSION, 2)
+    assert.equal(isAgentDiscoveryState(state), true)
+  })
+
+  it('rejects the removed stopped/null-port shapes and older versions', () => {
+    assert.equal(isAgentDiscoveryState({ ...state, port: null }), false)
+    assert.equal(isAgentDiscoveryState({ ...state, version: 1 }), false)
+    assert.equal(isAgentDiscoveryState({ ...state, url: null }), false)
   })
 })

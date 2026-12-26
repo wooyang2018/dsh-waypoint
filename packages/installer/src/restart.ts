@@ -86,7 +86,7 @@ export interface RestartRemoteOptions extends RestartScriptOptions {
   /** SSH destination (`user@host[:port]` or an SSH config alias). */
   readonly target: string
   readonly sshBinary: string
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly timeoutMs?: number
   readonly verbose?: boolean
   /** Human-readable script lines, used by the Settings progress card. */

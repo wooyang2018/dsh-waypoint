@@ -100,15 +100,10 @@ export function restartRemoteScript(remoteHome) {
     'if [ "$(uname -s)" = "Darwin" ]; then',
     '  ps eww -p "$OLDPID" 2>/dev/null | tr " " "\\n" | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
     'fi',
-    // SIGKILL, deliberately — but no longer to dodge a product bug. A graceful
-    // stop makes the dying process rewrite `agent.json` with `port: null` on its
-    // way out, and that state used to be read as "this host was never
-    // provisioned", so every reconnect attempt ran a full `npm install`. That is
-    // fixed (`agent/stopped` is its own fact now, and recovery restarts instead of
-    // reinstalling), and `fault.stop-remote-gracefully` is the scenario that
-    // exercises it. This verb still hard-kills because it is the fault that proves
-    // *rediscovery*: a clean stop, by contrast, leaves a note the plugin is
-    // expected to act on rather than rediscover past.
+    // SIGKILL, deliberately: this is the fault that proves *rediscovery* from a
+    // state file naming a process that no longer exists. Graceful stop also
+    // leaves the last bound record untouched now, and `fault.stop-remote-gracefully`
+    // is the scenario that exercises that recovery path.
     'kill -9 "$OLDPID" 2>/dev/null',
     // Wait for it to be gone rather than sleeping a fixed two seconds. A stale pid —
     // another client restarted the host a moment ago — makes the kill land on nothing,
@@ -187,12 +182,10 @@ export function restartRemoteScript(remoteHome) {
 /**
  * The shell that stops the remote agent the way a service manager would.
  *
- * `SIGTERM`, then wait for the process to go, then report what the exit note
- * says. The point of sending a signal that lets the process finish is that the
- * agent writes `port: null` and `stoppedAt` on the way out — the state that used
- * to be misread as "never provisioned here", and the reason a recovery test was
- * written to hard-kill instead. Whatever this script observes is what the plugin
- * will have to discover on its next attempt.
+ * `SIGTERM`, then wait for the process to go, then report what the state file
+ * says. The state file is written only when a listener binds and is never
+ * rewritten on exit, so after the stop it still names the dead process and its
+ * last bound port; the host-side probe is what turns that into `not-running`.
  *
  * @param {string} [remoteHome] The home the run declared.
  * @param {Record<string, unknown>} [args] Step arguments; `forgetState: true`
@@ -224,27 +217,27 @@ export function stopRemoteGracefullyScript(remoteHome, args = {}) {
     '  echo "nostart=1"',
     '  exit 0',
     'fi',
-    // SIGTERM, so the agent runs its own shutdown path. That path is the subject
-    // of this scenario: it is what writes the exit note.
+    // SIGTERM, so the agent runs its own shutdown path. That path disposes
+    // terminals and leaves the bound state record alone.
     'kill -TERM "$OLDPID" 2>/dev/null',
     'for i in $(seq 1 150); do',
     '  kill -0 "$OLDPID" 2>/dev/null || break',
     '  sleep 0.2',
     'done',
     'if kill -0 "$OLDPID" 2>/dev/null; then echo "survived=$OLDPID"; exit 1; fi',
-    // The note, exactly as the plugin will read it. `json.dumps` renders a null
-    // port as the literal `null`, which is what the assertion compares against.
+    // The record, exactly as the plugin will read it. The pid it names is the
+    // one just stopped; the host probe is what detects that.
     'python3 - "$AJ" <<"PY"',
     'import json, sys',
     'd = json.load(open(sys.argv[1]))',
     'print("notePort=%s" % json.dumps(d.get("port")))',
-    'print("stoppedAt=%s" % (d.get("stoppedAt") or ""))',
     'print("notePid=%s" % (d.get("pid") or 0))',
     'print("noteVersion=%s" % (d.get("agentVersion") or ""))',
+    'print("hasStoppedAt=%d" % (1 if "stoppedAt" in d else 0))',
     'PY',
     ...forgetState
-      // Without a state file discovery cannot tell "stopped" from "never
-      // provisioned", so the next reconnect takes the auto-provisioning path.
+      // Without a state file discovery reports `absent`, so the next reconnect
+      // takes the auto-provisioning path.
       ? ['rm -f "$AJ"', 'echo "forgot=1"']
       : [],
   ].join('\n')
@@ -279,8 +272,8 @@ async function remoteAgentAnswers(context) {
     '    print("no=unreadable")',
     '    raise SystemExit(0)',
     'port, token = state.get("port"), state.get("token")',
-    'if state.get("stoppedAt") or not isinstance(port, int) or not isinstance(token, str):',
-    '    print("no=stopped")',
+    'if not isinstance(port, int) or not isinstance(token, str):',
+    '    print("no=missing-port")',
     '    raise SystemExit(0)',
     // A short timeout: this runs inside a poll loop, and a hung request would
     // spend the whole budget on one sample.
@@ -372,20 +365,20 @@ export const FAULT_VERBS = {
    * This is the fault `fault.restart-remote` deliberately avoids, and the reason
    * it does has changed: the note a graceful stop leaves used to send every
    * reconnect attempt into a full reinstall, so a recovery test that used it would
-   * have measured the wrong bug. That is fixed — `agent/stopped` is its own fact
-   * and recovery restarts the host instead of reinstalling it — so the note is now
-   * the thing worth testing.
+   * have measured the wrong bug. Recovery now reads the host probe's
+   * `not-running` fact and restarts the host instead of reinstalling it, so the
+   * retained record is the thing worth testing.
    *
    * The verb stops the process and leaves it stopped. Recovery is the plugin's
-   * job: with `autoProvision` on it sees `agent/stopped` and starts the remote,
+   * job: with `autoProvision` on it sees `not-running` and starts the remote,
    * which is what `host-restart-graceful` waits for.
    */
   'fault.stop-remote-gracefully': async context => {
     const output = await sshRun(context.destination, stopRemoteGracefullyScript(context.remoteHome, context.args), { timeoutMs: 120_000 })
     const noStart = field(output, 'nostart') === '1'
     const survived = field(output, 'survived')
-    const stopped = field(output, 'stoppedAt')
     const notePort = field(output, 'notePort')
+    const notePid = field(output, 'notePid')
     exact(
       context.checks,
       `${context.step}.core.stopped`,
@@ -397,28 +390,21 @@ export const FAULT_VERBS = {
       // Nothing to stop means the fault never happened, and a scenario waiting for
       // a recovery from it would pass on a host that never went down.
       exact(context.checks, `${context.step}.core.ran`, 'there was an agent to stop', false, 'no live pid in agent.json')
-      return { stopped: false, portCleared: false }
+      return { stopped: false, recordRetained: false }
     }
-    // The process is gone; that is the fault. Whether it left an exit note is a
-    // fact about the *stopped* process, not about the plugin, and it is not
-    // guaranteed: `dispose()` runs from a Cordis effect, so a SIGTERM that reaches
-    // the process before the framework's shutdown path leaves `agent.json`
-    // untouched — measured on a real host, `port: 39927, stoppedAt: <none>`, with
-    // the pid gone. Both shapes must recover, so this verb reports which one it
-    // produced instead of demanding one of them.
+    // The process is gone; that is the fault. The state file is left untouched:
+    // it still names the stopped pid and the port that process last bound, with
+    // no stop marker (version 2 has none).
     exact(
       context.checks,
       `${context.step}.core.note`,
-      'the stopped process describes its own state consistently',
-      stopped !== '' ? notePort === 'null' : true,
-      stopped === ''
-        ? `no exit note; agent.json still names port=${notePort}, which is the harder case for discovery`
-        : `port=${notePort} stoppedAt=${stopped}`,
+      'the state file keeps the last bound record and carries no stop marker',
+      notePid === field(output, 'oldpid') && notePort !== 'null' && field(output, 'hasStoppedAt') === '0',
+      `pid=${notePid} port=${notePort} hasStoppedAt=${field(output, 'hasStoppedAt')}`,
     )
     return {
       stopped: true,
-      stoppedAtWritten: stopped !== '',
-      portCleared: notePort === 'null',
+      recordRetained: true,
       stateForgotten: field(output, 'forgot') === '1',
       previousPid: Number(field(output, 'oldpid')),
       previousVersion: field(output, 'noteVersion'),

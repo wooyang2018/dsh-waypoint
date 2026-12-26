@@ -1041,24 +1041,23 @@ export function isRemoteGitResult(value: unknown): value is RemoteGitResult {
 }
 
 /**
- * Whether a value is a structurally valid discovery state with a live port.
+ * Whether a value is a structurally valid version-2 discovery state.
  *
- * Structurally valid, not live: `port` may be null here and `isAgentLive` is the
- * second half of the question.
+ * The shape names a bound listener; it is not a liveness proof. Only a host
+ * probe can say whether the recorded process and port still answer.
  */
 export function isAgentDiscoveryState(value: unknown): value is AgentDiscoveryState {
   if (!isRecord(value)) return false
   return value.version === DISCOVERY_STATE_VERSION
     && isString(value.token)
     && value.token.length >= 16
-    && (value.port === null || (typeof value.port === 'number' && Number.isInteger(value.port) && value.port > 0))
+    && typeof value.port === 'number' && Number.isInteger(value.port) && value.port > 0
     && typeof value.pid === 'number'
     && isString(value.startedAt)
     && isString(value.updatedAt)
     && isString(value.agentVersion)
     && isString(value.dshVersion)
-    && (value.url === null || isString(value.url))
-    && (value.stoppedAt === undefined || isString(value.stoppedAt))
+    && isString(value.url)
 }
 
 /**

@@ -1,9 +1,10 @@
 /**
  * Private state file: token, live port, and liveness metadata.
  *
- * The file is written atomically with mode 0600. It is the discovery channel
- * used by the local plugin over SSH; it deliberately contains no DSH API
- * keys, workspace contents, or session data.
+ * The file is written atomically with mode 0600, exactly once per listener
+ * bind: after the web listener has bound and the agent can serve. There is no
+ * stopped-state write — whether the recorded process still serves is a
+ * host-side probe question, not a document fact.
  *
  * @module dsh-waypoint-agent/state
  */
@@ -14,26 +15,38 @@ import { isValidToken, mintToken } from './auth.ts'
 import { stateDirectory } from './config.ts'
 
 /** Current state-file schema version. */
-export const STATE_VERSION = 1
+export const STATE_VERSION = 2
 
-/** Discovery document written by a running agent. */
+/** Discovery document written by an agent after its listener binds. */
 export interface AgentState {
   readonly version: typeof STATE_VERSION
   readonly token: string
-  readonly port: number | null
+  readonly port: number
   readonly pid: number
   readonly startedAt: string
   readonly updatedAt: string
   readonly agentVersion: string
   readonly dshVersion: string
-  readonly url: string | null
-  readonly stoppedAt?: string
+  readonly url: string
+}
+
+/** State fields known before the listener binds. */
+export interface PendingState {
+  readonly version: typeof STATE_VERSION
+  readonly token: string
+  readonly pid: number
+  readonly startedAt: string
+  readonly updatedAt: string
+  readonly agentVersion: string
+  readonly dshVersion: string
 }
 
 /** Result of opening the state file before the web listener is known. */
 export interface OpenedState {
-  readonly state: AgentState
   readonly token: string
+  /** Parsed version-2 record when one was readable; undefined otherwise. */
+  readonly existing: AgentState | undefined
+  /** Whether a state file existed and could be read as text. */
   readonly fileExisted: boolean
 }
 
@@ -55,11 +68,14 @@ export function parseState(raw: string): AgentState {
   if (typeof record.token !== 'string' || !isValidToken(record.token)) {
     throw new Error('dsh-waypoint-agent: state file token is malformed')
   }
-  if (record.port !== null && (typeof record.port !== 'number' || !Number.isInteger(record.port))) {
+  if (typeof record.port !== 'number' || !Number.isInteger(record.port) || record.port <= 0) {
     throw new Error('dsh-waypoint-agent: state file port is malformed')
   }
   if (typeof record.pid !== 'number' || typeof record.startedAt !== 'string') {
     throw new Error('dsh-waypoint-agent: state file liveness metadata is malformed')
+  }
+  if (typeof record.url !== 'string') {
+    throw new Error('dsh-waypoint-agent: state file url is malformed')
   }
   return {
     version: STATE_VERSION,
@@ -70,8 +86,7 @@ export function parseState(raw: string): AgentState {
     updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : record.startedAt,
     agentVersion: typeof record.agentVersion === 'string' ? record.agentVersion : 'unknown',
     dshVersion: typeof record.dshVersion === 'string' ? record.dshVersion : 'unknown',
-    url: typeof record.url === 'string' ? record.url : null,
-    ...typeof record.stoppedAt === 'string' ? { stoppedAt: record.stoppedAt } : {},
+    url: record.url,
   }
 }
 
@@ -88,34 +103,30 @@ export async function readState(file: string): Promise<AgentState | undefined> {
 }
 
 /**
- * Open the durable state: reuse the existing token by default, honor an
- * explicitly configured token, and mint when neither is available.
+ * Resolve the token and the readable existing record, if any.
+ *
+ * A missing, older-version or malformed record is treated as absent: the file
+ * is runtime metadata, and holding the host down over a record this build cannot
+ * read would strand every process behind it. Whatever it holds is overwritten
+ * atomically when the listener binds.
  */
-export async function openState(
-  file: string,
-  configuredToken: string,
-  metadata: { readonly agentVersion: string; readonly dshVersion: string },
-): Promise<OpenedState> {
-  const existing = await readState(file)
+export async function openState(file: string, configuredToken: string): Promise<OpenedState> {
+  let existing: AgentState | undefined
+  let fileExisted = false
+  try {
+    const raw = await readFile(file, 'utf8')
+    fileExisted = true
+    existing = parseState(raw)
+  } catch {
+    existing = undefined
+  }
   const token = configuredToken !== ''
     ? configuredToken
     : existing?.token ?? mintToken()
   if (!isValidToken(token)) {
-    throw new Error(`dsh-waypoint-agent: token must be at least ${16} characters`)
+    throw new Error(`dsh-waypoint-agent: token must be at least 16 characters`)
   }
-  const now = new Date().toISOString()
-  const state: AgentState = {
-    version: STATE_VERSION,
-    token,
-    port: existing?.port ?? null,
-    pid: process.pid,
-    startedAt: now,
-    updatedAt: now,
-    agentVersion: metadata.agentVersion,
-    dshVersion: metadata.dshVersion,
-    url: existing?.url ?? null,
-  }
-  return { state, token, fileExisted: existing !== undefined }
+  return { token, existing, fileExisted }
 }
 
 /** Atomically write the private state file with mode 0600. */
@@ -135,46 +146,32 @@ export async function writeState(file: string, state: AgentState): Promise<void>
   await rename(temp, file)
 }
 
-/** Build the next state value after the web listener binds. */
+/** Build the fields known before the listener binds. */
+export function pendingState(input: {
+  readonly token: string
+  readonly pid: number
+  readonly startedAt: string
+  readonly agentVersion: string
+  readonly dshVersion: string
+}): PendingState {
+  return {
+    version: STATE_VERSION,
+    token: input.token,
+    pid: input.pid,
+    startedAt: input.startedAt,
+    updatedAt: input.startedAt,
+    agentVersion: input.agentVersion,
+    dshVersion: input.dshVersion,
+  }
+}
+
+/** Build the final state value after the web listener binds. */
 export function withListener(
-  state: AgentState,
+  state: PendingState,
   listener: { readonly port: number; readonly url: string },
   now = new Date().toISOString(),
 ): AgentState {
   return { ...state, port: listener.port, url: listener.url, updatedAt: now }
-}
-
-/** Build the final state value when the plugin unloads. */
-export function withStopped(state: AgentState, now = new Date().toISOString()): AgentState {
-  return { ...state, port: null, url: null, updatedAt: now, stoppedAt: now }
-}
-
-/**
- * Whether a state file names another owner that has not recorded its own stop.
- *
- * The mirror image of {@link describeLiveSquatter}: that one keeps a *second*
- * process from starting, this one keeps the *first* from erasing the second's
- * record on the way out. A process that exited while this one still served wrote
- * its own final state over the file; writing ours unconditionally would then
- * overwrite the survivor's port with `null` and make the host look stopped while
- * the listener is still serving.
- *
- * A record whose owner has stopped is safe to replace — that is the ordinary
- * restart, where the file should end up saying what this process did. A record
- * naming this process is ours. Only a record naming a different pid with no
- * `stoppedAt` is somebody else's to keep.
- *
- * This predicate reads only `stoppedAt`; it does not probe whether the other pid
- * is still alive. That judgement belongs to {@link describeLiveSquatter}, which
- * takes a `probe` for it. A record left by a killed process has no `stoppedAt`,
- * so it is kept here; the next startup probe classifies that pid as dead.
- *
- * @param current - the state file read just before this write, if any.
- * @param self - this process's pid.
- * @returns true when the file must be left alone.
- */
-export function stateOwnedByOther(current: AgentState | undefined, self: number): boolean {
-  return current !== undefined && current.pid !== self && current.stoppedAt === undefined
 }
 
 /**
@@ -187,11 +184,11 @@ export function stateOwnedByOther(current: AgentState | undefined, self: number)
  * until the file is already wrong — so the process that would be second is the
  * only place the rule can be enforced.
  *
- * The judgement is deliberately narrow. A `pid` that is gone, or one the kernel
- * has recycled onto something else, means the file describes nobody, and refusing
- * to start would wedge a host over a stale record nobody is maintaining. Only a
- * *live* process that still looks like `dsh` counts as a witness, which is the
- * same test the installer applies to `web.pid`.
+ * The judgement is deliberately narrow and probe-only. A `pid` that is gone, or
+ * one the kernel has recycled onto something else, means the file describes
+ * nobody, and refusing to start would wedge a host over a stale record nobody is
+ * maintaining. Only a *live* process that still looks like `dsh` counts as a
+ * witness, which is the same test the installer applies to `web.pid`.
  *
  * @param state - the parsed state file this process is about to claim.
  * @param probe - process inspection, injected so the rule is testable without
@@ -205,7 +202,6 @@ export function describeLiveSquatter(
   // This process, or one already recorded as stopped, describes no squatter: the
   // first is us, and the second exited normally and left its note.
   if (state.pid === process.pid) return undefined
-  if (state.stoppedAt !== undefined) return undefined
   const { alive, command } = probe(state.pid)
   if (!alive) return undefined
   // An unreadable command line keeps the record: `ps` is not guaranteed in a

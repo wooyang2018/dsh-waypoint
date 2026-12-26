@@ -32,7 +32,7 @@ export interface RemotePackagePathOptions {
   readonly target: ParsedTarget
   readonly dshHome: string
   readonly sshBinary: string
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly verbose?: boolean
 }
 
@@ -43,7 +43,7 @@ export interface ProvisionRemoteOptions extends Omit<RemoteEnvironment, 'port'> 
   /** Local packed dsh-waypoint-agent tarball. */
   readonly agentTarballPath: string
   readonly sshBinary: string
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   /**
    * Remote `dsh web` port; `0` lets the OS pick one.
    *

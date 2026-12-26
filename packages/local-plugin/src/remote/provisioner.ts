@@ -15,7 +15,6 @@ import { BOOTSTRAP_EXIT_CODES, InstallerError, NodeProvisionError, runRemote, sh
 import { provisionRemoteAgent } from '@dsh-waypoint/installer'
 import { restartRemoteAgent } from '@dsh-waypoint/installer'
 import { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
-import { isAgentLive } from '@dsh-waypoint/protocol'
 import { compareVersions, resolveLocalDshVersion } from '../version.ts'
 import type { ResolvedConfig } from '../config.ts'
 import { LocalError } from '../errors.ts'
@@ -39,18 +38,15 @@ const FALLBACK_REMOTE_DSH_VERSION = '0.3.0-rc.4'
 /**
  * Resolve the DSH version to install on a remote host.
  *
- * A per-run override (manual upgrade) wins, then an explicit config value,
- * then the DSH version hosting this plugin.
+ * A per-run override (manual upgrade) wins, then the DSH version hosting this
+ * plugin, then the fallback constant. There is no pinning config key.
  */
 export function resolveRemoteDshVersion(
-  configured: string | undefined,
   localDshVersion: string | undefined,
   override?: string,
 ): string {
   const explicit = override?.trim()
   if (explicit !== undefined && explicit !== '') return explicit
-  const pinned = configured?.trim()
-  if (pinned !== undefined && pinned !== '') return pinned
   const local = localDshVersion?.trim()
   if (local !== undefined && local !== '') return local
   return FALLBACK_REMOTE_DSH_VERSION
@@ -112,7 +108,7 @@ export class RemoteProvisioner {
         remoteStateFile: this.#config.remoteStateFile,
       })
       baselineKnown = true
-      if (isAgentLive(baseline.state)) baselinePid = baseline.state.pid
+      if (baseline.kind === 'live') baselinePid = baseline.state.pid
     } catch {
       // The host may have no agent yet; absence of a baseline is not fatal.
     }
@@ -129,7 +125,7 @@ export class RemoteProvisioner {
         profile: 'web',
         globalPrefix: this.#config.remoteGlobalPrefix,
         dshHome: this.#config.remoteDshHome,
-        dshVersion: resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion, options.dshVersion),
+        dshVersion: resolveRemoteDshVersion(this.#localDshVersion, options.dshVersion),
         pnpmVersion: this.#config.remotePnpmVersion,
         upgrade: options.upgrade === true,
         start: this.#config.remoteStart,
@@ -207,7 +203,7 @@ export class RemoteProvisioner {
         strictHostKeyChecking: this.#config.strictHostKeyChecking,
         globalPrefix: this.#config.remoteGlobalPrefix,
         dshHome: this.#config.remoteDshHome,
-        dshVersion: resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion),
+        dshVersion: resolveRemoteDshVersion(this.#localDshVersion),
         // Ephemeral, exactly as the install path starts it: the plugin reads the
         // port from the state file and never pins one.
         port: 0,
@@ -226,7 +222,7 @@ export class RemoteProvisioner {
       })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      throw new LocalError('agent/unavailable', `remote model environment was not applied: ${detail}`, {
+      throw new LocalError('agent/error', `remote restart failed: ${detail}`, {
         details: { host: target.canonical, installerCode: installerCodeOf(error) ?? null },
         retryable: true,
         cause: error,
@@ -321,7 +317,7 @@ export class RemoteProvisioner {
           strictHostKeyChecking: this.#config.strictHostKeyChecking,
           remoteStateFile: this.#config.remoteStateFile,
         })
-        if (isAgentLive(discovered.state)) {
+        if (discovered.kind === 'live') {
           const transition = agentVersionTransition(
             discovered.state.agentVersion,
             discovered.state.pid,
@@ -354,6 +350,13 @@ export class RemoteProvisioner {
             break
           }
           lastError = mismatch()
+          onProgress?.('stillWaiting')
+        } else {
+          lastError = discovered.kind === 'not-running'
+            ? `remote DSH is installed but not running (${discovered.reason})`
+            : discovered.kind === 'absent'
+              ? 'remote agent state file is not present yet'
+              : discovered.reason
           onProgress?.('stillWaiting')
         }
       } catch (error) {

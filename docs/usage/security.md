@@ -49,7 +49,7 @@
 
 SSH 主机密钥默认 `accept-new`，也就是首次连接即信任（TOFU）。这在首次连接时无法区分"新主机"与"中间人"，这是 TOFU 的固有性质，不是实现缺陷。
 
-需要严格校验时：准备一份已核实的 `known_hosts`，并把 `strictHostKeyChecking` 设为 `yes`。设成 `ask` 只有在你确实会盯着终端回答时才合理——插件在后台起连接，没人会被问到，于是它表现为挂住。
+需要严格校验时：准备一份已核实的 `known_hosts`，并把 `strictHostKeyChecking` 设为 `yes`。合法值只有 `yes` / `no` / `accept-new`；`ask` 已被移除，因为插件在后台起连接，没人会被问到，只会表现为挂住。
 
 ## 5. 可选安全能力开关
 

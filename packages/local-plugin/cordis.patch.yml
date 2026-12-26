@@ -33,7 +33,6 @@
         # Empty means `npm prefix -g`; there is no fallback location.
         remoteGlobalPrefix: ''
         # Empty means use the local DSH runtime version.
-        remoteDshVersion: ''
         remotePnpmVersion: 11.21.0
         remoteStart: systemd
         provisionTimeoutMs: 600000

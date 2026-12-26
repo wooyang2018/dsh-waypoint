@@ -46,8 +46,6 @@ export interface Config {
   readonly remoteDshHome?: string
   /** npm global prefix that owns the remote `dsh`; empty asks `npm prefix -g`. */
   readonly remoteGlobalPrefix?: string
-  /** DSH version to install remotely; empty uses the local runtime version. */
-  readonly remoteDshVersion?: string
   readonly remotePnpmVersion?: string
   /** Optional HTTP(S) proxy for remote provisioning; empty means auto-detect. */
   readonly remoteInstallProxy?: string
@@ -170,7 +168,6 @@ export const Config: z<Config> = z.object({
   autoProvision: z.boolean().default(CONFIG_DEFAULTS.autoProvision),
   remoteDshHome: z.string().default(CONFIG_DEFAULTS.remoteDshHome),
   remoteGlobalPrefix: z.string().default(''),
-  remoteDshVersion: z.string().default(''),
   remotePnpmVersion: z.string().default(CONFIG_DEFAULTS.remotePnpmVersion),
   remoteInstallProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallProxy),
   remoteInstallNoProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallNoProxy),
@@ -208,13 +205,11 @@ export interface ResolvedConfig {
   readonly reconnect: boolean
   readonly maxReconnectDelayMs: number
   readonly reconnectWindowMs: number
-  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'accept-new'
   readonly autoProvision: boolean
   readonly remoteDshHome: string
   /** npm global prefix that owns the remote `dsh`; empty asks `npm prefix -g`. */
   readonly remoteGlobalPrefix: string
-  /** DSH version to install remotely; empty means the local runtime version. */
-  readonly remoteDshVersion: string
   readonly remotePnpmVersion: string
   readonly remoteInstallProxy: string
   readonly remoteInstallNoProxy: string
@@ -277,8 +272,11 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
   if (Object.hasOwn(config, 'mirrorSessions')) {
     throw new Error('mirrorSessions was removed; use mirrorRemote instead')
   }
+  if (Object.hasOwn(config, 'remoteDshVersion')) {
+    throw new Error('remoteDshVersion was removed; the remote DSH version follows the local runtime')
+  }
   const strict = config.strictHostKeyChecking ?? CONFIG_DEFAULTS.strictHostKeyChecking
-  if (strict !== 'yes' && strict !== 'no' && strict !== 'ask' && strict !== 'accept-new') {
+  if (strict !== 'yes' && strict !== 'no' && strict !== 'accept-new') {
     throw new Error(`invalid strictHostKeyChecking: ${JSON.stringify(strict)}`)
   }
   const remoteStart = config.remoteStart ?? CONFIG_DEFAULTS.remoteStart
@@ -315,7 +313,6 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     autoProvision: config.autoProvision ?? CONFIG_DEFAULTS.autoProvision,
     remoteDshHome,
     remoteGlobalPrefix,
-    remoteDshVersion: (config.remoteDshVersion ?? '').trim(),
     remotePnpmVersion: config.remotePnpmVersion ?? CONFIG_DEFAULTS.remotePnpmVersion,
     remoteInstallProxy: config.remoteInstallProxy ?? CONFIG_DEFAULTS.remoteInstallProxy,
     remoteInstallNoProxy: config.remoteInstallNoProxy ?? CONFIG_DEFAULTS.remoteInstallNoProxy,
