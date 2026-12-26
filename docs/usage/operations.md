@@ -58,7 +58,15 @@ node scripts/dev/install-local.mjs --profile web
 
 `corepack prepare` 需要能到 registry。在没有 registry 的主机上这一步失败、provision 继续走到第 3 步，所以离网安装仍有路——只是得自己经前缀或 `remoteGlobalPrefix` 供货 pnpm。
 
-Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本管理器（nvm、fnm、Volta）从只有登录/交互 shell 才读的启动文件里把 bin 目录加到前面，所以一台同时有系统 Node.js 与版本管理 Node.js 的主机会被安装器采纳成系统那个 Node——并随之算出一个系统级 npm 前缀。安装器不再猜测版本管理器的目录，只问账户的 shell（`-lic`，退到 `-lc`）：答案就是它用的 Node.js；若 shell 没给出而 nvm 目录下有更新的 Node.js，仍优先用 nvm 那个。`doctor` 会显示解析出来的 `node` 与 `global_prefix`，于是这能在安装之前就被看见。
+Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本管理器（nvm、fnm、Volta）只在登录或交互 shell 的启动文件里把 `bin` 目录加到 `PATH` 前面，而裸 SSH 读不到这些文件，所以一台同时有系统 Node.js 与版本管理 Node.js 的主机会被采纳成系统那个 Node——随之算出的 `npm prefix -g` 通常是 `/usr` 或 `/usr/local` 这类普通账户写不进的前缀。安装器不再猜测版本管理器的目录，而是问账户的登录 shell：优先用 `$SHELL`，不可用时取 passwd 里登记的 shell，只接受 bash、zsh、sh、dash、ksh，其余退回 `/bin/sh`；用 `-lic` 问 `command -v node`，没有回答再退到 `-lc`。只有问到的 shell 确实加载了版本管理器，它的回答才指向版本管理器管的那个 Node；管理器只配在别的 shell 的启动文件里，或 shell 被退回 `/bin/sh` 时，回答仍可能是系统 Node，而 nvm 兜底只覆盖 nvm 一种。
+
+最终采用的 Node.js 按固定顺序决定：
+
+1. shell 回答的 `node` 若可执行，它所在的 `bin` 被放到 `PATH` 最前面；
+2. 此后 `PATH` 上仍然找不到 `node` 时，把 nvm 目录（`$NVM_DIR`，否则 `$XDG_CONFIG_HOME/nvm`，否则 `$HOME/.nvm`）下版本号最新的那个 `bin` 放到最前面；
+3. 随后再比较一次：若 nvm 目录下最新的 `node` 可执行，且其主、次版本号高于当前 `PATH` 解析出的 `node`，nvm 那个胜出；否则保留当前的。主、次版本号相同时不切换，补丁版本不参与比较。
+
+第 3 条是为 **Install remote Node.js** 留下的状态准备的：那个动作不改 shell 启动文件，账户的 shell 可能仍回答旧 Node，刚装好的 LTS 只在 nvm 目录里；不覆盖的话，重装会继续用旧运行时。这也意味着用户 shell 当前选中的版本并不总是最终答案。`doctor` 会显示解析出来的 `node` 与 `global_prefix`，所以这能在安装之前就被看见。
 
 ### 主机行
 
