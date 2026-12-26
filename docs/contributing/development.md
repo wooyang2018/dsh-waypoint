@@ -54,7 +54,7 @@ pnpm --filter @dsh-waypoint/installer build    # 只重建一个包
 
 ## 什么时候该写一个 check
 
-`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链每加一个检查的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描——当前有哪些检查以 `package.json` 的 `pretypecheck` 为准，另外还有一个（`check-rendered-shell.mjs`）因为要 spawn 解析器而被移到了 `pnpm test`。所以在动手写之前，按这个顺序问：
+`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链每加一个检查的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描——当前有哪些检查以 `package.json` 的 `pretypecheck` 为准；生成出来的 shell 不在那条链上，`check-rendered-shell.mjs` 由 `check-rendered-shell.test.mjs` 在 `pnpm test` 里跑，CI 另有一步跑同一个脚本。所以在动手写之前，按这个顺序问：
 
 1. **能不能让编译器说？** 联合类型到某个值的映射，写成 `Record<Union, X>`，加一个取值不写一行就是 `tsc` 报错——比测试更早、更准，而且重命名时测试要人跟着改，类型不用。范本是 `client/panel-host-card.tsx` 的 `PHASE_KEYS` 与 `client/panel-classes.ts`；反例是它之前那套「拼类名 + 用测试证明拼得全」，同一个问题被解决了两次，一次对一次错。
 2. **能不能喂给真正的工具？** `check-rendered-shell.mjs` 把生成出来的 bash 交给 `bash -n` 与 shellcheck，而不是用正则猜它像不像 bash。能执行、能解析的，就别用文本匹配近似它。
@@ -95,13 +95,13 @@ pnpm verify     # build + test
 
 ## 渲染出来的 shell 怎么被校验
 
-`packages/installer` 用 TypeScript 模板字符串生成 bash。`bash -n` 由 `scripts/check/check-rendered-shell.mjs` 在 `pnpm test` 中运行，解析而不执行，能抓住未配对的 `case`、未闭合的引号与被插值掉的 `$(…)`；`shellcheck` 是第二道门，CI 单独安装后运行，本地有工具时 `pnpm test` 一并报告。没有 `shellcheck` 时这一半跳过并单独打印，不等同于零发现。两道门都看不见 heredoc 与控制流语义，所以行为问题仍由安装器测试与真实主机覆盖。
+`packages/installer` 用 TypeScript 模板字符串生成 bash。`bash -n` 这一半由 `scripts/check/check-rendered-shell.test.mjs` 在 `pnpm test` 中驱动 `check-rendered-shell.mjs` 运行，解析而不执行，能抓住未配对的 `case`、未闭合的引号与被插值掉的 `$(…)`；`shellcheck` 是第二道门，由 CI 的 `Rendered shell (shellcheck)` 步骤直接运行同一个脚本。本地 `pnpm test` 并不直接调用这个脚本：测试会报告 `shellcheck` 是否可用，装了工具时也不把它的发现当作阻塞项——只有 CI 那一步和直接执行该脚本才让 shellcheck 的发现失败。工具不可用时这一半跳过并单独打印，不等同于零发现。两道门都看不见 heredoc 与控制流语义，所以行为问题仍由安装器测试与真实主机覆盖。
 
 ## scripts 目录
 
 构建、发布与检查工具。几乎全是普通 `.mjs`，这样包的 `build` 脚本不需要 TypeScript loader 也能跑它（两个例外是 TypeScript：`scripts/test/listen.ts` 与被它 import 的测试）；`scripts/tsconfig.json` 用 `allowJs` + `checkJs` 把整个目录纳入类型检查——不用改写成 `.ts`，而 `noUnusedLocals` 照样生效。
 
-脚本按**你在什么时候伸手去拿它**分组。做决策的脚本旁边有一个 `*.test.mjs`（`release-preflight`、`dev-version`、`tarball-path`、`env-store`、`package-manager`、`dev-install`、`npm-pack`、`protocol-surface`、`checks`、`evidence`、`redact`、`verbs`、`scenarios`、`test-sandbox`、`install-local`）；只负责把别的脚本串起来的没有，也没有哪个检查强制这条规则。
+脚本按**你在什么时候伸手去拿它**分组。做决策的脚本旁边有一个 `*.test.mjs`，实际有哪些以 `scripts/**/*.test.mjs` 的磁盘文件为准；只负责把别的脚本串起来的没有，也没有哪个检查强制这条规则。
 
 | 目录 | 把文件放到这里的那条规则 |
 |---|---|
@@ -127,6 +127,9 @@ pnpm verify     # build + test
 | `agent-version.mjs` | 两端 agent 打包器共同匹配的 `AGENT_VERSION` 声明，`dev-version` 会改写它 |
 | `dev-version.mjs` | 两个打包器都会盖的 `-dev-<stamp>-<random>` 版本戳 |
 | `dev-install.mjs` | 开发安装交给 profile 的那条按 profile 固定的暂存路径 |
+| `build-verification.mjs` | 核对打好包的制品与 profile 里实际装上的那一份是不是同一个构建，不信 manifest 里的版本号 |
+| `dsh-version.mjs` | 测试版 DSH 版本写在哪里的站点表、与 CI 的 `DSH_TARGET` 的比对，以及 `bump` 的就地改写 |
+| `dsh-release.mjs` | 适配新 DSH 版本的纯判断（文案、支持范围、方法形状、签名表映射），可离线测试 |
 | `tarball-path.mjs` | 「tarball 路径只走 stdout，别的都不走」这条契约与它的解析器 |
 | `npm-pack.mjs` | 两个打包器共用的 `npm pack` 调用与 `--out` 解析 |
 | `registry.mjs` | 「这个版本发了吗」的三态答案：`published` / `absent` / `unknown`（见[发布前的三态查询](#发布前的三态查询)） |
@@ -147,9 +150,11 @@ pnpm verify     # build + test
 | `check-workspace-libs.mjs` | 包的 `lib/` 缺失或比 `src` 旧时失败 |
 | `check-test-projects.mjs` | `local-plugin` 的 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；其余三个包缺少覆盖其 `test/` 的 `tsconfig.test.json`（或该工程未被包自己的 `typecheck` 执行）时失败 |
 | `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；`README.md`、`README.zh.md` 或 `docs/README.md` 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
+| `check-dsh-version.mjs` | `DSH_TARGET` 与所有必须跟着它走的站点（默认值、支持矩阵、示例、文档）有一处不一致，或某个站点的形状匹配不到时失败；站点表在 `lib/dsh-version.mjs` |
+| `check-limit-duplication.mjs` | 同一个上限常量在 `local-plugin/src` 与 `remote-agent/src` 两边各声明一份时失败：应导出到 `@dsh-waypoint/protocol` 由两边共同 import |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
 | `check-doc-symbols.mjs` | 文档**与源码注释**里 `` `#member` `` 形式的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法；两处共用同一份成员集合） |
-| `check-rendered-shell.mjs` | **跑在 `pnpm test`，不在 `pretypecheck`**：渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](#渲染出来的-shell-怎么被校验)） |
+| `check-rendered-shell.mjs` | 渲染出的 bash 过不了 `bash -n` 时失败，shellcheck 有发现时也失败；挂在 `pnpm test` 的 `check-rendered-shell.test.mjs` 后面，另由 CI 的 `Rendered shell (shellcheck)` 步骤直接运行（规则见[渲染出来的 shell 怎么被校验](#渲染出来的-shell-怎么被校验)） |
 | `check-type-assertions.mjs` | 生产代码里出现类型断言时失败（写死的类型谎话绕过了检查，`as const` 这类白名单除外） |
 | `protocol-surface.mjs` | 重算 `docs/internals/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
@@ -164,6 +169,7 @@ pnpm verify     # build + test
 | `publish-local.mjs` | 发布到 npm，并逐个验证 tarball 可下载 |
 | `screenshots.mjs` | 抓插件市场截图（手工跑；需要可达主机、活着的 agent、能用的远端模型，以及 Chromium） |
 | `draw-icon.py` | 画 `packages/local-plugin/icon-180.png`（手工跑；需要 Pillow） |
+| `draw-og.py` | 画 `docs/assets/og-card.png`，GitHub 社交预览图（手工跑；需要 Pillow） |
 
 `dev/`——这台机器：
 
@@ -171,6 +177,8 @@ pnpm verify     # build + test
 |---|---|
 | `install-local.mjs` | 构建、打包并装进本地 profile，包括保留的 `desktop` 那个 |
 | `pin-dsh-overrides.mjs` | 把所有 DSH 包重钉到一个目标版本（CI 用） |
+| `capture-stock-shapes.mjs` | 把钉住的 DSH 发布装进临时目录，量出被替换方法的原型形状，产出或 `--check` 对照 `remote/patch-contract.ts` 的签名表（需要网络，手工跑） |
+| `provision-host-agent.mjs` | 经 `provisionRemoteAgent` 把本 checkout 的 agent 换到测试主机上，读 `WP_PROVISION_*` 环境变量；不手改 profile |
 
 `test/`——集成：
 
@@ -180,7 +188,7 @@ pnpm verify     # build + test
 | `scripts/test/keep-alive.mjs` | 每个包的 `test` 脚本都会 import 的预载，好让产品故意 `unref` 的定时器仍然触发 |
 | `scripts/test/extract-dsh-modules.mjs` | 从 `app.asar`（或普通 `node_modules`）里把 DSH 模块闭包抽出来给验收脚本用 |
 
-`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs/verbs.mjs`、`verbs/ui-verbs.mjs`、`verbs/forward-verbs.mjs`、`verbs/fault-verbs.mjs` 是 verb 注册表，`session-events.mjs` 读快照事件计数，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
+`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs/verbs.mjs`、`verbs/ui-verbs.mjs`、`verbs/forward-verbs.mjs`、`verbs/fault-verbs.mjs`、`verbs/model-fixture-verbs.mjs` 是 verb 注册表（共用的 `requireApi`、轮询与远端路径助手在 `verbs/verb-context.mjs`），`session-events.mjs` 读快照事件计数，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`build.mjs` 让每次运行先构建打包并冻结一份制品快照，`package-contract.mjs` 检查归档的打包契约与其新鲜度，`remote-cleanup.mjs` 在结束时回收自己部署的一次性远端 home，`scenarios.lock.mjs` 计算并核对场景哈希，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
 
 `pnpm test:scripts` 跑 `node --import tsx --test "scripts/**/*.test.mjs" "scripts/**/*.test.ts"`。引号是必须的：让 shell 看见星号在 POSIX 上可行，在 `cmd.exe` 下不行——它会把星号原样传过去，所以由 Node 自己展开。
 
