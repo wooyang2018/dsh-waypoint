@@ -11,6 +11,7 @@ import type {
   AcceptedResult,
   PromptContentPart,
   RemoteAgentClient,
+  RemoteAssistantFrame,
   RemoteMessageFeedbackDeleteRequest,
   RemoteMessageFeedbackDeleteResult,
   RemoteMessageFeedbackPutRequest,
@@ -47,6 +48,15 @@ interface FixtureAgent {
   send(message: unknown, target?: unknown, wakeup?: boolean): void
   cancel(): void
   running: boolean
+}
+
+/** One assistant-stream subscription the fake host handed to the mirror. */
+interface AssistantStreamDouble {
+  readonly sessionId: string
+  readonly signal: AbortSignal
+  readonly queue: RemoteAssistantFrame[]
+  open: boolean
+  end?: { readonly error?: Error }
 }
 
 /**
@@ -572,6 +582,8 @@ export function harness(
   let attachmentReadGate: Promise<void> | undefined
   /** Called once the fake host is inside a gated attachment read. */
   let attachmentReadEntered: (() => void) | undefined
+  /** Per-request hook a concurrency case uses to hold several reads at once. */
+  let attachmentReadProbe: ((attachmentId: string) => Promise<void>) | undefined
   /** Bytes served without the store's reference check, for a store that skips it. */
   const unverifiedRemoteAttachments = new Map<string, Buffer>()
   /** Requests the mirror made to read a remote attachment. */
@@ -962,6 +974,16 @@ export function harness(
   const eventPages = new Map<string, Array<readonly { seq: number; time: string; type: string; data: unknown }[]>>()
   /** Add one pre-staged page answer for a remote Session. */
   const liveWaiters = new Map<string, Set<() => void>>()
+  /** Open assistant token streams, one entry per subscription the mirror asked for. */
+  const assistantStreams: AssistantStreamDouble[] = []
+  /** Pending wake-ups for `followAssistantFrames` generators, per remote Session. */
+  const assistantWaiters = new Map<string, Set<() => void>>()
+  const wakeAssistant = (sessionId: string): void => {
+    const waiters = assistantWaiters.get(sessionId)
+    if (waiters === undefined) return
+    for (const resolve of [...waiters]) resolve()
+    waiters.clear()
+  }
   /**
    * Question frames pushed to the open bridge stream.
    *
@@ -1090,7 +1112,44 @@ export function harness(
         ])
       }
     },
-    async *followAssistantFrames() {},
+    async *followAssistantFrames(_hostId: string, sessionId: string, signal: AbortSignal) {
+      const sub: AssistantStreamDouble = {
+        sessionId,
+        signal,
+        queue: [],
+        open: true,
+      }
+      assistantStreams.push(sub)
+      let next = 0
+      const aborted = new Promise<void>(resolve => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      try {
+        while (!signal.aborted) {
+          while (next < sub.queue.length) {
+            const frame = sub.queue[next]
+            next += 1
+            if (frame !== undefined) yield frame
+            if (signal.aborted) return
+          }
+          if (sub.end !== undefined) {
+            if (sub.end.error !== undefined) throw sub.end.error
+            return
+          }
+          await Promise.race([
+            aborted,
+            new Promise<void>(resolve => {
+              const waiters = assistantWaiters.get(sessionId) ?? new Set<() => void>()
+              waiters.add(resolve)
+              assistantWaiters.set(sessionId, waiters)
+            }),
+          ])
+        }
+      } finally {
+        sub.open = false
+      }
+    },
     /**
      * Report one capability set for every host.
      *
@@ -1113,6 +1172,7 @@ export function harness(
      */
     agentFor: (_hostId: string) => ({
       async readAttachment(request: { kind: string; ref: Record<string, unknown> }) {
+        if (attachmentReadProbe !== undefined) await attachmentReadProbe(String(request.ref.attachmentId ?? ''))
         if (attachmentReadGate !== undefined) {
           attachmentReadEntered?.()
           await attachmentReadGate
@@ -1734,6 +1794,10 @@ export function harness(
       attachmentReadGate = gate
       attachmentReadEntered = entered
     },
+    /** Install or clear a per-read async hook, for observing concurrent attachment reads. */
+    setAttachmentReadProbe(probe: ((attachmentId: string) => Promise<void>) | undefined) {
+      attachmentReadProbe = probe
+    },
     /** Stop delaying remote attachment reads. */
     releaseAttachmentRead() { attachmentReadGate = undefined; attachmentReadEntered = undefined },
     adoptWorkspace,
@@ -1779,6 +1843,24 @@ export function harness(
       if (waiters === undefined) return
       for (const resolve of [...waiters]) resolve()
       waiters.clear()
+    },
+    /** Every assistant-stream subscription the mirror opened so far. */
+    assistantStreams,
+    /** Hand one transient assistant frame to every open subscription for that Session. */
+    pushAssistantFrame(sessionId: string, frame: RemoteAssistantFrame): void {
+      for (const sub of assistantStreams) {
+        if (sub.sessionId !== sessionId || !sub.open || sub.signal.aborted) continue
+        sub.queue.push(frame)
+      }
+      wakeAssistant(sessionId)
+    },
+    /** Let the assistant stream for that Session end naturally, or fail with `error`. */
+    endAssistantStream(sessionId: string, error?: Error): void {
+      for (const sub of assistantStreams) {
+        if (sub.sessionId !== sessionId || !sub.open || sub.signal.aborted) continue
+        sub.end = error === undefined ? {} : { error }
+      }
+      wakeAssistant(sessionId)
     },
     /**
      * Deliver one question frame to the open bridge stream.

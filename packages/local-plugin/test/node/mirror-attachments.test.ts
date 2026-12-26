@@ -654,3 +654,101 @@ describe('synchronizing the attachments any arrival path carries', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 })
+
+describe('bounded seed attachment prefetch', () => {
+  function seedHarness(events: ReturnType<typeof remoteEvent>[]) {
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, snapshotOf(events))
+    return test
+  }
+
+  it('fetches distinct seed attachments with at most four reads in flight', async () => {
+    const test = seedHarness([])
+    let release = (): void => {}
+    try {
+      const images = Array.from({ length: 7 }, (_, index) => storedImage(index + 1, index + 2, index + 3))
+      test.setSnapshot(parent.sessionId, snapshotOf(images.map((image, index) => remoteEvent(index, 'user/message', {
+        turn: 1,
+        source: { kind: 'user' },
+        content: [{ type: 'image', attachment: image.ref }],
+      }))))
+      for (const image of images) test.setRemoteAttachment(image.attachmentId, image.data)
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let inFlight = 0
+      let maxInFlight = 0
+      const started: string[] = []
+      test.setAttachmentReadProbe(async attachmentId => {
+        started.push(attachmentId)
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await gate
+        inFlight -= 1
+      })
+
+      const starting = test.service.start()
+      await waitFor(() => inFlight === 4, 'four attachment reads in flight')
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.equal(maxInFlight, 4, 'concurrency never exceeds the seed bound')
+      assert.equal(inFlight, 4, 'a fifth read waits for a lane')
+      assert.equal(started.length, 4, 'only four reads have been issued')
+      assert.equal(test.service.mirrorRecords().length, 0, 'the Session is not mounted before its attachment bytes arrive')
+
+      release()
+      await starting
+      assert.equal(started.length, 7, 'all seven attachments were fetched')
+      assert.equal(test.service.mirrorRecords().length, 1, 'the mirror mounted after every attachment settled')
+      assert.equal(maxInFlight, 4)
+      for (const image of images) {
+        assert.ok((await readPublished(test.ctx, image.attachmentId)).equals(image.data))
+      }
+    } finally {
+      release()
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('reads a content-addressed attachment once while two seed events cite it concurrently', async () => {
+    const test = seedHarness([])
+    let release = (): void => {}
+    try {
+      const image = storedImage(21, 22, 23)
+      test.setRemoteAttachment(image.attachmentId, image.data)
+      test.setSnapshot(parent.sessionId, snapshotOf([
+        remoteEvent(0, 'user/message', {
+          turn: 1,
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment: image.ref }],
+        }),
+        remoteEvent(1, 'tool/result', {
+          turn: 1,
+          step: 1,
+          message: { toolCallId: 'call-1', content: [{ type: 'image', attachment: image.ref }] },
+        }),
+      ]))
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let inFlight = 0
+      let reads = 0
+      test.setAttachmentReadProbe(async () => {
+        reads += 1
+        inFlight += 1
+        await gate
+        inFlight -= 1
+      })
+
+      const starting = test.service.start()
+      await waitFor(() => inFlight === 1, 'the unique attachment read starts')
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.equal(reads, 1, 'the second event does not start a second concurrent transfer')
+      release()
+      await starting
+      assert.equal(test.service.mirrorRecords().length, 1, 'the mirror mounts')
+      assert.equal(reads, 1, 'the reference was fetched once in total')
+    } finally {
+      release()
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})

@@ -101,6 +101,15 @@ describe('local remote-workspace removal', () => {
       const staleAgent = f.agents.get(localId)!
       const native = await f.registry.create('/srv/native-local', 'local')
       const otherId = f.service.localWorkspaceId(f.hostB.id, f.workspace.workspaceId)!
+      // The visible Session holds both of its streams (durable events and
+      // assistant tokens); removing the workspace must abort every open one.
+      const streamsBefore = f.effects.starts
+      f.service.reportVisibleSession(localId)
+      const subscribeDeadline = Date.now() + 2_000
+      while (f.effects.starts === streamsBefore && Date.now() < subscribeDeadline) {
+        await new Promise<void>(done => setTimeout(done, 5))
+      }
+      assert.equal(f.effects.starts, streamsBefore + 1, 'visibility opened the assistant stream for this Session')
       await f.registry.delete(id)
       const deleteDeadline = Date.now() + 2_000
       while (f.sessions.has(localId) && Date.now() < deleteDeadline) {

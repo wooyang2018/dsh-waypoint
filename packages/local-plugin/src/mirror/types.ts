@@ -257,6 +257,12 @@ export interface MirrorRuntime {
    * current one finishes; used only to slow polling to its reconciliation cadence.
    */
   streamHealthy: boolean
+  /**
+   * Whether the remote currently has a live log for this Session. Set by mount
+   * and each successful poll, cleared when an assistant stream ends or fails so
+   * visibility heartbeats cannot reopen it until a fresh live snapshot arrives.
+   */
+  remoteLive: boolean
   assistant: AbortController | undefined
   running: boolean
   stopped: boolean

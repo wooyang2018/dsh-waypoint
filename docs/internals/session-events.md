@@ -33,7 +33,7 @@
 | 通道 | 内容 | 用途 |
 |---|---|---|
 | `GET /sessions/:id/events?cursor=N` | 已提交的语义事件（SSE），首帧永远是 `ready` | 追加进本地会话、驱动轮次状态 |
-| `GET /sessions/:id/assistant-events` | 进程内的密集 token 帧 | 让本地 UI 在事件提交之前就能显示流式输出 |
+| `GET /sessions/:id/assistant-events` | 进程内的密集 token 帧 | 让本地 UI 在事件提交之前就能显示流式输出；只在会话位于当前客户端的可见 claim 窗口内时订阅 |
 | `GET /sessions/:id?limit=N[&from=lastSeq][&includePending=1]` | 不带 `from` 是最新一页；带 `from` 是从该序号开始的前向一页；`includePending=1` 在同一次响应附带 pending | seed、冷会话、流修复、增量追平与队列刷新 |
 
 三者不可互相替代，理由各不相同。语义流是**唯一**能写进本地日志的东西——它承载的是已经提交的事件。token 帧不能落盘，因为它描述的是尚未成为事实的输出；重放它会让一份"提交了什么"的日志混进"某时刻渲染了什么"，而后者在一次重建之后毫无意义。快照则是**唯一**能修好一条断掉的流的通道：一条流断了之后重试同一条流只会再断一次（见 §5），而一份全新快照不依赖任何游标状态。
@@ -42,7 +42,9 @@
 
 ## 3. token 流要自己的状态机
 
-token 流看着像"把帧转给 UI"，实际有三条规则，每一条都对应一种可见的错。
+token 流看着像"把帧转给 UI"，实际有订阅时机与三条状态规则，每一条都对应一种可见的错。
+
+**订阅跟着可见性走，而不是跟着 live 走。** 持久历史、`running` 与队列都由主事件流和轮询承载，assistant token 帧只是给当前屏幕看的瞬时输出；没有客户端看着一个会话时，订阅它只会白占一条隧道连接和远端的 `agent/assistant-stream` 监听。`MirrorRuntime.remoteLive` 记录最近一次挂载/轮询看到的远端 liveness，`#syncAssistantStream` 只在 `!stopped && remoteLive && isVisible(localSessionId)` 时打开唯一的 assistant 流。可见性来自 `host/session/open/claim` 心跳的 5 秒 TTL：每次 `reportVisibleSession`（包括 `visibleSessionId === undefined`）与每轮 `#poll` 都会对账一次，所以切走或关闭标签页后，流最迟在下一次心跳或下一轮对账轮询关闭。流自然结束或报错会把 `remoteLive` 置假，避免可见心跳每 500ms 重开失败流；下一次 `snapshot.live === true` 才恢复。因可见性丢失而 abort 不清 `remoteLive`，切回该会话可立即重开。多标签页下每个仍在上报的可见会话都保持自己的流。远端 `followAssistantFrames` 只订阅后续帧、不重放进行中的 attempt，因此中途可见的会话在下一步 `start` 或持久 assistant 消息之前可能看不到此前已产生的 token；这与隐藏会话原本无法展示瞬时帧的最终结果一致，不影响持久历史。
 
 **不能转发工具调用的增量。** `tool-call-delta` 块被明确跳过（`#followAssistant`，`packages/local-plugin/src/mirror/service.ts`），因为一次真正的工具调用由"持久的助手消息 + `tool/result`"这一对来完成；转发增量片段会让第二张卡片卡在"准备中"，而持久的结算只替换第一张。
 
@@ -239,11 +241,11 @@ runtime.record.lastSeq = event.seq + 1
 
 轮询请求先带上 `limit: mirrorMaxEvents`，并在 `lastSeq > 0` 时再带 `from: lastSeq`；`lastSeq === 0` 保持不带 `from` 的最新窗口，避免空本地日志重挂时绕开 seed/gap 边界。带 `from` 的响应是**前向**一页：`cursor` 仍是远端日志末尾，所以冷会话只有在最后一页把 `lastSeq` 推到 `cursor` 后才会命中第 4 步停止；`truncated=true` 且首页晚于 `lastSeq` 仍走上面的缺口路径，页后还有事件则继续由下一次轮询读取。
 
-1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
+1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止主事件流与（若打开着）assistant 流、返回——这是"这边把它删了"，远端无需知道。
 2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流之后返回，不重试。发散是会话状态，只活在这次挂载里，事件路径不写记录文件。
 3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`；支持 `session.snapshot-pending` 的主机在该轮快照里已带回 pending，重放后按 `pendingReadGeneration` 应用它；旧 agent 在同一条 poll 车道内顺序读一次 `/pending`。读取失败或缺省只记 debug、保留上一份值，不影响 poll 成功。`lastSeq` 与重放表只活在内存；这一轮无论是否推进位置都不写 `mirrors.json`（它只含工作区绑定与 `testHidden`），`record.updatedAt` 只作内存里的诊断时间戳。
-4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与两条流，只把 `lastError` 写成「远端没有活记录等待回来」。pending 已由本轮 poll 在上述步骤处理，这里不再额外读取。
-5. **仍然是活的**：重建两条流（`#startStream` / `#startAssistantStream`），它们各自在 `stopped` 或已存在时不重复启动。
+4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与主事件流，只把 `lastError` 写成「远端没有活记录等待回来」；assistant token 流因 `snapshot.live === false` 被 `#syncAssistantStream` 关闭。pending 已由本轮 poll 在上述步骤处理，这里不再额外读取。
+5. **仍然是活的**：`runtime.remoteLive = true`，重建主事件流（`#startStream`）；`#syncAssistantStream` 只在会话可见时打开 assistant token 流。两者各自在 `stopped` 或已存在时不重复启动。
 
 失败分支同样按"什么算终于"分档（见下），而每一档最后都会重新 `#schedule`，除了那个真的放弃的。
 

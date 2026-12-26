@@ -113,3 +113,42 @@ export async function readAllBytes(
 export function safe(value: string): string {
   return createHash('sha1').update(value).digest('hex').slice(0, 16)
 }
+
+/**
+ * Run an async worker over items with at most `limit` in flight.
+ *
+ * A rejection stops new work from starting, lets in-flight work settle, and is
+ * then rethrown. Draining before rethrowing matters for prefetch callers: the
+ * caller's next step may delete or replace the things those workers touch, and
+ * an abandoned rejection would become an unhandled rejection.
+ *
+ * @param items - items to visit in order.
+ * @param limit - largest number of workers allowed at once.
+ * @param worker - async work for one item.
+ */
+export async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  const width = Math.max(1, Math.min(limit, items.length))
+  let next = 0
+  let failed: { error: unknown } | undefined
+  await Promise.all(Array.from({ length: width }, async () => {
+    for (;;) {
+      if (failed !== undefined) return
+      const index = next
+      if (index >= items.length) return
+      next += 1
+      const item = items[index]
+      if (item === undefined) return
+      try {
+        await worker(item)
+      } catch (error) {
+        if (failed === undefined) failed = { error }
+        return
+      }
+    }
+  }))
+  if (failed !== undefined) throw failed.error
+}

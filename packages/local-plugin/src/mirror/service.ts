@@ -111,7 +111,7 @@ import { QuestionBridge } from './question-bridge.ts'
 import { PendingQueueBridge } from './pending-queue.ts'
 import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
-import { localSeq, readAllBytes } from './util.ts'
+import { localSeq, readAllBytes, runBounded } from './util.ts'
 import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
   agentPresetState,
@@ -2196,6 +2196,11 @@ export class RemoteMirrorService {
    */
   reportVisibleSession(sessionId: string | undefined): void {
     this.#claims.report(sessionId)
+    // Token streams are transient UI: keep one open only for a Session a client
+    // currently shows. Claims expire on the TTL, so any heartbeat (including
+    // `undefined` after the last tab closes) closes stale assistant streams; a
+    // captured Session keeps its main stream and poll unchanged.
+    for (const runtime of this.#runtimes.values()) this.#syncAssistantStream(runtime)
     if (sessionId === undefined) return
     const runtime = this.#runtimes.get(sessionId)
     if (runtime !== undefined) {
@@ -6534,10 +6539,9 @@ export class RemoteMirrorService {
       if (live !== undefined && runtime !== undefined && (!runtime.stopped || !remote.live)) {
         await this.#attach(target.workspace, live.id)
         if (this.#anchorRemoved(host.id, target.anchor) || this.#disposed) return undefined
-        if (remote.live) {
-          this.#startStream(runtime)
-          this.#startAssistantStream(runtime)
-        }
+        runtime.remoteLive = remote.live
+        if (remote.live) this.#startStream(runtime)
+        this.#syncAssistantStream(runtime)
         return existing
       }
       if (live !== undefined) {
@@ -6598,13 +6602,13 @@ export class RemoteMirrorService {
     // their summaries were never fetched. Doing it here keeps the card readable
     // the moment a client can see the event, which is what the other two paths
     // guarantee by fetching before they append.
-    for (const turn of built.seededChanges.values()) {
+    await runBounded([...built.seededChanges.values()], MIRROR_PASS_CONCURRENCY, async turn => {
       await this.#prefetchTurn(localId, {
         hostId: host.id,
         remoteSessionId: remote.sessionId,
         turn,
       })
-    }
+    })
     this.#log.info(
       'dsh-waypoint: mirrored remote session %s as local %s',
       remote.sessionId,
@@ -6656,8 +6660,9 @@ export class RemoteMirrorService {
     await this.#replaySnapshot(runtime, snapshot)
     await this.#saveCritical()
     if (remote.live) {
+      runtime.remoteLive = true
       this.#startStream(runtime)
-      this.#startAssistantStream(runtime)
+      this.#syncAssistantStream(runtime)
     }
     this.#log.info(
       'dsh-waypoint: reattached remote session %s to local %s',
@@ -7270,6 +7275,7 @@ export class RemoteMirrorService {
       timer: undefined,
       stream: undefined,
       streamHealthy: false,
+      remoteLive: live,
       assistant: undefined,
       running: seededOpenTurn,
       stopped: false,
@@ -7357,7 +7363,7 @@ export class RemoteMirrorService {
     this.#schedule(runtime)
     if (live) {
       this.#startStream(runtime)
-      this.#startAssistantStream(runtime)
+      this.#syncAssistantStream(runtime)
     }
     // A mount is the second chance to *notice* a latched goal, for a Session that
     // diverged while nothing was mounted. It only reports: see `#noticeLatchedGoal`.
@@ -7586,13 +7592,12 @@ export class RemoteMirrorService {
         }
       }
       this.#settleColdRemote(runtime, snapshot)
+      runtime.remoteLive = snapshot.live
       if (runtime.record.lastSeq !== lastSeqBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
       }
-      if (snapshot.live && !runtime.stopped) {
-        this.#startStream(runtime)
-        this.#startAssistantStream(runtime)
-      }
+      if (snapshot.live && !runtime.stopped) this.#startStream(runtime)
+      this.#syncAssistantStream(runtime)
       // After the replay, so a latch the replay just produced is what gets
       // noticed. Reporting only: this path runs on a timer, and a rebuild from a
       // timer would replace the Session under a user who never asked.
@@ -8730,6 +8735,25 @@ export class RemoteMirrorService {
     }
   }
 
+  /**
+   * Keep the assistant token stream aligned with what can actually consume it.
+   *
+   * Durable events arrive on the Session's own stream and drive history and
+   * `running`; the assistant stream only carries transient token frames. A
+   * hidden Session has no subscriber for them, so opening one per live mirror
+   * bought nothing and held a tunnel connection plus remote listeners for the
+   * life of the mount.
+   */
+  #syncAssistantStream(runtime: MirrorRuntime): void {
+    const wanted = !runtime.stopped && !this.#disposed && runtime.remoteLive
+      && this.#claims.isVisible(runtime.record.localSessionId)
+    if (!wanted) {
+      runtime.assistant?.abort()
+      return
+    }
+    this.#startAssistantStream(runtime)
+  }
+
   #startAssistantStream(runtime: MirrorRuntime): void {
     if (runtime.stopped || this.#disposed || runtime.assistant !== undefined) return
     const controller = new AbortController()
@@ -8823,12 +8847,22 @@ export class RemoteMirrorService {
       }
     } catch (error) {
       if (signal.aborted || runtime.stopped || this.#disposed) return
+      // A stream that failed while we still wanted it is not evidence the remote
+      // is live; stop visibility heartbeats reopening it until a poll reads a
+      // live snapshot again.
+      runtime.remoteLive = false
       this.#log.warn(
         'dsh-waypoint: assistant stream %s failed: %s',
         runtime.record.remoteSessionId,
         error instanceof Error ? error.message : String(error),
       )
+      return
     }
+    // Natural end means the remote stopped serving this Session's live frames.
+    // Keep it closed until the next `snapshot.live === true`; an abort caused by
+    // visibility loss is different and keeps `remoteLive` for an immediate
+    // reopen when the client returns.
+    if (!signal.aborted && !runtime.stopped && !this.#disposed) runtime.remoteLive = false
   }
 
   #setRunning(runtime: MirrorRuntime, running: boolean): void {

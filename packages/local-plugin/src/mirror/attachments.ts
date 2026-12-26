@@ -25,6 +25,16 @@ import { syncRemoteAttachment } from '../remote/attachments.ts'
 import type { RemoteHostsService } from '../service.ts'
 import { attachmentIdentity, readAllBytes } from './events.ts'
 import type { MirrorRuntime } from './types.ts'
+import { runBounded } from './util.ts'
+
+/** How many different remote attachments one seed may fetch at once. */
+const SEED_ATTACHMENT_CONCURRENCY = 4
+
+/** One attachment reference to pull into the local store before projection. */
+interface AttachmentWork {
+  readonly kind: 'image' | 'file'
+  readonly ref: Parameters<typeof syncRemoteAttachment>[4]
+}
 
 /**
  * Event types whose payload can carry an attachment reference.
@@ -240,14 +250,35 @@ export async function prefetchAttachments(
   await syncEventAttachments(ctx, hosts, runtime.record.hostId, event)
 }
 
-/** Seed-time counterpart of {@link prefetchAttachments}, without a runtime. */
+/**
+ * Seed-time counterpart of {@link prefetchAttachments}, without a runtime.
+ *
+ * A seed can carry hundreds of events and many images, and none of its cards are
+ * visible until the Session exists. Fetching one attachment after another made
+ * opening an image-heavy Session wait out one round trip per object; deduplicating
+ * by content-addressed id first also keeps two events citing the same object from
+ * racing two downloads before either has published it. All work still finishes
+ * before the Session is created.
+ */
 export async function seedAttachments(
   ctx: AttachmentContext,
   hosts: RemoteHostsService,
   hostId: string,
   events: readonly RemoteSessionEvent[],
 ): Promise<void> {
-  for (const event of events) await syncEventAttachments(ctx, hosts, hostId, event)
+  const seen = new Set<string>()
+  const work: AttachmentWork[] = []
+  for (const event of events) {
+    for (const item of attachmentWork(event)) {
+      const id = `${item.kind}:${item.ref.attachmentId}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      work.push(item)
+    }
+  }
+  await runBounded(work, SEED_ATTACHMENT_CONCURRENCY, async item => {
+    await syncAttachmentItem(ctx, hosts, hostId, item)
+  })
 }
 
 /**
@@ -273,8 +304,16 @@ async function syncEventAttachments(
   hostId: string,
   event: RemoteSessionEvent,
 ): Promise<void> {
+  for (const item of attachmentWork(event)) {
+    await syncAttachmentItem(ctx, hosts, hostId, item)
+  }
+}
+
+/** Every image or file reference one event carries, in content order. */
+function attachmentWork(event: RemoteSessionEvent): AttachmentWork[] {
   const content = attachmentEventContent(event.type, event.data)
-  if (content === undefined) return
+  if (content === undefined) return []
+  const work: AttachmentWork[] = []
   for (const part of content) {
     if (typeof part !== 'object' || part === null) continue
     const type = (part as { type?: unknown }).type
@@ -283,26 +322,40 @@ async function syncEventAttachments(
     if (typeof ref !== 'object' || ref === null) continue
     const attachmentId = (ref as { attachmentId?: unknown }).attachmentId
     if (typeof attachmentId !== 'string') continue
-    try {
+    work.push({
+      kind: type,
       // The log's reference travels whole. Rebuilding it from a field list is
       // what made every mirrored image unreadable: the host's store compares
       // `mediaType`, `bytes` and `width`/`height` against the object it read,
       // so the projection's missing fields read there as a corrupt object.
-      await syncRemoteAttachment(ctx, hosts, hostId, type, {
+      ref: {
         ...ref as Record<string, unknown>,
         attachmentId,
-      })
-    } catch (error) {
-      // A missing route is not a degraded object: continuing would make the
-      // transcript show an event whose bytes can never arrive. Let the named
-      // refusal reach the arrival path, which records the event as skipped.
-      if (isOutdatedAgent(error)) throw error
-      ctx.logger.warn(
-        'dsh-waypoint: could not sync attachment %s from %s: %s',
-        attachmentId,
-        hostId,
-        String(error),
-      )
-    }
+      } as Parameters<typeof syncRemoteAttachment>[4],
+    })
+  }
+  return work
+}
+
+/** Fetch one attachment, keeping the per-object failure policy in one place. */
+async function syncAttachmentItem(
+  ctx: AttachmentContext,
+  hosts: RemoteHostsService,
+  hostId: string,
+  item: AttachmentWork,
+): Promise<void> {
+  try {
+    await syncRemoteAttachment(ctx, hosts, hostId, item.kind, item.ref)
+  } catch (error) {
+    // A missing route is not a degraded object: continuing would make the
+    // transcript show an event whose bytes can never arrive. Let the named
+    // refusal reach the arrival path, which records the event as skipped.
+    if (isOutdatedAgent(error)) throw error
+    ctx.logger.warn(
+      'dsh-waypoint: could not sync attachment %s from %s: %s',
+      item.ref.attachmentId,
+      hostId,
+      String(error),
+    )
   }
 }
