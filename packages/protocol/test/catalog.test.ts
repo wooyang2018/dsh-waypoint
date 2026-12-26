@@ -44,8 +44,8 @@ describe('catalog routes', () => {
     assert.deepEqual(matchAgentRoute(AGENT_ROUTES.commandExecute), { kind: 'command-execute' })
   })
 
-  it('keeps the version at one so older agents keep working', () => {
-    assert.equal(PROTOCOL_VERSION, 1)
+  it('pins the wire revision both peers must speak', () => {
+    assert.equal(PROTOCOL_VERSION, 2)
   })
 })
 

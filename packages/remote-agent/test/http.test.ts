@@ -35,9 +35,17 @@ import {
   sessionWorkingDirectoryPath,
   RemoteProtocolError,
   terminalAttachPath,
+  terminalActivityPath,
   terminalClosePath,
+  terminalEnvironmentPath,
+  terminalHandBackPath,
   terminalInputPath,
+  terminalListPath,
+  terminalReadScreenPath,
   terminalRenamePath,
+  terminalRetainPath,
+  terminalShellsPath,
+  terminalWatchPath,
   workspaceDeletePath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
@@ -45,19 +53,146 @@ import type { AgentRoute } from '@dsh-waypoint/protocol'
 import { asGoalRequest } from '../src/http-bodies.ts'
 import { handleAgentRequest, writeStreamEnd } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
-import { RemoteTerminalManager } from '../src/terminal.ts'
-import { spawnPty } from '../src/pty.ts'
+
+/** Minimal in-memory native-terminal double for the HTTP route contract. */
+function createFakeTerminals() {
+  interface FakeCommand { type: 'write' | 'resize'; sequence: number; data?: string; cols?: number; rows?: number }
+  interface FakeAttachment { sessionId: string; terminalId: string; queue: FakeQueue; open: boolean }
+  class FakeQueue implements AsyncIterable<FakeCommand> {
+    readonly items: FakeCommand[] = []
+    readonly waiters: ((result: IteratorResult<FakeCommand>) => void)[] = []
+    closed = false
+    push(value: FakeCommand): void {
+      if (this.closed) return
+      const waiter = this.waiters.shift()
+      if (waiter !== undefined) waiter({ value, done: false })
+      else this.items.push(value)
+    }
+    close(): void {
+      if (this.closed) return
+      this.closed = true
+      for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true })
+    }
+    next(): Promise<IteratorResult<FakeCommand>> {
+      const item = this.items.shift()
+      if (item !== undefined) return Promise.resolve({ value: item, done: false })
+      if (this.closed) return Promise.resolve({ value: undefined, done: true })
+      return new Promise(resolve => { this.waiters.push(resolve) })
+    }
+    [Symbol.asyncIterator](): AsyncIterator<FakeCommand> { return this }
+  }
+  const shell = { path: '/bin/bash', name: 'bash', args: [] as string[] }
+  const records = new Map<string, { sessionId: string; info: Record<string, any> }>()
+  const attachments = new Map<string, FakeAttachment>()
+  const keyOf = (sessionId: string, id: string): string => `${sessionId}\u0000${id}`
+  const require = (sessionId: string, id: string) => {
+    const record = records.get(keyOf(sessionId, id))
+    if (record === undefined) {
+      throw new RemoteProtocolError({ code: 'terminal/unavailable', message: `terminal ${id} is unavailable` })
+    }
+    return record
+  }
+  const hold = (signal: AbortSignal): Promise<void> => new Promise(resolve => {
+    if (signal.aborted) { resolve(); return }
+    signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+  return {
+    available: () => true,
+    async list(sessionId: string) {
+      return [...records.values()].filter(record => record.sessionId === sessionId).map(record => record.info)
+    },
+    async environment(_sessionId: string) {
+      return { cwd: '/x', maxInputBytes: 1024, maxBufferedBytes: 4096, maxCols: 80, maxRows: 24, scrollback: 10 }
+    },
+    async shells(_sessionId: string) { return [shell] },
+    async create(sessionId: string, request: { id: string; cols: number; rows: number }) {
+      const key = keyOf(sessionId, request.id)
+      const existing = records.get(key)
+      if (existing !== undefined) return existing.info
+      const info = {
+        id: request.id, title: 'bash', shell, cwd: '/x', cols: request.cols, rows: request.rows,
+        state: 'running', exitCode: null, origin: 'user', control: 'user',
+      }
+      records.set(key, { sessionId, info })
+      return info
+    },
+    async rename(sessionId: string, id: string, title: string) {
+      require(sessionId, id).info = { ...require(sessionId, id).info, title }
+    },
+    async close(sessionId: string, id: string) {
+      records.delete(keyOf(sessionId, id))
+      for (const [attachmentId, attachment] of attachments) {
+        if (attachment.sessionId === sessionId && attachment.terminalId === id) {
+          attachment.open = false
+          attachment.queue.close()
+          attachments.delete(attachmentId)
+        }
+      }
+    },
+    async *watch(sessionId: string, signal: AbortSignal) {
+      yield await this.list(sessionId)
+      await hold(signal)
+    },
+    async *retain(sessionId: string, id: string, signal: AbortSignal) {
+      require(sessionId, id)
+      yield { type: 'retained' as const }
+      await hold(signal)
+    },
+    async *attach(params: {
+      sessionId: string; terminalId: string; attachmentId: string; signal: AbortSignal
+    }) {
+      let record
+      try { record = require(params.sessionId, params.terminalId) } catch (error) { throw error }
+      const queue = new FakeQueue()
+      const attachment: FakeAttachment = {
+        sessionId: params.sessionId, terminalId: params.terminalId, queue, open: true,
+      }
+      attachments.set(params.attachmentId, attachment)
+      let outputSequence = 0
+      try {
+        yield { type: 'snapshot' as const, sequence: 0, screen: '', info: record.info, writable: true }
+        for await (const command of queue) {
+          yield { type: 'ack' as const, sequence: command.sequence }
+          if (command.type === 'write') {
+            outputSequence += 1
+            yield { type: 'output' as const, sequence: outputSequence, data: command.data ?? '' }
+          } else {
+            record.info = { ...record.info, cols: command.cols, rows: command.rows }
+            yield { type: 'state' as const, info: record.info, writable: true }
+          }
+        }
+      } finally {
+        attachment.open = false
+        queue.close()
+        if (attachments.get(params.attachmentId) === attachment) attachments.delete(params.attachmentId)
+      }
+    },
+    input(sessionId: string, terminalId: string, attachmentId: string, commands: readonly FakeCommand[]) {
+      const attachment = attachments.get(attachmentId)
+      if (attachment === undefined || !attachment.open
+        || attachment.sessionId !== sessionId || attachment.terminalId !== terminalId) {
+        throw new RemoteProtocolError({ code: 'terminal/unavailable', message: `attachment ${attachmentId} is unavailable` })
+      }
+      for (const command of commands) attachment.queue.push(command)
+    },
+    async readScreen(_sessionId: string, _id: string) {
+      return { text: 'screen', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }
+    },
+    async inspectActivity(_sessionId: string, _id: string) { return 'idle' as const },
+    async handBack(_sessionId: string, _id: string, _confirmed: boolean) { return 'returned' as const },
+    dispose() {
+      for (const attachment of attachments.values()) { attachment.open = false; attachment.queue.close() }
+      attachments.clear()
+      records.clear()
+    },
+  }
+}
 
 describe('agent HTTP file and terminal surface', () => {
   let server: Server
   let baseUrl: string
   let dir: string
-  // The file surface's own temp directory is the only root a terminal may open
-  // in; everything else is what the admission rules have to refuse.
-  const manager = new RemoteTerminalManager({
-    spawnPty,
-    roots: async () => dir === undefined ? [] : [dir],
-  })
+  const manager = createFakeTerminals()
   const token = 'http-test-token'
   const archiveCalls: Array<{ sessionId: string; stopActivity: boolean }> = []
   const unarchiveCalls: Array<{ sessionId: string }> = []
@@ -228,7 +363,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -283,7 +418,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ policy: 'sometimes' }),
@@ -315,7 +450,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionSubagentDisposePath('s1', 's1-child')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -332,7 +467,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({
@@ -353,7 +488,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ atSeq: 1.5 }),
@@ -369,7 +504,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionForkPath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -385,7 +520,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
         },
         body: '{}',
@@ -572,7 +707,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ id: 'q-4', outcome: { kind: 'answer', answers: [] } }),
@@ -584,7 +719,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${AGENT_ROUTES.questionAnswer}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -605,7 +740,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ title: '   ' }),
@@ -617,7 +752,7 @@ describe('agent HTTP file and terminal surface', () => {
   it('rejects GET on the unarchive route', async () => {    const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -641,9 +776,12 @@ describe('agent HTTP file and terminal surface', () => {
       sessionWorkingDirectoryPath('s1'),
       sessionGoalsPath('s1'),
       sessionTeamPath('s1'),
-      terminalInputPath('t1'),
-      terminalRenamePath('t1'),
-      terminalClosePath('t1'),
+      terminalInputPath('s1', 't1', 'att-1'),
+      terminalRenamePath('s1', 't1'),
+      terminalClosePath('s1', 't1'),
+      terminalReadScreenPath('s1', 't1'),
+      terminalActivityPath('s1', 't1'),
+      terminalHandBackPath('s1', 't1'),
       AGENT_ROUTES.fileStat,
       AGENT_ROUTES.fileList,
       AGENT_ROUTES.fileRead,
@@ -664,7 +802,7 @@ describe('agent HTTP file and terminal surface', () => {
       const response = await fetch(`${baseUrl}${path}`, {
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
         },
         signal: AbortSignal.timeout(5_000),
       })
@@ -674,26 +812,17 @@ describe('agent HTTP file and terminal surface', () => {
     }
   })
 
-  it('refuses a terminal cwd outside the roots this host knows', async () => {
+  it('requires sessionId on terminal routes and scopes rosters by Session', async () => {
+    const missing = await fetch(`${baseUrl}${AGENT_ROUTES.terminals}`, {
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '2' },
+    })
+    assert.equal(missing.status, 400)
+    const body = await missing.json() as { error?: { code?: string, message?: string } }
+    assert.equal(body.error?.code, 'request/invalid')
+    assert.match(body.error?.message ?? '', /sessionId/u)
     const client = new RemoteAgentClient({ baseUrl, token })
-    const outside = await mkdtemp(join(tmpdir(), 'dsh-agent-outside-'))
-    try {
-      await assert.rejects(
-        client.createTerminal({ id: 'denied', cwd: outside, cols: 80, rows: 24 }),
-        (error: unknown) => error instanceof RemoteProtocolError && error.code === 'request/invalid',
-      )
-      assert.deepEqual(await client.listTerminals(), [])
-    } finally {
-      await rm(outside, { recursive: true, force: true })
-    }
-  })
-
-  it('refuses a shellPath that is not an accepted shell', async () => {
-    const client = new RemoteAgentClient({ baseUrl, token })
-    await assert.rejects(
-      client.createTerminal({ id: 'denied-shell', cwd: dir, shellPath: '/opt/not-a-shell', cols: 80, rows: 24 }),
-      (error: unknown) => error instanceof RemoteProtocolError && error.code === 'request/invalid',
-    )
+    assert.deepEqual(await client.listTerminals('s1'), [])
+    assert.deepEqual(await client.listTerminals('s2'), [])
   })
 
   it('refuses an unknown terminal attachment with the protocol error, not a broken stream', async () => {
@@ -705,7 +834,7 @@ describe('agent HTTP file and terminal surface', () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     await assert.rejects(
       async () => {
-        for await (const frame of client.attachTerminal('not-a-terminal', new AbortController().signal)) {
+        for await (const frame of client.attachTerminal('s1', 'not-a-terminal', 'att-missing', new AbortController().signal)) {
           assert.fail(`an unknown terminal streamed ${JSON.stringify(frame)}`)
         }
       },
@@ -731,7 +860,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'text/plain',
       },
       body: JSON.stringify({ stopActivity: true }),
@@ -752,7 +881,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'text/plain',
           'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
         },
@@ -777,7 +906,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json; charset=utf-8',
       },
       body: JSON.stringify({ stopActivity: true }),
@@ -795,7 +924,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
         },
@@ -828,7 +957,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'transfer-encoding': 'chunked',
         },
@@ -862,7 +991,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: exact,
@@ -874,7 +1003,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: `${exact} `,
@@ -888,7 +1017,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: promptBody,
@@ -907,7 +1036,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'content-length': String(AGENT_PROMPT_BODY_BYTES + 1),
         },
@@ -934,7 +1063,7 @@ describe('agent HTTP file and terminal surface', () => {
     // that required the header would break two routes that never needed it.
     const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '1' },
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '2' },
     })
     assert.equal(response.status, 200)
   })
@@ -950,24 +1079,37 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal(guard({ data: 'AAAAAAAAAA', bytes: 3 }), false, 'a long payload is refused too')
   })
 
-  it('serves terminal create, attach, input, list, and close', { skip: process.platform === 'win32' && 'requires a POSIX pty' }, async () => {
+  it('serves terminal create, attach, batched input, environment, shells, read-screen, activity, hand-back, list, rename, and close', async () => {
     const client = new RemoteAgentClient({ baseUrl, token })
-    const info = await client.createTerminal({ id: 'http-t1', cwd: dir, cols: 80, rows: 24 })
+    const environment = await client.terminalEnvironment('s1')
+    assert.equal(environment.cwd, '/x')
+    assert.deepEqual(await client.terminalShells('s1'), [{ path: '/bin/bash', name: 'bash', args: [] }])
+    const info = await client.createTerminal('s1', { id: 'http-t1', cols: 80, rows: 24 })
     assert.equal(info.state, 'running')
+    assert.equal(info.origin, 'user')
     const controller = new AbortController()
     const output: string[] = []
+    const acks: number[] = []
     const reader = (async () => {
-      for await (const frame of client.attachTerminal('http-t1', controller.signal)) {
+      for await (const frame of client.attachTerminal('s1', 'http-t1', 'att-http', controller.signal, { maxBytes: 1024, frameOverheadBytes: 12 })) {
         if (frame.type === 'output') output.push(frame.data)
+        if (frame.type === 'ack') acks.push(frame.sequence)
       }
     })()
     await new Promise(resolve => setTimeout(resolve, 300))
-    await client.terminalInput('http-t1', { type: 'write', data: 'printf "agent-http-ok\\n"\n' })
+    await client.terminalInput('s1', 'http-t1', 'att-http', [
+      { type: 'write', sequence: 1, data: 'agent-http-ok', typed: true },
+    ])
     await new Promise(resolve => setTimeout(resolve, 700))
     assert.ok(output.join('').includes('agent-http-ok'))
-    assert.equal((await client.listTerminals())[0]?.id, 'http-t1')
-    await client.renameTerminal('http-t1', 'renamed')
-    await client.closeTerminal('http-t1')
+    assert.deepEqual(acks, [1])
+    assert.equal((await client.listTerminals('s1'))[0]?.id, 'http-t1')
+    assert.equal(await client.terminalActivity('s1', 'http-t1'), 'idle')
+    assert.equal((await client.readTerminalScreen('s1', 'http-t1', { offset: 0, count: 10, maxBytes: 1024 })).text, 'screen')
+    assert.equal(await client.terminalHandBack('s1', 'http-t1', true), 'returned')
+    await client.renameTerminal('s1', 'http-t1', 'renamed')
+    assert.equal((await client.listTerminals('s1'))[0]?.title, 'renamed')
+    await client.closeTerminal('s1', 'http-t1')
     await reader
   })
 })
@@ -1152,11 +1294,18 @@ describe('every agent route answers its own method', () => {
     'catalog-skills': { path: AGENT_ROUTES.catalogSkills, method: 'POST' },
     'catalog-events': { path: AGENT_ROUTES.catalogEvents, method: 'GET' },
     'command-execute': { path: AGENT_ROUTES.commandExecute, method: 'POST' },
-    terminals: { path: AGENT_ROUTES.terminals, method: 'GET' },
-    'terminal-attach': { path: terminalAttachPath('t1'), method: 'GET' },
-    'terminal-input': { path: terminalInputPath('t1'), method: 'POST' },
-    'terminal-rename': { path: terminalRenamePath('t1'), method: 'POST' },
-    'terminal-close': { path: terminalClosePath('t1'), method: 'POST' },
+    terminals: { path: terminalListPath('s1'), method: 'GET' },
+    'terminal-environment': { path: terminalEnvironmentPath('s1'), method: 'GET' },
+    'terminal-shells': { path: terminalShellsPath('s1'), method: 'GET' },
+    'terminal-watch': { path: terminalWatchPath('s1'), method: 'GET' },
+    'terminal-attach': { path: terminalAttachPath('s1', 't1', 'att-1'), method: 'GET' },
+    'terminal-input': { path: terminalInputPath('s1', 't1', 'att-1'), method: 'POST' },
+    'terminal-retain': { path: terminalRetainPath('s1', 't1'), method: 'GET' },
+    'terminal-rename': { path: terminalRenamePath('s1', 't1'), method: 'POST' },
+    'terminal-close': { path: terminalClosePath('s1', 't1'), method: 'POST' },
+    'terminal-read-screen': { path: terminalReadScreenPath('s1', 't1'), method: 'POST' },
+    'terminal-activity': { path: terminalActivityPath('s1', 't1'), method: 'POST' },
+    'terminal-hand-back': { path: terminalHandBackPath('s1', 't1'), method: 'POST' },
     'schedule-catalog': { path: AGENT_ROUTES.scheduleCatalog, method: 'GET' },
     'schedule-list': { path: AGENT_ROUTES.scheduleList, method: 'POST' },
     'schedule-view': { path: AGENT_ROUTES.scheduleView, method: 'POST' },
@@ -1185,11 +1334,36 @@ describe('every agent route answers its own method', () => {
       token: probeToken,
       config: { heartbeatMs: 60_000, maxSnapshotEvents: 10, gitCommand: 'git' },
       terminals: {
-        list: () => [],
+        available: () => true,
+        list: async () => [],
+        environment: async () => ({ cwd: '/x', maxInputBytes: 1024, maxBufferedBytes: 4096, maxCols: 80, maxRows: 24, scrollback: 10 }),
+        shells: async () => [],
         create: async () => { throw new RemoteProtocolError({ code: 'terminal/error', message: 'not this test' }) },
-        input: async () => {},
+        input: () => {},
         rename: async () => {},
         close: async () => {},
+        async *watch(_sessionId: string, signal: AbortSignal) {
+          yield []
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        },
+        async *retain(_sessionId: string, _id: string, signal: AbortSignal) {
+          yield { type: 'retained' as const }
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        },
+        async *attach(params: { signal: AbortSignal }) {
+          yield {
+            type: 'snapshot' as const, sequence: 0, screen: '', writable: true,
+            info: {
+              id: 't1', title: 'bash', shell: { path: '/bin/bash', name: 'bash', args: [] }, cwd: '/x',
+              cols: 80, rows: 24, state: 'running' as const, exitCode: null, origin: 'user' as const, control: 'user' as const,
+            },
+          }
+          await new Promise<void>(resolve => params.signal.addEventListener('abort', () => resolve(), { once: true }))
+        },
+        readScreen: async () => ({ text: '', totalLines: 0, lineBegin: 0, lineEnd: 0, truncated: false }),
+        inspectActivity: async () => 'idle' as const,
+        handBack: async () => 'returned' as const,
+        dispose: () => {},
       },
       catalog: { commands: accepted, skills: accepted, execute: accepted },
       hostInfo: () => ({}),
@@ -1272,7 +1446,7 @@ describe('every agent route answers its own method', () => {
     const base = `http://127.0.0.1:${(failing.address() as AddressInfo).port}`
     try {
       const response = await fetch(`${base}${sessionEventsPath('s1')}`, {
-        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '1' },
+        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '2' },
       })
       const text = await response.text()
       const endFrame = text.split('\n\n')
@@ -1338,7 +1512,7 @@ describe('every agent route answers its own method', () => {
           method: probe.method,
           headers: {
             authorization: `Bearer ${probeToken}`,
-            'x-dsh-waypoint-protocol': '1',
+            'x-dsh-waypoint-protocol': '2',
             'content-type': 'application/json',
             // Attribution: an unknown workspace id is a 404 answer, not a route
             // miss, which keeps a read probe from succeeding for the wrong reason.

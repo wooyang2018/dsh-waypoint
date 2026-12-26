@@ -91,9 +91,17 @@ import type {
 import type { RemoteJobFollowFrame, RemoteJobListFrame } from './jobs.ts'
 import type { RemoteCatalogEventFrame } from './catalog.ts'
 import type {
+  RemoteTerminalActivityResult,
+  RemoteTerminalEnvironment,
   RemoteTerminalFrame,
+  RemoteTerminalHandBackResult,
   RemoteTerminalInfo,
+  RemoteTerminalInput,
+  RemoteTerminalInputBatch,
   RemoteTerminalListResult,
+  RemoteTerminalRetentionFrame,
+  RemoteTerminalScreenPage,
+  RemoteTerminalShell,
 } from './terminal.ts'
 import type {
   RemoteScheduleDeleteInactiveResult,
@@ -757,6 +765,29 @@ function isRemoteTerminalShell(value: unknown): boolean {
     && value.args.every(isString)
 }
 
+/** Guard for a discovered shell list. */
+export function isRemoteTerminalShells(value: unknown): value is readonly RemoteTerminalShell[] {
+  return Array.isArray(value) && value.every(isRemoteTerminalShell)
+}
+
+/** Guard for one watched terminal roster frame. */
+export function isRemoteTerminalRoster(value: unknown): value is readonly RemoteTerminalInfo[] {
+  return Array.isArray(value) && value.every(isRemoteTerminalInfo)
+}
+
+/** Guard for the optional carrier window on a terminal snapshot. */
+function isRemoteTerminalInputWindow(value: unknown): boolean {
+  return isRecord(value)
+    && Number.isSafeInteger(value.maxBytes)
+    && (value.maxBytes as number) > 0
+    && Number.isSafeInteger(value.frameOverheadBytes)
+    && (value.frameOverheadBytes as number) >= 0
+}
+
+const TERMINAL_PARTIES = new Set(['user', 'agent'])
+const TERMINAL_SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
+const TERMINAL_ACK_REFUSALS = new Set(['read-only', 'not-running'])
+
 /** Guard for one remote terminal state. */
 export function isRemoteTerminalInfo(value: unknown): value is RemoteTerminalInfo {
   return isRecord(value)
@@ -768,23 +799,31 @@ export function isRemoteTerminalInfo(value: unknown): value is RemoteTerminalInf
     && typeof value.rows === 'number'
     && (value.state === 'running' || value.state === 'exited' || value.state === 'failed')
     && (value.exitCode === null || typeof value.exitCode === 'number')
-    // Optional because a terminal that ended on its own reports no closing
-    // reason; the two values are the only ones this plugin ever sets.
-    && (value.reason === undefined || value.reason === 'closed' || value.reason === 'idle')
+    && (value.error === undefined || isString(value.error))
+    && isString(value.origin) && TERMINAL_PARTIES.has(value.origin)
+    && isString(value.control) && TERMINAL_PARTIES.has(value.control)
+    && (value.agentReleased === undefined || typeof value.agentReleased === 'boolean')
+    && (value.sandboxMode === undefined || (isString(value.sandboxMode) && TERMINAL_SANDBOX_MODES.has(value.sandboxMode)))
 }
 
 /** Guard for one terminal attachment frame. */
 export function isRemoteTerminalFrame(value: unknown): value is RemoteTerminalFrame {
   if (!isRecord(value)) return false
-  if (value.type === 'output') return typeof value.sequence === 'number' && isString(value.data)
+  if (value.type === 'output') return Number.isSafeInteger(value.sequence) && isString(value.data)
   if (value.type === 'snapshot') {
-    return typeof value.sequence === 'number'
+    return Number.isSafeInteger(value.sequence)
       && isString(value.screen)
       && isRemoteTerminalInfo(value.info)
       && typeof value.writable === 'boolean'
+      && (value.inputWindow === undefined || isRemoteTerminalInputWindow(value.inputWindow))
   }
   if (value.type === 'state') {
     return isRemoteTerminalInfo(value.info) && typeof value.writable === 'boolean'
+  }
+  if (value.type === 'ack') {
+    return Number.isSafeInteger(value.sequence)
+      && (value.sequence as number) >= 1
+      && (value.refusal === undefined || (isString(value.refusal) && TERMINAL_ACK_REFUSALS.has(value.refusal)))
   }
   return false
 }
@@ -794,6 +833,65 @@ export function isRemoteTerminalListResult(value: unknown): value is RemoteTermi
   return isRecord(value)
     && Array.isArray(value.terminals)
     && value.terminals.every(isRemoteTerminalInfo)
+}
+
+/** Guard for one command sent on an attachment's ordered uplink. */
+export function isRemoteTerminalInput(value: unknown): value is RemoteTerminalInput {
+  if (!isRecord(value) || !Number.isSafeInteger(value.sequence) || (value.sequence as number) < 1) return false
+  if (value.type === 'write') {
+    return isString(value.data) && (value.typed === undefined || typeof value.typed === 'boolean')
+  }
+  if (value.type === 'resize') {
+    return Number.isSafeInteger(value.cols) && Number.isSafeInteger(value.rows)
+  }
+  return false
+}
+
+/** Guard for one batch forwarded by the local input pump. */
+export function isRemoteTerminalInputBatch(value: unknown): value is RemoteTerminalInputBatch {
+  return isRecord(value)
+    && Array.isArray(value.commands)
+    && value.commands.length > 0
+    && value.commands.length <= 64
+    && value.commands.every(isRemoteTerminalInput)
+}
+
+/** Guard for one Session's native terminal environment. */
+export function isRemoteTerminalEnvironment(value: unknown): value is RemoteTerminalEnvironment {
+  return isRecord(value)
+    && isString(value.cwd)
+    && Number.isSafeInteger(value.maxInputBytes) && (value.maxInputBytes as number) > 0
+    && Number.isSafeInteger(value.maxBufferedBytes) && (value.maxBufferedBytes as number) > 0
+    && Number.isSafeInteger(value.maxCols) && (value.maxCols as number) > 1
+    && Number.isSafeInteger(value.maxRows) && (value.maxRows as number) > 0
+    && Number.isSafeInteger(value.scrollback) && (value.scrollback as number) >= 0
+}
+
+/** Guard for one retention acknowledgement. */
+export function isRemoteTerminalRetentionFrame(value: unknown): value is RemoteTerminalRetentionFrame {
+  return isRecord(value) && value.type === 'retained'
+}
+
+/** Guard for one rendered terminal-screen page. */
+export function isRemoteTerminalScreenPage(value: unknown): value is RemoteTerminalScreenPage {
+  return isRecord(value)
+    && isString(value.text)
+    && Number.isSafeInteger(value.totalLines)
+    && Number.isSafeInteger(value.lineBegin)
+    && Number.isSafeInteger(value.lineEnd)
+    && typeof value.truncated === 'boolean'
+}
+
+/** Guard for one native activity observation. */
+export function isRemoteTerminalActivityResult(value: unknown): value is RemoteTerminalActivityResult {
+  return isRecord(value)
+    && (value.activity === 'idle' || value.activity === 'busy' || value.activity === 'unknown')
+}
+
+/** Guard for one hand-back outcome. */
+export function isRemoteTerminalHandBackResult(value: unknown): value is RemoteTerminalHandBackResult {
+  return isRecord(value)
+    && (value.outcome === 'returned' || value.outcome === 'needs-confirmation' || value.outcome === 'unavailable')
 }
 
 /** Guard for one command's optional input descriptor. */

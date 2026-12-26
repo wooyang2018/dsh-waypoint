@@ -151,14 +151,7 @@ plugin to do it, the host's `⋯` menu offers **Install remote Node.js**: one cl
 first, installs nvm and the latest LTS (`nvm install --lts`) only if it is needed, never touches a shell
 startup file, and reports the outcome as a line on the card. Windows remotes are not supported.
 
-The remote terminal runs inside the agent process: `@lydell/node-pty` forks the shell, and the package
-ships prebuilt binaries for Linux (x64/arm64, glibc) and macOS, so **New terminal** needs neither
-`python3` nor a compiler on the remote host. Nothing else depends on it: a host whose platform has no
-prebuilt binary still installs, connects, and serves sessions, prompts, files, and transcripts — only
-**New terminal** fails, with a message naming the platform. The terminal opens only inside a registered
-workspace or a Session's working directory, starts the login shell (or a well-known POSIX shell), and
-closes after 30 minutes without input (override with the agent's `terminalIdleTimeoutMs`; each open,
-refusal, exit, and close is logged with its pid and path).
+Mirrored terminals are served by the remote DSH instance's own native `terminal-controller`; the waypoint agent is a thin proxy (`terminal.native`). PTY availability, shell discovery, screen buffers, quotas, `retain` holds and idle reclamation belong to the remote DSH terminal configuration; a terminal opens in the remote Session's current directory. A remote without the native terminal services advertises no mirror terminal capability and refuses terminal operations clearly instead of falling back to a local shell.
 
 `pnpm` and `@deepseek-ai/dsh` are installed **globally**, into the prefix `npm prefix -g` reports, so the
 `dsh` the plugin starts and the `dsh` you type yourself are the same file and the same version. Override
@@ -379,10 +372,11 @@ beside the path — the ones mirrored here and the ones the host archived — ne
   (`/commands/execute` runs a command line through the remote command registry), admits attachment bytes,
   and reads any file the account can read. Prompts can make the remote DSH use its own tools under the
   remote sandbox and approval policy.
-- A remote terminal is admitted only inside a registered workspace or a Session's working directory,
-  and an explicit shell must be the login shell or a well-known POSIX shell. Each open, refusal, exit,
-  and close is logged with the pid, cwd, and shell; a terminal nobody types into closes after the
-  agent's `terminalIdleTimeoutMs` (30 minutes by default).
+- A mirrored terminal is a native terminal on the remote DSH Host, reached through the same
+  bearer-token boundary; access checks, shell discovery, retention and quotas are the remote terminal
+  controller's own. The agent only proxies requests and keeps no terminal history; the local Host
+  refuses locally-initiated Agent terminals for mirrored Sessions (the remote Agent's own terminals
+  remain native, listable and attachable).
 - Hosts default to **Local proxy**, so the model key stays on this machine and model traffic reaches
   it through the reverse SSH tunnel. Proxy requests require a per-host token, so unrelated local users
   on the remote host cannot reuse the tunneled credential endpoint. **Remote direct** never receives
@@ -420,7 +414,7 @@ The common settings, as a profile override:
 
 `docs/usage/operations.md` lists every key with its default — including the reconnect and timeout knobs, the
 install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the remote agent's own
-`questionTimeoutMs`, `approvalTimeoutMs` and `terminalIdleTimeoutMs`. The schema in
+`questionTimeoutMs` and `approvalTimeoutMs`. The schema in
 `packages/local-plugin/src/config.ts` is the authority.
 
 ## Known limits
@@ -464,7 +458,7 @@ install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the r
 | **Installing** never finishes / **Still waiting for remote DSH Web…** | Check `ssh -o BatchMode=yes my-host true`. Provisioning detects Node.js through your shell and never installs one itself, so a missing or too-old Node.js ends the install with an explicit message. Use `⋯` → **Install remote Node.js**, then **Reinstall remote agent** |
 | A model call fails right after switching **Model source** | The switch restarts the remote DSH; wait for **Connected**. A 404 from the proxy means `credentialProxyUpstream` must be `https://api.deepseek.com/anthropic` |
 | Native session has no reply | Check the host row's **Local proxy / Remote direct / Remote default** state; configure remote credentials or switch to the local proxy |
-| Remote terminal opens a local shell | Expected for local Sessions; remote Sessions use `Remote · <dir>` terminals. If a *mirrored* Session gets a local shell, an agent older than the terminal contract is connected — reinstall it |
+| Remote terminal opens a local shell | Expected for local Sessions; mirrored Sessions use the remote DSH native terminal (title assigned by it). If a *mirrored* Session gets a local shell, an agent older than the terminal contract is connected — reinstall it |
 | The host stops reconnecting after a remote restart | Automatic reconnects stop once one outage has lasted `reconnectWindowMs` (default two minutes), which is sized for a reboot plus a cold start. The host then shows **Waiting for host** and a slow probe keeps watching it, so it reconnects on its own when it comes back; **Connect** retries at once, and `reconnectWindowMs` (`0` = never stop) is the setting to raise on a host whose restarts are slower than that |
 | Remote workspace not in the sidebar | **Settings → Remote development** shows the row's state: **Removed here** → `⋯` → **Restore mirror**; **Pending** → **Sync to this machine** |
 | Remote agent port jumps around or the host keeps disconnecting | Two `dsh web` processes are writing the same `agent.json`. Run one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. See the troubleshooting table in [docs/usage/operations.md](docs/usage/operations.md) |

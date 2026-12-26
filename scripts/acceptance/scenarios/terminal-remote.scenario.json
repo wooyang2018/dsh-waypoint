@@ -180,17 +180,6 @@
       }
     },
     {
-      "verb": "ui.text",
-      "args": {
-        "contains": "Remote · ",
-        "timeoutMs": 20000,
-        "limit": 12000
-      },
-      "expect": {
-        "contains": true
-      }
-    },
-    {
       "verb": "ui.screenshot",
       "args": {
         "name": "remote-terminal"

@@ -9,12 +9,33 @@ import {
   RemoteAgentClient,
   directoryListPath,
   fileWatchPath,
+  isRemoteTerminalActivityResult,
+  isRemoteTerminalEnvironment,
+  isRemoteTerminalFrame,
+  isRemoteTerminalHandBackResult,
   isRemoteFileStat,
   isRemoteTerminalInfo,
+  isRemoteTerminalInputBatch,
+  isRemoteTerminalScreenPage,
+  isRemoteTerminalShells,
   matchAgentRoute,
+  terminalActivityPath,
   terminalAttachPath,
+  terminalEnvironmentPath,
+  terminalHandBackPath,
   terminalInputPath,
+  terminalListPath,
+  terminalReadScreenPath,
+  terminalRetainPath,
+  terminalShellsPath,
+  terminalWatchPath,
 } from '../src/index.ts'
+
+const shell = { path: '/bin/bash', name: 'bash', args: [] }
+const info = {
+  id: 't1', title: 'T', shell, cwd: '/x', cols: 80, rows: 24,
+  state: 'running', exitCode: null, origin: 'user', control: 'user',
+}
 
 function envelope(data: unknown): string {
   return JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION, serverTime: new Date().toISOString(), data })
@@ -26,8 +47,30 @@ describe('file and terminal routes', () => {
     assert.deepEqual(matchAgentRoute(AGENT_ROUTES.fileWatch), { kind: 'file-watch' })
     assert.deepEqual(matchAgentRoute(AGENT_ROUTES.directories), { kind: 'directory-list' })
     assert.deepEqual(matchAgentRoute(AGENT_ROUTES.terminals), { kind: 'terminals' })
-    assert.deepEqual(matchAgentRoute(terminalAttachPath('t 1')), { kind: 'terminal-attach', terminalId: 't 1' })
-    assert.deepEqual(matchAgentRoute(terminalInputPath('t1')), { kind: 'terminal-input', terminalId: 't1' })
+    assert.equal(new URL(terminalListPath('s1'), 'http://x').searchParams.get('sessionId'), 's1')
+    assert.equal(new URL(terminalEnvironmentPath('s1'), 'http://x').searchParams.get('sessionId'), 's1')
+    assert.equal(new URL(terminalShellsPath('s1'), 'http://x').searchParams.get('sessionId'), 's1')
+    assert.equal(new URL(terminalWatchPath('s1'), 'http://x').searchParams.get('sessionId'), 's1')
+    assert.deepEqual(matchAgentRoute(new URL(terminalEnvironmentPath('s1'), 'http://x').pathname), { kind: 'terminal-environment' })
+    assert.deepEqual(matchAgentRoute(new URL(terminalShellsPath('s1'), 'http://x').pathname), { kind: 'terminal-shells' })
+    assert.deepEqual(matchAgentRoute(new URL(terminalWatchPath('s1'), 'http://x').pathname), { kind: 'terminal-watch' })
+    assert.deepEqual(
+      matchAgentRoute(new URL(terminalAttachPath('s1', 't 1', 'att-1', { maxBytes: 1024, frameOverheadBytes: 12 }), 'http://x').pathname),
+      { kind: 'terminal-attach', terminalId: 't 1' },
+    )
+    const attachUrl = new URL(terminalAttachPath('s1', 't1', 'att-1', { maxBytes: 1024, frameOverheadBytes: 12 }), 'http://x')
+    assert.equal(attachUrl.searchParams.get('attachment'), 'att-1')
+    assert.equal(attachUrl.searchParams.get('windowMaxBytes'), '1024')
+    assert.equal(attachUrl.searchParams.get('windowFrameOverheadBytes'), '12')
+    assert.deepEqual(matchAgentRoute(new URL(terminalInputPath('s1', 't1', 'att-1'), 'http://x').pathname), { kind: 'terminal-input', terminalId: 't1' })
+    for (const [path, kind] of [
+      [terminalRetainPath('s1', 't1'), 'terminal-retain'],
+      [terminalReadScreenPath('s1', 't1'), 'terminal-read-screen'],
+      [terminalActivityPath('s1', 't1'), 'terminal-activity'],
+      [terminalHandBackPath('s1', 't1'), 'terminal-hand-back'],
+    ] as const) {
+      assert.deepEqual(matchAgentRoute(new URL(path, 'http://x').pathname), { kind, terminalId: 't1' })
+    }
     assert.equal(new URL(fileWatchPath('/a b'), 'http://x').searchParams.get('path'), '/a b')
     assert.equal(new URL(directoryListPath('~'), 'http://x').searchParams.get('path'), '~')
   })
@@ -81,12 +124,37 @@ describe('RemoteAgentClient file and terminal calls', () => {
       }
       if (route?.kind === 'terminals' && req.method === 'POST') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(envelope({ id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] }, cwd: '/x', cols: 80, rows: 24, state: 'running', exitCode: null }))
+        res.end(envelope(info))
         return
       }
       if (route?.kind === 'terminals') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(envelope({ terminals: [{ id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] }, cwd: '/x', cols: 80, rows: 24, state: 'running', exitCode: null }] }))
+        res.end(envelope({ terminals: [info] }))
+        return
+      }
+      if (route?.kind === 'terminal-environment') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(envelope({ cwd: '/x', maxInputBytes: 1024, maxBufferedBytes: 4096, maxCols: 500, maxRows: 200, scrollback: 1000 }))
+        return
+      }
+      if (route?.kind === 'terminal-shells') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(envelope([shell]))
+        return
+      }
+      if (route?.kind === 'terminal-read-screen') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(envelope({ text: 'hello', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }))
+        return
+      }
+      if (route?.kind === 'terminal-activity') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(envelope({ activity: 'idle' }))
+        return
+      }
+      if (route?.kind === 'terminal-hand-back') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(envelope({ outcome: 'returned' }))
         return
       }
       if (route?.kind === 'terminal-input' || route?.kind === 'terminal-rename' || route?.kind === 'terminal-close') {
@@ -94,11 +162,25 @@ describe('RemoteAgentClient file and terminal calls', () => {
         res.end(envelope({ accepted: true }))
         return
       }
+      if (route?.kind === 'terminal-watch') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`event: frame\ndata: ${JSON.stringify([info])}\n\n`)
+        res.end()
+        return
+      }
+      if (route?.kind === 'terminal-retain') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'retained' })}\n\n`)
+        res.end()
+        return
+      }
       if (route?.kind === 'terminal-attach') {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'snapshot', sequence: 0, screen: '', info: { id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] }, cwd: '/x', cols: 80, rows: 24, state: 'running', exitCode: null }, writable: true })}\n\n`)
+        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'snapshot', sequence: 0, screen: '', info, writable: true, inputWindow: { maxBytes: 1024, frameOverheadBytes: 12 } })}\n\n`)
         res.write(`event: frame\ndata: ${JSON.stringify({ type: 'output', sequence: 1, data: 'hello' })}\n\n`)
-        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'state', info: { id: 't1', title: 'T', shell: { path: '/bin/bash', name: 'bash', args: [] }, cwd: '/x', cols: 80, rows: 24, state: 'exited', exitCode: 0 }, writable: false })}\n\n`)
+        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'ack', sequence: 1 })}\n\n`)
+        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'ack', sequence: 2, refusal: 'read-only' })}\n\n`)
+        res.write(`event: frame\ndata: ${JSON.stringify({ type: 'state', info: { ...info, state: 'exited', exitCode: 0 }, writable: false })}\n\n`)
         res.end()
         return
       }
@@ -125,14 +207,30 @@ describe('RemoteAgentClient file and terminal calls', () => {
 
   it('round-trips terminal APIs', async () => {
     const client = new RemoteAgentClient({ baseUrl, token })
-    assert.equal((await client.createTerminal({ id: 't1', cwd: '/x' })).id, 't1')
-    assert.equal((await client.listTerminals())[0]?.id, 't1')
-    await client.terminalInput('t1', { type: 'write', data: 'echo hi\n' })
-    await client.renameTerminal('t1', 'new')
-    await client.closeTerminal('t1')
+    assert.equal((await client.createTerminal('s1', { id: 't1', cols: 80, rows: 24 })).id, 't1')
+    assert.equal((await client.listTerminals('s1'))[0]?.id, 't1')
+    assert.equal((await client.terminalEnvironment('s1')).maxInputBytes, 1024)
+    assert.deepEqual(await client.terminalShells('s1'), [shell])
+    await client.terminalInput('s1', 't1', 'att-1', [
+      { type: 'write', sequence: 1, data: 'echo hi\n', typed: true },
+      { type: 'resize', sequence: 2, cols: 100, rows: 30 },
+    ])
+    assert.equal(await client.terminalActivity('s1', 't1'), 'idle')
+    assert.equal(await client.readTerminalScreen('s1', 't1', { offset: 0, count: 10, maxBytes: 1024 }).then(page => page.text), 'hello')
+    assert.equal(await client.terminalHandBack('s1', 't1', true), 'returned')
+    await client.renameTerminal('s1', 't1', 'new')
+    await client.closeTerminal('s1', 't1')
     const frames = []
-    for await (const frame of client.attachTerminal('t1', new AbortController().signal)) frames.push(frame)
-    assert.deepEqual(frames.map(frame => frame.type), ['snapshot', 'output', 'state'])
+    for await (const frame of client.attachTerminal('s1', 't1', 'att-1', new AbortController().signal, { maxBytes: 1024, frameOverheadBytes: 12 })) frames.push(frame)
+    assert.deepEqual(frames.map(frame => frame.type), ['snapshot', 'output', 'ack', 'ack', 'state'])
+    assert.deepEqual(frames[2], { type: 'ack', sequence: 1 })
+    assert.deepEqual(frames[3], { type: 'ack', sequence: 2, refusal: 'read-only' })
+    const watched = []
+    for await (const roster of client.watchTerminals('s1', new AbortController().signal)) watched.push(roster)
+    assert.equal(watched[0]?.[0]?.id, 't1')
+    const retained = []
+    for await (const frame of client.retainTerminal('s1', 't1', new AbortController().signal)) retained.push(frame)
+    assert.deepEqual(retained, [{ type: 'retained' }])
   })
 })
 
@@ -166,22 +264,48 @@ describe('terminal info guard', () => {
     rows: 24,
     state: 'exited',
     exitCode: null,
+    origin: 'user',
+    control: 'user',
   }
 
-  // `reason` is optional in both directions, so version skew cannot turn a
-  // diagnosis into a protocol error: an agent that predates the field sends
-  // none, and a client that predates it ignores one.
-  it('accepts a terminal without a reason', () => {
+  it('accepts the native ownership fields', () => {
     assert.equal(isRemoteTerminalInfo(base), true)
+    assert.equal(isRemoteTerminalInfo({ ...base, origin: 'agent', control: 'agent', sandboxMode: 'workspace-write', agentReleased: false }), true)
   })
 
-  it('accepts the reasons this agent produces', () => {
-    for (const reason of ['closed', 'idle']) {
-      assert.equal(isRemoteTerminalInfo({ ...base, reason }), true, reason)
-    }
+  it('requires origin and control', () => {
+    const { origin: _origin, ...withoutOrigin } = base
+    assert.equal(isRemoteTerminalInfo(withoutOrigin), false)
   })
 
-  it('rejects a reason outside the union', () => {
-    assert.equal(isRemoteTerminalInfo({ ...base, reason: 'killed' }), false)
+  it('rejects ownership or sandbox values outside the native unions', () => {
+    assert.equal(isRemoteTerminalInfo({ ...base, origin: 'system' }), false)
+    assert.equal(isRemoteTerminalInfo({ ...base, sandboxMode: 'unconfined' }), false)
+  })
+
+  it('guards native snapshot windows and acknowledgements', () => {
+    const snapshot = { type: 'snapshot', sequence: 0, screen: 'ready', info: base, writable: true }
+    assert.equal(isRemoteTerminalFrame(snapshot), true)
+    assert.equal(isRemoteTerminalFrame({ ...snapshot, inputWindow: { maxBytes: 1024, frameOverheadBytes: 16 } }), true)
+    assert.equal(isRemoteTerminalFrame({ ...snapshot, inputWindow: { maxBytes: 0, frameOverheadBytes: 16 } }), false)
+    assert.equal(isRemoteTerminalFrame({ type: 'ack', sequence: 1 }), true)
+    assert.equal(isRemoteTerminalFrame({ type: 'ack', sequence: 1, refusal: 'read-only' }), true)
+    assert.equal(isRemoteTerminalFrame({ type: 'ack', sequence: 0 }), false)
+    assert.equal(isRemoteTerminalFrame({ type: 'ack', sequence: 1, refusal: 'other' }), false)
+  })
+
+  it('guards input batches and terminal result shapes', () => {
+    assert.equal(isRemoteTerminalInputBatch({ commands: [{ type: 'write', sequence: 1, data: 'x', typed: true }] }), true)
+    assert.equal(isRemoteTerminalInputBatch({ commands: [{ type: 'write', sequence: 0, data: 'x' }] }), false)
+    assert.equal(isRemoteTerminalInputBatch({ commands: [] }), false)
+    assert.equal(isRemoteTerminalInputBatch({ commands: [{ type: 'resize', sequence: 2, cols: 80, rows: 24 }] }), true)
+    assert.equal(isRemoteTerminalEnvironment({ cwd: '/x', maxInputBytes: 64, maxBufferedBytes: 128, maxCols: 500, maxRows: 200, scrollback: 1000 }), true)
+    assert.equal(isRemoteTerminalEnvironment({ cwd: '/x', maxInputBytes: 0 }), false)
+    assert.equal(isRemoteTerminalShells([shell]), true)
+    assert.equal(isRemoteTerminalScreenPage({ text: '', totalLines: 0, lineBegin: 0, lineEnd: 0, truncated: false }), true)
+    assert.equal(isRemoteTerminalActivityResult({ activity: 'unknown' }), true)
+    assert.equal(isRemoteTerminalActivityResult({ activity: 'sleeping' }), false)
+    assert.equal(isRemoteTerminalHandBackResult({ outcome: 'needs-confirmation' }), true)
+    assert.equal(isRemoteTerminalHandBackResult({ outcome: 'lost' }), false)
   })
 })

@@ -100,9 +100,10 @@ This plugin targets the official **DSH Desktop** application. Supported versions
 - Plugin [`2.2.3`](https://www.npmjs.com/package/dsh-waypoint)
 - Remote DSH [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
-- No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by
-  `@lydell/node-pty`, whose prebuilt binary ships with the agent (Linux x64/arm64, macOS). A platform
-  without one loses only **New terminal**, and the error names it.
+- Mirrored terminals are forwarded to the remote DSH instance's native `terminal-controller`
+  (`terminal.native`). PTY availability, shells, quotas and retention are the remote DSH terminal
+  stack's own. A remote without the native terminal services advertises no mirror terminal capability
+  and refuses terminal operations clearly.
 
 Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
 supports the DSH 0.3 line (`0.3.0-rc.5` tested, range `>=0.3.0-rc.5 <0.4.0-0`); new remote installs

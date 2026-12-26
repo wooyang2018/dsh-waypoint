@@ -117,7 +117,7 @@ export function hostSurfaces(double: HostDouble): Record<string, unknown> {
     // frames, so testing the global itself would answer yes where the real
     // answer is no.
     surfaces.dshDesktop = {
-      protocolVersion: 1,
+      protocolVersion: 2,
       browser: {
         acquire: () => Promise.resolve({ lease: 'lease-1' }),
         release: () => Promise.resolve(),

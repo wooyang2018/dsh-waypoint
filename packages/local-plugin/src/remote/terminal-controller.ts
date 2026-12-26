@@ -6,17 +6,16 @@
  * assignment onto the service instance reaches every caller — the same mechanism
  * `remote/files.ts` relies on for the file tree.
  *
- * Patching rather than replacing matters: a bundled fork could not resolve the
- * stock package's own dependencies from a profile, and while it failed to load
- * the Host was left with no terminal service at all because this bundle also
- * disabled the stock row.
- *
- * Local Sessions keep the stock implementation; mirrored Sessions are redirected
- * to `RemoteTerminals`, which drives the remote PTY over the tunnel.
+ * Local Sessions keep the stock implementation. Mirrored Sessions are forwarded to
+ * `RemoteTerminals`, which drives the remote Host's native terminal controller.
+ * There is no local terminal state here: native frames (including acknowledgements
+ * and screen snapshots) cross unchanged, and each browser attachment gets its own
+ * native attachment through an attachment id.
  *
  * @module dsh-waypoint/remote/terminal-controller
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {
@@ -35,12 +34,14 @@ import type {
 } from '@deepseek-ai/dsh-api-terminal-controller'
 import type { AgentTerminal, AgentTerminalRequest } from '@deepseek-ai/dsh-api-terminal-controller'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { RemoteTerminalInputWindow } from '@dsh-waypoint/protocol'
 import { replaceMethods } from './install.ts'
 import type { RemoteTerminals } from './terminal.ts'
 
-/** The gateway invocation fields the stock attach path uses. */
+/** The gateway invocation fields the stock attach path and this adapter use. */
 interface Invocation {
   uplink?<T>(): AsyncIterable<T>
+  readonly uplinkWindow?: RemoteTerminalInputWindow
 }
 
 /**
@@ -65,6 +66,11 @@ function delegate<Args extends unknown[], Result>(
 ): Result {
   return Reflect.apply(method, thisArg, args) as Result
 }
+
+/** Maximum commands sent in one input POST. */
+const MAX_INPUT_BATCH_COMMANDS = 64
+/** Maximum encoded command bytes per input POST (leaves room under the agent's 256 KiB body cap). */
+const MAX_INPUT_BATCH_BYTES = 192 * 1024
 
 /** Install the mirrored-Session gateway routing; returns its restorer. */
 export function installRemoteTerminalController(
@@ -95,11 +101,11 @@ export function installRemoteTerminalController(
   const replacements: Record<(typeof PATCHED_TERMINAL_METHODS)[number], unknown> = {
     environment: function (this: TerminalController, agent: Agent, signal: AbortSignal): TerminalEnvironment {
       signal.throwIfAborted()
-      return isMirror(agent) ? terminals.environment(String(agent.id)) : delegate(this, original.environment, [agent, signal])
+      return isMirror(agent) ? terminals.environment(agent, signal) : delegate(this, original.environment, [agent, signal])
     },
     shells: function (this: TerminalController, agent: Agent, signal: AbortSignal): Promise<TerminalShell[]> {
       signal.throwIfAborted()
-      return isMirror(agent) ? Promise.resolve(terminals.shells(String(agent.id))) : delegate(this, original.shells, [agent, signal])
+      return isMirror(agent) ? terminals.shells(String(agent.id)) : delegate(this, original.shells, [agent, signal])
     },
     list: function (this: TerminalController, sessionId: SessionId): WebTerminalInfo[] | Promise<WebTerminalInfo[]> {
       return isMirrorSession(sessionId) ? terminals.list(String(sessionId)) : delegate(this, original.list, [sessionId])
@@ -109,75 +115,60 @@ export function installRemoteTerminalController(
     },
     watch: function (this: TerminalController, sessionId: SessionId, signal: AbortSignal): AsyncIterable<WebTerminalInfo[]> {
       if (!isMirrorSession(sessionId)) return delegate(this, original.watch, [sessionId, signal])
-      return watchRemoteTerminals(terminals, String(sessionId), signal,
-        message => ctx.logger.warn('dsh-waypoint: remote terminal roster failed: %s', message))
+      return terminals.watch(String(sessionId), signal)
     },
     retain: function (this: TerminalController, sessionId: SessionId, id: WebTerminalId, signal: AbortSignal): AsyncIterable<TerminalRetentionFrame> {
       if (!isMirrorSession(sessionId)) return delegate(this, original.retain, [sessionId, id, signal])
-      return (async function* () {
-        signal.throwIfAborted()
-        // rc.2 TerminalWindowHold treats an ended retention stream as unavailable.
-        yield { type: 'retained' as const }
-        await holdUntilAborted(signal)
-      })()
+      return terminals.retain(String(sessionId), String(id), signal) as unknown as AsyncIterable<TerminalRetentionFrame>
     },
     attach: function (this: TerminalController, agent: Agent, id: WebTerminalId, signal: AbortSignal): AsyncIterable<TerminalFrame> {
       if (!isMirror(agent)) return delegate(this, original.attach, [agent, id, signal])
       const invocation = (this as unknown as { ctx?: { invocation?: Invocation } }).ctx?.invocation
-      if (invocation === undefined || invocation.uplink === undefined) throw new Error('Terminal attachment requires a Remote invocation')
+      if (invocation === undefined || invocation.uplink === undefined) {
+        throw new Error('Terminal attachment requires a Remote invocation')
+      }
       const uplink = <T>(): AsyncIterable<T> => invocation.uplink!<T>()
-      void (async () => {
-        try {
-          for await (const input of uplink<TerminalInput>()) {
-            await terminals.input(String(id), input)
-          }
-        } catch (error) {
-          ctx.logger.warn('dsh-waypoint: remote terminal uplink failed: %s', String(error))
-        }
-      })()
-      return terminals.attach(String(id), signal)
+      return attachMirrorTerminal(
+        terminals,
+        String(agent.id),
+        String(id),
+        randomUUID(),
+        uplink<TerminalInput>(),
+        invocation.uplinkWindow,
+        signal,
+        message => ctx.logger.warn('dsh-waypoint: remote terminal input failed: %s', message),
+      )
     },
     rename: function (this: TerminalController, agent: Agent, id: WebTerminalId, title: string): void | Promise<void> {
-      return isMirror(agent) ? terminals.rename(String(id), title) : delegate(this, original.rename, [agent, id, title])
+      return isMirror(agent) ? terminals.rename(String(agent.id), String(id), title) : delegate(this, original.rename, [agent, id, title])
     },
     handBack: function (this: TerminalController, agent: Agent, id: WebTerminalId, confirmed: boolean): Promise<TerminalHandBackOutcome> {
-      if (!isMirror(agent)) return delegate(this, original.handBack, [agent, id, confirmed])
-      // The remote terminal's foreground process is observed on the host that owns
-      // the PTY, so the confirmation check cannot run here. Reporting `unavailable`
-      // is the contract's own word for "this terminal cannot be handed back", and it
-      // is the conservative half: `returned` would tell the composer the Agent owns
-      // input when nothing on the remote confirmed it, and `needs-confirmation`
-      // would promise a second call that could succeed when it cannot.
-      return Promise.resolve('unavailable' satisfies TerminalHandBackOutcome)
+      return isMirror(agent)
+        ? terminals.handBack(String(agent.id), String(id), confirmed)
+        : delegate(this, original.handBack, [agent, id, confirmed])
     },
     close: function (this: TerminalController, agent: Agent, id: WebTerminalId): Promise<void> {
-      return isMirror(agent) ? terminals.close(String(id)) : delegate(this, original.close, [agent, id])
+      return isMirror(agent) ? terminals.close(String(agent.id), String(id)) : delegate(this, original.close, [agent, id])
     },
-
-    // Three Agent-facing methods have no remote equivalent, so they are handled
-    // by reporting the gap instead of returning a plausible-looking wrong answer.
-    //
-    // The screen is the reason: the Host renders it from a local `@xterm/headless`
-    // buffer fed by output it owns. A mirrored Session's PTY runs on the other
-    // machine and its frames are not replayed into that buffer, so the stock
-    // implementation would return an empty screen with no error — an Agent that
-    // "read" a blank terminal and concluded the build printed nothing. Refusing is
-    // the honest answer, and `terminal/unavailable` is the code its callers
-    // already handle.
     openForAgent: function (this: TerminalController, agent: Agent, request: AgentTerminalRequest, signal: AbortSignal): Promise<AgentTerminal> {
       if (!isMirror(agent)) return delegate(this, original.openForAgent, [agent, request, signal])
-      return openRemoteAgentTerminal(terminals, String(agent.id), request)
+      // The real Agent for a mirrored Session runs on the remote DSH; its
+      // terminal_open calls the remote native openForAgent directly. A call
+      // arriving at this local Host for a mirrored Session is a local-scope
+      // misroute: the native AgentTerminal contract (sandbox, synchronous
+      // screen reads, input-control hand-back) belongs to the remote process
+      // that owns the PTY, so refuse instead of substituting a local shell.
+      return Promise.reject(remoteAgentTerminalUnavailable())
     },
     readScreen: function (this: TerminalController, agent: Agent, id: WebTerminalId, request: TerminalScreenRequest): Promise<TerminalScreenPage> {
-      if (!isMirror(agent)) return delegate(this, original.readScreen, [agent, id, request])
-      return Promise.reject(remoteScreenUnavailable(id))
+      return isMirror(agent)
+        ? terminals.readScreen(String(agent.id), String(id), request)
+        : delegate(this, original.readScreen, [agent, id, request])
     },
     inspectActivity: function (this: TerminalController, agent: Agent, id: WebTerminalId): Promise<'idle' | 'busy' | 'unknown'> {
-      if (!isMirror(agent)) return delegate(this, original.inspectActivity, [agent, id])
-      // The contract already admits `unknown` for shells it cannot inspect. A
-      // remote PTY is exactly that case, and answering `unknown` keeps retention
-      // conservative rather than claiming the shell is idle and reclaiming it.
-      return Promise.resolve('unknown')
+      return isMirror(agent)
+        ? terminals.inspectActivity(String(agent.id), String(id))
+        : delegate(this, original.inspectActivity, [agent, id])
     },
   }
 
@@ -207,142 +198,118 @@ export const PATCHED_TERMINAL_METHODS = [
   'close',
 ] as const
 
-/** The refusal a mirrored Session's screen read receives. */
-function remoteScreenUnavailable(id: WebTerminalId): Error {
-  return Object.assign(new Error('the terminal screen of a remote workspace is not available on this host'), {
-    // The Host's own code for "the terminal cannot serve this call", which its
-    // callers already translate; inventing a new code would surface as `internal`.
-    code: 'terminal/unavailable',
-    details: { id: String(id), reason: 'remote-screen-unavailable' },
-  })
-}
-
-/**
- * Open a terminal for an Agent through the remote agent, exposing it as the
- * Host's `AgentTerminal` handle.
- *
- * Only the members that have a remote meaning are wired: input, closing and the
- * identity. Screen reads refuse, because the rendering buffer lives on the
- * machine that owns the PTY.
- *
- * @param terminals - host-side remote terminal manager.
- * @param sessionId - mirrored Session identity.
- * @param request - the Agent's launch parameters; the remote cwd wins.
- * @returns the handle once the remote PTY is allocated.
- */
-async function openRemoteAgentTerminal(
-  terminals: RemoteTerminals,
-  sessionId: string,
-  request: AgentTerminalRequest,
-): Promise<AgentTerminal> {
-  const info = await terminals.create(sessionId, {
-    cols: request.cols,
-    rows: request.rows,
-    ...request.title.trim() === '' ? {} : { title: request.title.trim().slice(0, 120) },
-  })
-  const id = String(info.id)
-  // The Host numbers every input frame; the remote PTY ignores the number today
-  // but the shape is shared, so writes are counted here rather than sent as 0.
-  let sequence = 0
-  /**
-   * Set once the Agent gives the terminal up.
-   *
-   * `release` means "stop using this terminal, the person owns it now" and is the
-   * only member here with no remote effect: the process keeps running on the host,
-   * and closing it would be the opposite of what was asked. Recording it makes the
-   * later calls on this handle refuse, which is what the stock handle does — an
-   * Agent that released a terminal must not keep writing into it.
-   */
-  let released = false
-  const requireAgent = (): void => {
-    if (released) throw Object.assign(new Error('the Agent released this terminal'), { code: 'terminal/unavailable' })
-  }
-  return {
-    id: info.id,
-    // A remote PTY has no local pid; -1 is the conventional "no process here"
-    // value and cannot be mistaken for a real one the way 0 or 1 could.
-    pid: -1,
-    info,
-    revision: 0,
-    changed: () => Promise.resolve(0),
-    write: async (data: string) => {
-      requireAgent()
-      sequence += 1
-      await terminals.input(id, { type: 'write', sequence, data })
+/** The refusal a mirrored Session's locally-initiated Agent terminal receives. */
+function remoteAgentTerminalUnavailable(): Error {
+  return Object.assign(
+    new Error('Agent terminals for mirrored Sessions are created by the remote DSH terminal controller, not by this local Host'),
+    {
+      code: 'terminal/unavailable',
+      details: { reason: 'remote-agent-terminal-unavailable' },
     },
-    drain: () => Promise.resolve(),
-    read: () => { throw remoteScreenUnavailable(info.id) },
-    mark: () => { throw remoteScreenUnavailable(info.id) },
-    inspectForeground: () => Promise.resolve(undefined),
-    signal: () => Promise.reject(remoteScreenUnavailable(info.id)),
-    // Hand the terminal over without ending it.
-    //
-    // DSH added `release()` for the case where a person takes a terminal an Agent
-    // was using: the Agent drops its handle and the process keeps running. Nothing
-    // is closed here for the same reason `close` is a separate call — the distant
-    // PTY outliving this side is the whole point, and closing it would kill a
-    // process the person is now driving.
-    release: () => {},
-    close: () => terminals.close(id),
-  }
+  )
 }
-
-/** Poll interval for a mirrored Session's whole terminal roster. */
-const WATCH_POLL_MS = 1_500
 
 /**
- * Stream a mirrored Session's remote terminal roster to the rc.2 client.
- * @param terminals - host-side remote terminal manager.
- * @param sessionId - mirrored Session identity.
- * @param signal - stream cancellation.
- * @param warn - diagnostic sink for poll failures.
- * @returns each whole roster when it changes.
+ * Stream one mirrored attachment and pump browser input to its remote queue.
+ *
+ * Lifecycle:
+ * - The browser's command iterable is read continuously. When idle, the first
+ *   command is posted immediately; while that POST is in flight, later commands
+ *   accumulate and are sent as one ordered batch. Each command keeps its native
+ *   `sequence`/`typed` fields — the native controller validates them and emits
+ *   the `ack`/refusal frames that release the browser's input budget.
+ * - Any input POST failure aborts the whole attachment. Commands are never
+ *   replayed: a reconnect starts a fresh attachment with sequence 1.
+ * - When the frame stream ends or the browser cancels, the pump is aborted and
+ *   the native stream's finally releases input ownership.
  */
-async function* watchRemoteTerminals(
+function attachMirrorTerminal(
   terminals: RemoteTerminals,
-  sessionId: string,
-  signal: AbortSignal,
+  localSessionId: string,
+  terminalId: string,
+  attachmentId: string,
+  uplink: AsyncIterable<TerminalInput>,
+  uplinkWindow: RemoteTerminalInputWindow | undefined,
+  browserSignal: AbortSignal,
   warn: (message: string) => void,
-): AsyncIterable<WebTerminalInfo[]> {
-  let previous = ''
-  let previousError = ''
-  while (!signal.aborted) {
+): AsyncIterable<TerminalFrame> {
+  return (async function* () {
+    const abort = new AbortController()
+    const signal = AbortSignal.any([browserSignal, abort.signal])
+    const commands = uplink[Symbol.asyncIterator]()
+    const queue: TerminalInput[] = []
+    let reading = true
+    let wake: (() => void) | undefined
+    const notify = (): void => { wake?.(); wake = undefined }
+    signal.addEventListener('abort', notify, { once: true })
+
+    const readLoop = (async () => {
+      try {
+        for (;;) {
+          const next = await commands.next()
+          if (next.done === true) break
+          queue.push(next.value)
+          notify()
+        }
+      } catch (error) {
+        if (!signal.aborted) warn(String(error))
+      } finally {
+        reading = false
+        notify()
+      }
+    })()
+
+    const pump = (async () => {
+      try {
+        while (!signal.aborted) {
+          if (queue.length === 0) {
+            if (!reading) break
+            await new Promise<void>(resolve => { wake = resolve })
+            continue
+          }
+          const batch = takeInputBatch(queue)
+          await terminals.input(localSessionId, terminalId, attachmentId, batch)
+        }
+      } catch (error) {
+        if (!signal.aborted) warn(String(error))
+        abort.abort(error)
+      }
+    })()
+    // Both loops are owned by this attachment; their failures are reported through
+    // warn/abort above, never as unhandled rejections when the generator is cancelled.
+    readLoop.catch(() => undefined)
+    pump.catch(() => undefined)
+
     try {
-      const roster = await terminals.list(sessionId)
-      const key = JSON.stringify(roster.map(info => [
-        info.id, info.title, info.state, info.cols, info.rows, info.exitCode, info.error, info.origin, info.control,
-      ]))
-      previousError = ''
-      if (key !== previous) {
-        previous = key
-        yield roster
+      for await (const frame of terminals.attach(localSessionId, terminalId, attachmentId, signal, uplinkWindow)) {
+        yield frame
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (message !== previousError) {
-        previousError = message
-        warn(message)
-      }
+    } finally {
+      abort.abort()
+      signal.removeEventListener('abort', notify)
+      // The gateway closes this invocation's uplink when the returned iterable is
+      // returned; both loops then settle. Do not await the uplink here: the mux
+      // releases it only after this generator returns.
+      void readLoop
+      void pump
     }
-    await sleep(WATCH_POLL_MS, signal)
+  })()
+}
+
+/** Take the largest ordered batch from the front of the input queue. */
+function takeInputBatch(queue: TerminalInput[]): TerminalInput[] {
+  const batch: TerminalInput[] = []
+  let bytes = 0
+  while (queue.length > 0 && batch.length < MAX_INPUT_BATCH_COMMANDS) {
+    const command = queue[0] as TerminalInput
+    const size = Buffer.byteLength(JSON.stringify(command), 'utf8')
+    if (size > MAX_INPUT_BATCH_BYTES) {
+      throw new Error(`terminal input command exceeds ${String(MAX_INPUT_BATCH_BYTES)} encoded bytes`)
+    }
+    if (batch.length > 0 && bytes + size > MAX_INPUT_BATCH_BYTES) break
+    queue.shift()
+    batch.push(command)
+    bytes += size
   }
-}
-
-/** Resolve when the stream is cancelled. */
-function holdUntilAborted(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise(resolve => signal.addEventListener('abort', () => { resolve() }, { once: true }))
-}
-
-/** Resolve after a delay or when the stream is cancelled. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
-    function onAbort(): void {
-      clearTimeout(timer)
-      resolve()
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
+  return batch
 }

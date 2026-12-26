@@ -145,13 +145,6 @@ export const CONFIG_FIELDS = {
    */
   questionTimeoutMs: numberField(0, 0, 86_400_000),
   /**
-   * How long a remote terminal may sit without client input before it closes.
-   * `0` disables the timeout. Only input resets the clock: an output-only stream
-   * (a `tail -f`, a verbose build) must not keep a dormant shell alive forever,
-   * and pressing Enter is the one thing a person can do to keep it.
-   */
-  terminalIdleTimeoutMs: numberField(1_800_000, 0, 86_400_000),
-  /**
    * How long a bridged approval waits before answering `unavailable`. `0` — the
    * default — waits indefinitely, matching `dsh-user-approval`.
    *

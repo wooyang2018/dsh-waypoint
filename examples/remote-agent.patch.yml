@@ -13,5 +13,4 @@
     gitCommand: git
     # 0 waits forever, which is what DSH itself does.
     questionTimeoutMs: 0
-    terminalIdleTimeoutMs: 1800000
     approvalTimeoutMs: 0

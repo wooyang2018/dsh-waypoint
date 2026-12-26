@@ -111,14 +111,14 @@ node scripts/dev/install-local.mjs
 - 本地会话 → 本机的文件树与本机 PTY；
 - 镜像会话 → 远端工作区的文件树、搜索、Git 与远端 PTY，全部走已有那条 SSH 隧道。
 
-在镜像会话里点文件，看到的是远端那份内容；在它的终端里 `pwd`，落在远端工作区路径上。**终端的标题**会带上 **Remote ·** 前缀（文件树面板没有这个前缀，它靠内容本身区分）。
+在镜像会话里点文件，看到的是远端那份内容；在它的终端里 `pwd`，落在远端工作区路径上。终端标题由远端 DSH 的原生终端控制器给出（默认是 shell 名）；远端目录归属由提示符路径和会话的位置说明。
 
 **预览远端 dev server**：远端起一个绑 loopback 的服务（Vite 默认 `localhost:5173`），然后在转录里点 agent 打印出来的那个地址。插件把这个端口发布到本机 loopback，并在对话旁的浏览器标签里打开页面，HMR 一起可用。本机同端口被占时改用临时端口，设置页该行会警告写死端口的绝对 URL 会失效。**这条只对镜像会话生效**：本地会话里的 `localhost` 本来就指向本机，插件不拦它。
 
 失败了看哪页：
 
 - 文件树是空的、或某个操作静默没反应 → 多半是远端 agent 版本比本地旧，卡片会写 **Agent 较旧 · 重装后可启用文件/终端 API**；点 **Reinstall remote agent**。
-- 终端打不开、或很快自己关掉 → 远端 `terminalIdleTimeoutMs` 到期会关，另有故障表里的「终端」相关行。
+- 终端打不开、或很快自己关掉 → 镜像终端由远端 DSH 的原生 `terminal-controller` 提供：先确认远端启用了该控制器且 agent 已更新到带 `terminal.native` 能力的版本；终端被关通常来自远端 DSH 自己的保留/空闲策略（`unattendedTimeoutMs`、`retain`），另有故障表里的「终端」相关行。
 - 转发没生效、HMR 不动 → [port-forwarding.md](../internals/port-forwarding.md) 讲了它怎么判定可用地址。
 
 ## 6. 出错时先看哪页

@@ -1758,7 +1758,7 @@ export class RemoteHostsService {
 
   /** Whether the connected agent advertises one capability. */
   supportsAgent(id: string, capability: import('@dsh-waypoint/protocol').AgentCapability): boolean {
-    if (capability === 'terminal' && !this.securityState().effective.allowRemoteTerminal) return false
+    if (capability === 'terminal.native' && !this.securityState().effective.allowRemoteTerminal) return false
     return this.#runtimeFor(id).hostInfo?.capabilities.includes(capability) === true
   }
 

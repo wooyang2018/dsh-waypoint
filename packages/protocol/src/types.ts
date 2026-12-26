@@ -229,7 +229,14 @@ export type AgentCapability =
   | 'git.exec'
   | 'workspace.changes'
   | 'llm.catalog'
-  | 'terminal'
+  /**
+   * The agent forwards mirror terminals to its own DSH Host's native
+   * `terminalController`: frames include native acknowledgements, screen
+   * snapshots, quotas and retention. Advertised only when the three native
+   * services (`typertGateway`, `connection.browserPeer`, `terminalController`)
+   * are present in that DSH Host.
+   */
+  | 'terminal.native'
   /**
    * The agent admits prompt `file` parts into its own attachment store.
    *

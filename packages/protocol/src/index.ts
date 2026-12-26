@@ -25,7 +25,6 @@ export {
   AGENT_PAGE_BYTES,
   AGENT_PROMPT_BODY_BYTES,
   AGENT_REQUEST_BODY_BYTES,
-  AGENT_TERMINAL_BUFFER_BYTES,
   MAX_ATTACHMENT_READ_BYTES,
   MAX_LISTED_ENTRIES,
 } from './files.ts'
@@ -45,14 +44,26 @@ export type {
   RemoteDirectoryListing,
 } from './files.ts'
 export type {
+  RemoteTerminalActivity,
+  RemoteTerminalActivityResult,
   RemoteTerminalCreateRequest,
+  RemoteTerminalEnvironment,
   RemoteTerminalFrame,
+  RemoteTerminalHandBackOutcome,
+  RemoteTerminalHandBackResult,
   RemoteTerminalInfo,
   RemoteTerminalInput,
+  RemoteTerminalInputBatch,
+  RemoteTerminalInputWindow,
   RemoteTerminalListResult,
+  RemoteTerminalParty,
+  RemoteTerminalRetentionFrame,
+  RemoteTerminalSandboxMode,
+  RemoteTerminalScreenPage,
+  RemoteTerminalScreenRequest,
   RemoteTerminalShell,
 } from './terminal.ts'
-export { AGENT_TERMINAL_MAX_COLS, AGENT_TERMINAL_MAX_ROWS } from './terminal.ts'
+export { NATIVE_TERMINAL_DEFAULT_LIMITS } from './terminal.ts'
 
 export type {
   RemoteFileReferenceCandidate,
@@ -268,9 +279,17 @@ export {
   directoryListPath,
   fileWatchPath,
   terminalAttachPath,
+  terminalActivityPath,
   terminalClosePath,
+  terminalEnvironmentPath,
+  terminalHandBackPath,
   terminalInputPath,
+  terminalListPath,
   terminalRenamePath,
+  terminalRetainPath,
+  terminalReadScreenPath,
+  terminalShellsPath,
+  terminalWatchPath,
 } from './routes.ts'
 export type { AgentRoute } from './routes.ts'
 
@@ -330,7 +349,16 @@ export {
   isRemoteJobFollowFrame,
   isRemoteTerminalFrame,
   isRemoteTerminalInfo,
+  isRemoteTerminalActivityResult,
+  isRemoteTerminalEnvironment,
+  isRemoteTerminalHandBackResult,
+  isRemoteTerminalInput,
+  isRemoteTerminalInputBatch,
   isRemoteTerminalListResult,
+  isRemoteTerminalRetentionFrame,
+  isRemoteTerminalRoster,
+  isRemoteTerminalScreenPage,
+  isRemoteTerminalShells,
   isRemoteGitResult,
   isAgentDiscoveryState,
   isRemoteAssistantFrame,

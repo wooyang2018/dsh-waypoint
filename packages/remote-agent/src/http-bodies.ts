@@ -36,7 +36,8 @@ import type {
   RemoteSessionFeedbackRequest,
   RemoteTeamModeRequest,
   RemoteTerminalCreateRequest,
-  RemoteTerminalInput,
+  RemoteTerminalInputBatch,
+  RemoteTerminalScreenRequest,
   StartSubagentRequest,
   SubagentPromptRequest,
   SubagentPromptPart,
@@ -46,7 +47,7 @@ import type {
   RemoteScheduleListRequest,
   RemoteScheduleViewRequest,
 } from '@dsh-waypoint/protocol'
-import { RemoteProtocolError } from '@dsh-waypoint/protocol'
+import { RemoteProtocolError, isRemoteTerminalInputBatch } from '@dsh-waypoint/protocol'
 import type { RemoteAgentService } from './service.ts'
 
 export function asApprovalAnswer(value: unknown, service: RemoteAgentService): { accepted: true } {
@@ -1198,40 +1199,55 @@ export function asTerminalCreate(value: unknown): RemoteTerminalCreateRequest {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
   const body = value as Record<string, unknown>
-  if (typeof body.cwd !== 'string' || body.cwd.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be a non-empty string' })
+  if (typeof body.id !== 'string' || !/^[\w-]{1,128}$/u.test(body.id)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'id must match [A-Za-z0-9_-]{1,128}' })
   }
-  // A relative path would be resolved against whatever directory the agent
-  // happens to run in, which is not something a caller may choose.
-  if (!isAbsolute(body.cwd)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be an absolute path', details: { cwd: body.cwd } })
+  if (!Number.isSafeInteger(body.cols) || !Number.isSafeInteger(body.rows)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cols and rows must be integers' })
+  }
+  if (body.shellPath !== undefined && typeof body.shellPath !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'shellPath must be a string' })
   }
   return {
-    cwd: body.cwd,
-    ...typeof body.id === 'string' && body.id !== '' ? { id: body.id } : {},
-    ...typeof body.title === 'string' ? { title: body.title } : {},
-    ...typeof body.shellPath === 'string' ? { shellPath: body.shellPath } : {},
-    ...typeof body.cols === 'number' ? { cols: body.cols } : {},
-    ...typeof body.rows === 'number' ? { rows: body.rows } : {},
+    id: body.id,
+    cols: body.cols as number,
+    rows: body.rows as number,
+    ...body.shellPath === undefined ? {} : { shellPath: body.shellPath },
   }
 }
 
-export function asTerminalInput(value: unknown): RemoteTerminalInput {
+export function asTerminalInputBatch(value: unknown): RemoteTerminalInputBatch {
+  if (!isRemoteTerminalInputBatch(value)) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'body must be { commands: TerminalInput[] } with 1-64 consecutive, structurally valid commands',
+    })
+  }
+  return value
+}
+
+export function asTerminalScreenRequest(value: unknown): RemoteTerminalScreenRequest {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
   const body = value as Record<string, unknown>
-  if (body.type === 'write') {
-    if (typeof body.data !== 'string') throw new RemoteProtocolError({ code: 'request/invalid', message: 'data must be a string' })
-    return { type: 'write', data: body.data }
+  if (!Number.isSafeInteger(body.offset) || (body.offset as number) < 0
+    || !Number.isSafeInteger(body.count) || (body.count as number) < 1
+    || !Number.isSafeInteger(body.maxBytes) || (body.maxBytes as number) < 1) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'offset/count/maxBytes must be non-negative integers with a positive bound' })
   }
-  if (body.type === 'resize') {
-    if (typeof body.cols !== 'number' || typeof body.rows !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'cols and rows must be numbers' })
-    }
-    return { type: 'resize', cols: body.cols, rows: body.rows }
+  return { offset: body.offset as number, count: body.count as number, maxBytes: body.maxBytes as number }
+}
+
+export function asTerminalHandBack(value: unknown): { readonly confirmed: boolean } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
-  throw new RemoteProtocolError({ code: 'request/invalid', message: 'input type must be write or resize' })
+  const confirmed = (value as Record<string, unknown>).confirmed
+  if (typeof confirmed !== 'boolean') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'confirmed must be a boolean' })
+  }
+  return { confirmed }
 }
 
 export function asTerminalTitle(value: unknown): string {

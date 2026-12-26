@@ -211,6 +211,7 @@ export const PROTOCOL_ERROR_CODES = [
   'changes/unavailable',
   'terminal/unavailable',
   'terminal/error',
+  'terminal/limit-reached',
   'internal',
 ] as const
 
@@ -278,6 +279,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/delivery-unavailable':
     case 'changes/unavailable':
     case 'terminal/unavailable':
+    case 'terminal/limit-reached':
     case 'schedule/target-archived':
       return 409
     case 'agent/not-ready':

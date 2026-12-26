@@ -91,6 +91,8 @@ export type LocalErrorCode =
   | 'port/disabled'
   | 'port/forward-failed'
   | 'terminal/disabled'
+  | 'terminal/unavailable'
+  | 'terminal/limit-reached'
   | 'model/credentials-disabled'
   | 'internal'
 

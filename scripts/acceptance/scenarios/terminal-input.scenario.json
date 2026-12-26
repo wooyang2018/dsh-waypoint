@@ -152,14 +152,13 @@
       }
     },
     {
-      "verb": "ui.text",
+      "verb": "ui.wait",
       "args": {
-        "contains": "Remote · dsh-waypoint-sessions",
-        "timeoutMs": 90000,
-        "limit": 12000
+        "selector": ".xterm-helper-textarea",
+        "timeoutMs": 90000
       },
       "expect": {
-        "contains": true
+        "appeared": true
       }
     },
     {

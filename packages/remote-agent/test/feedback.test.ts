@@ -269,7 +269,7 @@ describe('feedback routes', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),

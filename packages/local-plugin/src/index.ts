@@ -111,10 +111,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     sessionId,
     target,
   ))
-  const terminals = new RemoteTerminals(ctx, service, mirrors)
+  const terminals = new RemoteTerminals(ctx, service, mirrors, resolved.stateDir)
   ctx.effect(
     () => ctx.on('dsh-waypoint/security-changed', state => {
-      if (!state.effective.allowRemoteTerminal) void terminals.dispose()
+      if (!state.effective.allowRemoteTerminal) void terminals.closeOwned()
     }),
     'dsh-waypoint: close remote terminals when security policy disables them',
   )
@@ -133,6 +133,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // Install mirror ownership before the first host-store or connection await.
   await mirrors.start()
   await service.start()
+  await terminals.start()
   await mirrors.sync()
   installChecked(ctx, {
     service: 'workspaceFiles',

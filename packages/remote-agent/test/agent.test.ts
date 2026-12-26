@@ -118,7 +118,7 @@ describe('config', () => {
     const fromSchema = RemoteAgentConfig({} as never) as unknown as Record<string, unknown>
     const fromResolver = resolveConfig({}) as unknown as Record<string, unknown>
     const keys = Object.keys(CONFIG_FIELDS)
-    assert.equal(keys.length, 10)
+    assert.equal(keys.length, 9)
     assert.deepEqual(Object.keys(fromSchema).sort(), [...keys].sort(), 'schema covers every field')
     assert.deepEqual(Object.keys(fromResolver).sort(), [...keys].sort(), 'resolveConfig covers every field')
     for (const key of keys) {

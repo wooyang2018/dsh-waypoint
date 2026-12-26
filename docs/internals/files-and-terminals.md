@@ -138,36 +138,37 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 ## 4. 终端
 
-终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：构建期 fork 客户端产物会让一次加载失败有机会让 Host 完全没有终端服务。
+终端沿用文件那一套分流机制：原生的 `terminal-controller` 提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。本地会话仍走 stock 实现；镜像会话交给 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）。Host 的 Typert Gateway 每次调用解析一次 Remote 方法，所以这次赋值到达浏览器、Agent 和工具，不需要任何客户端代理。
 
-`installRemoteTerminalController` 每会话重定向网关的**全部终端方法**——清单是 `PATCHED_TERMINAL_METHODS` 那个字面量，不是这里的一个数字：DSH 每加一个终端方法，数字就过时一次，而 `remote-terminal-controller.test.ts` 拿这份清单和 Host 自己生成的 typert 面对比，漏一个就红。其中绝大多数映射到 `RemoteTerminals`，剩下的见[下面那张表](#每会话映射答不了的四个方法)；`RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）通过隧道的 `/terminals/*` 驱动远端 PTY。PTY 本身活在 agent 进程里：`packages/remote-agent/src/pty.ts` 加载 `@lydell/node-pty`（一个可选依赖，为 Linux x64/arm64 与 macOS 带预编译二进制），`RemoteTerminalManager.create` 直接 fork 登录 shell，所以没有 helper 程序、解释器或额外的控制描述符。这带来一个前提：主机平台需要有预编译二进制。没有的话，安装与会话照样工作，只有 **New terminal**（新建终端）失败，并给出一个点名平台的错误。
+**镜像终端由远端 DSH 原生的 `terminalController` 提供。** 它在远端 DSH 进程里持有 PTY、headless xterm 屏幕、输出缓冲、配额、`retain` 窗口保持与空闲回收，原样产生 `snapshot.screen`、`output`、`state`、`ack`（可带 `read-only`/`not-running` refusal）以及 snapshot 上的 `inputWindow`。waypoint agent 的 `NativeTerminalBridge`（`packages/remote-agent/src/terminal.ts`）只做代理：
 
-准入在 fork 之前。目录必须解析到某个已注册工作区或某个会话的工作目录之内（根路径从工作区注册表、活会话与会话持久化里读），显式的 `shellPath` 必须是登录 shell 或一个知名 POSIX shell。每一次打开、拒绝、退出、关闭都带着 pid、cwd 与 shell 记日志。一个 `terminalIdleTimeoutMs`（默认 30 分钟，`0` 关闭）内没有客户端输入的终端，由 agent 的清扫关掉，并发出一帧与 `close` 相同的最终 `state`。
+- Remote 导出的普通方法与流经进程内 `typertGateway.invoke` / `stream` 调用，`connection.browserPeer` 作为 owner peer；`watch`、`retain`、`attach` 是流，`list`/`shells`/`environment`/`create`/`rename`/`close` 是普通方法。
+- `readScreen`、`inspectActivity`、`handBack` 不是 `@Remote` 导出方法，先解析远端 live Agent 再直接调 `terminalController` 上的公开方法（经 `gateway.invoke` 会得到 `gateway/invocation-unavailable`）。
+- 能力名是 **`terminal.native`**，仅当 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时广告。PTY、屏幕、历史、配额、保留与空闲回收全部归远端原生控制器所有，agent 不保存终端历史或输出缓冲。
+- 远端终端的保留、输入限额、列宽/scrollback、空闲回收由远端 DSH 自己的终端配置（`unattendedTimeoutMs`、`maxTerminals`、`maxAgentTerminals` 等）决定；插件不提供终端专用配置键。
 
-`retain` 刻意返回一条保持打开的流：rc5 的 `TerminalWindowHold` 把一条结束了的 hold 流当成"终端不可用"。
+### 4.1 会话映射与 attachment
 
-重新接上的浏览器先被附加快照重置，然后对每一帧重放输出按其 `sequence` 校验。远端 PTY 没有本地屏幕序列化器，所以 agent 重放它那份有界输出历史，而快照点出的是最老那条重放块**紧前**的序号。在重放更旧的块时宣告最新的序号，在线上看起来是对的，却会让浏览器在终端产出过输出之后的每次重连时用 `invalidOutput` 拒绝这条流。`snapshotBaseline`（`packages/remote-agent/src/terminal.ts`）就是那条规则，它的单元测试同时覆盖了按字节上限裁过的历史与空历史。
+本地 `RemoteTerminals` 只做路由，不持有终端登记表。每个方法先用 `mirrors.mirrorFor(localSessionId)` 得到 `{ hostId, remoteSessionId }`；草稿镜像（`remoteSessionId === ''`）以 `terminal/unavailable` 拒绝，**绝不退回本地终端**。原生名单是唯一事实源，本地 Host 重启后按会话现场查询即可。
 
-### 委托原生方法时转发 this 而不是绑定
+远端 terminal id 是 Session 作用域内的，所有终端路由都带 `sessionId`（远端会话 id）查询参数；attach 与 input 还带本地生成的 `attachment` 标识。浏览器每次 attach 对应一个原生 attachment：本地控制器 patch 生成 UUID，启动输入泵读浏览器 uplink，命令**原样**携带 `sequence`/`typed` 发给 `POST /terminals/:id/input?sessionId=&attachment=`；远端 bridge 把它压入只属于该 attachment 的有界有序队列，作为原生 `attach` 的 `uplink`。原生的 `ack`/refusal 帧从同一条 attachment 的 SSE 流返回浏览器，从而释放 DSH 客户端的输入预算；snapshot 的 `inputWindow` 取本地 Gateway 的 `invocation.uplinkWindow`（经 attach 查询参数传入）。
 
-Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`prepareInvocation` 造一个每次调用的视图——`receiverContext.extend({ invocation })`——并把方法应用到**那个**上面。原生 `attach` 是唯一读它的方法，因为终端输入是以 `this.ctx.invocation.uplink<TerminalInput>()` 到达的。
+输入泵首条命令立即发送；该 POST 在飞期间读到的后续命令按序累积，POST 返回后作为下一批发出（每批至多 64 条、编码后 192 KiB；远端队列 256 条/1 MiB）。任何 input POST 失败都会 abort 整条 attachment 并结束帧流，**不重试、不重放未确认命令**：浏览器重连时开新的 attachment，命令序列从 1 开始。
 
-所以一个捕获成 `controller.attach.bind(controller)` 的委托会把**安装时**的上下文冻住，那里 `invocation` 读出来是 `undefined`，而本地分支——那个委派给原生方法的分支——会抛 `Terminal attachment requires a Remote invocation`。这不是只在远端发生的失败：它打到每一个会话，因为镜像会话走的是另一个分支。安装器因此保持方法不绑定，并通过 `delegate(this, …)` 调用它们，转发 Gateway 给的任何 receiver（`delegate` in `packages/local-plugin/src/remote/terminal-controller.ts`）。服务状态（`config`、`owners`、`lifetime`）仍然通过那个可追踪代理解析到同一个实例。同一个约束在收件箱替换那里另有一份，见 [sessions.md](sessions.md#队列上的两条陷阱)。
+原生仍决定单写者：第二个 attachment 成为 controller 后，旧流收到 `writable:false` 的 `state`，旧流继续发送的命令得到带 `read-only` refusal 的 `ack`；旧流输出照常送达。
 
-### 每会话映射答不了的四个方法
+### 4.2 本地 Host 剩下的职责
 
-剩下四个方法需要一份朴素映射给不出的答案，每一个都靠**点名缺口**处理，而不是返回一个看起来合理的错答案：
+- **`environment` 保持同步**：stock 签名是同步返回，而原生 controller 在隧道另一端。本地返回每会话缓存的原生 `TerminalEnvironment`；无缓存时合成——cwd 取会话投影的远端当前目录（若它指回本地锚点则用镜像 `remoteRoot`），limits 取每 host 已缓存的原生值，否则 DSH rc.5 默认值（64 KiB / 2 MiB / 500 / 200 / 1000）。每次调用后台触发一次 `GET /terminals/environment` 刷新缓存；创建终端本身由原生按远端 Session 当前目录完成，不依赖这份缓存。
+- **`openForAgent`：远端 Agent 使用远端原生路径，本地 Host 对镜像会话拒绝误路由**。镜像会话的 Agent 终端由远端 `dsh-terminal-panel` 的 `terminal_open` 调远端 `terminalController.openForAgent()` 创建（需要远端 DSH 组合了 terminal-panel），不经过本地适配器；这些终端出现在原生 roster 中，本地界面可以列出、attach、读屏并通过 `handBack` 交回给 Agent。只有到达本地 Host 的镜像 `openForAgent` 调用会被拒绝为 `terminal/unavailable`（`details.reason = "remote-agent-terminal-unavailable"`）：`AgentTerminal` 的沙箱、同步读屏与控制权移交属于持有 PTY 的远端进程，本地不把自己变成第二个执行环境。
+- **安全开关与卸载分开了**：`allowRemoteTerminal` 关闭时调用 `closeOwned()` —— abort 所有本地代理流，并关闭本插件创建的原生终端；归属集合持久化在 `stateDir/owned-terminals.json`，跨本地 Host 重启仍能清理。远端已不存在的条目会被移除，主机暂时不可达的条目保留以便后续重试；远端 DSH 自己开的终端不属于本插件，不受影响。插件卸载时 `dispose()` 只 abort 代理流、清缓存并 flush 持久化队列，不关闭原生终端。
+- 能力检查只要求 `terminal.native`；缺少时明确报告远端没有原生终端服务，不回退本地或别的路由。
 
-| 方法 | 镜像行为 | 为什么 |
-|---|---|---|
-| `openForAgent` | 通过远端 agent 分配 PTY，并在其上返回一个 `AgentTerminal` | 在镜像工作区里干活的 Agent 不该拿到本机的一个 shell |
-| `readScreen` | 以 `terminal/unavailable` 拒绝 | 屏幕是从本机 `@xterm/headless` 缓冲区渲染出来的，喂给它的是 Host 拥有的输出；远端 PTY 的帧从不进那个缓冲区，所以原生实现会返回一**空页**——而被 Agent 读成"命令什么都没打印" |
-| `inspectActivity` | 返回 `unknown` | 隧道上没有等价的前台探测；`unknown` 已经在契约里，并且让保留策略偏保守，而一个假的 `idle` 会回收一个还在干活的 shell |
-| `handBack` | 返回 `unavailable` | 「终端前台还是不是 shell 拥有」只在握着 PTY 的那台机器上观测得到，所以确认检查在这里跑不了。`unavailable` 是契约自己的措辞，也是保守的那一半：`returned` 会在远端什么都没确认的情况下告诉输入框 Agent 拿到了输入，`needs-confirmation` 则承诺一次永远不可能成功的重试 |
+### 4.3 验证与兼容
 
-`openForAgent` 返回的 `AgentTerminal` 把有远端含义的成员接好——`id`、`info`、`write`、`close`，加上 `revision`/`changed` 这一对、`drain` 与 `inspectForeground`——并出于与 `readScreen` 相同的理由拒绝 `read`、`mark` 与 `signal`。它的 `pid` 是 `-1`，因为本机没有进程可以报（`openRemoteAgentTerminal` in `packages/local-plugin/src/remote/terminal-controller.ts`）。
+进程内探针已在隔离的真实 DSH 0.3.0-rc.5 Web Host 上跑通 20 项检查（`connection.browserPeer.principal.kind === 'owner'`；`gateway.invoke` 创建/读取环境/shells/rename/close；`gateway.stream` 的 attach 收到真实序列化 snapshot、写入后收到 `ack`、resize 生效；第二 attach 使旧流 `writable:false`、旧流写入得到 `read-only` refusal 且不触达 PTY；`readScreen` 直调成功；`retain`/`watch` 可用）。单测与真机验收分别见 §5。
 
-`PATCHED_TERMINAL_METHODS`（`packages/local-plugin/src/remote/terminal-controller.ts`）是那份声明出来的清单，而 `packages/local-plugin/test/node/remote-terminal-controller.test.ts` 把它对着 Host 自己的 Remote 面（`@deepseek-ai/dsh-api-terminal-controller/typert`）比一遍。一个加了终端方法的 DSH 版本会让那个测试失败，而不是悄悄从本地 PTY 服务那个新方法。
+**协议版本为 `PROTOCOL_VERSION = 2`，两端只接受修订版 2**；版本不一致在握手阶段就返回 `protocol/version-mismatch`。终端能力仍由 `terminal.native` 标明远端是否组合了所需的三项原生服务。Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收覆盖（§5）。
 
 ## 5. 这一层怎么被验证
 
@@ -178,7 +179,7 @@ Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`pr
 | 文件树、预览、搜索 | `test/node/remote-fs.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
 | `@` 菜单 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts` | **没有验收场景**：候选来自远端 fixture 目录这件事只由单元测试证明，还没有一条真主机场景敲 `@` 并读到那棵远端树 |
 | Git / 变更卡片 | `test/node/remote-fs.test.ts`、`test/node/remote-subprocess.test.ts`、`test/node/remote-workspace-changes.test.ts` | **没有真实主机证据**：见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口) |
-| 终端 | `test/node/remote-terminal-controller.test.ts` | `terminal-remote`（提示符停在远端路径、标题带 `Remote · `）与 `terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`） |
+| 终端 | `test/node/remote-terminal-controller.test.ts`、`test/node/remote-agent-adapters.test.ts`、remote-agent 的 `terminal.test.ts` | `terminal-remote`（提示符停在远端路径）、`terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`）；探针另行验证了原生 ack、单写者与序列化快照 |
 
 终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
 
