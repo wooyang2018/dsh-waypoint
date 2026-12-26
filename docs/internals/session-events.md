@@ -90,7 +90,7 @@ runtime.record.lastSeq = event.seq + 1
 
 **内存与载荷**：一次轮询请求的 `limit` 是 `mirrorMaxEvents`（默认 2 000），但稳态请求还带 `from=lastSeq`，远端只返回尚未消费的前向增量；追平时 `events` 为空，突发超过单页时由后续轮询接着取。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
 
-因此不存在"每条远端事件都要重写一份含映射的文件"的成本：映射只随本次挂载消费过的事件在内存里增长，并随影子删除释放；`mirrors.json` 不在事件路径上承载会话进度。
+因此事件路径不产生任何记录写入：`#replaySnapshot`、`#followStream` 与 `#appendEvent` 不调用 `#saveCritical`、不触碰 `mirrors.json`；`#poll` 也不会仅因为 `lastSeq` 推进而写文件。写入只发生在工作区绑定变更、挂载与退役这类真正改变持久化文档的操作上。映射只随本次挂载消费过的事件在内存里增长，并随影子删除释放。
 
 ## 5. 上行事件流与序号映射
 
@@ -157,7 +157,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ### `localSeqAtLastSeq` 与"记录落后"
 
-`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。`#saveAdvisory` 是 fail-soft 的（写失败只记一次持久化降级、不抛），所以一次丢失的写会让两者落后于一条继续增长的日志；当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
+`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。位置与本地日志都只活在内存，不存在一次丢失的落盘写让两者分叉；但当一个新的运行时挂到已经持有内容的本地 Session 上（例如 `#reattachExisting`）时，记录仍可能落后于已有日志。当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
@@ -240,8 +240,8 @@ runtime.record.lastSeq = event.seq + 1
 轮询请求先带上 `limit: mirrorMaxEvents`，并在 `lastSeq > 0` 时再带 `from: lastSeq`；`lastSeq === 0` 保持不带 `from` 的最新窗口，避免空本地日志重挂时绕开 seed/gap 边界。带 `from` 的响应是**前向**一页：`cursor` 仍是远端日志末尾，所以冷会话只有在最后一页把 `lastSeq` 推到 `cursor` 后才会命中第 4 步停止；`truncated=true` 且首页晚于 `lastSeq` 仍走上面的缺口路径，页后还有事件则继续由下一次轮询读取。
 
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
-2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#saveCritical` 之后返回。不重试（`#saveCritical` 与 `#saveAdvisory` 的差别正在这里：前者写不进去就抛，后者吞掉）。
-3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`；支持 `session.snapshot-pending` 的主机在该轮快照里已带回 pending，重放后按 `pendingReadGeneration` 应用它；旧 agent 在同一条 poll 车道内顺序读一次 `/pending`。读取失败或缺省只记 debug、保留上一份值，不影响 poll 成功。源码在这一步只比较 `lastSeq` 与这一趟开始时是否变化（变了才调用 `#saveCritical`）。`lastSeq` 与重放表只活在内存，写出的 `mirrors.json` 只含工作区绑定与 `testHidden`，不含任何会话进度，所以这一步不会把镜像位置持久化。
+2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流之后返回，不重试。发散是会话状态，只活在这次挂载里，事件路径不写记录文件。
+3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`；支持 `session.snapshot-pending` 的主机在该轮快照里已带回 pending，重放后按 `pendingReadGeneration` 应用它；旧 agent 在同一条 poll 车道内顺序读一次 `/pending`。读取失败或缺省只记 debug、保留上一份值，不影响 poll 成功。`lastSeq` 与重放表只活在内存；这一轮无论是否推进位置都不写 `mirrors.json`（它只含工作区绑定与 `testHidden`），`record.updatedAt` 只作内存里的诊断时间戳。
 4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与两条流，只把 `lastError` 写成「远端没有活记录等待回来」。pending 已由本轮 poll 在上述步骤处理，这里不再额外读取。
 5. **仍然是活的**：重建两条流（`#startStream` / `#startAssistantStream`），它们各自在 `stopped` 或已存在时不重复启动。
 

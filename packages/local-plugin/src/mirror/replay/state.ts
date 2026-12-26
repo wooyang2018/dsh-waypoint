@@ -1,10 +1,11 @@
 /**
  * Mutable replay state owned by one mounted mirror.
  *
- * The persisted record holds the durable position (`lastSeq`, `localSeqAtLastSeq`
- * and the replay table); this object holds the tables derived from it for the
- * lifetime of one mount. Keeping them together is what lets replay decisions be
- * tested without constructing a Cordis service or a DSH Session.
+ * The mounted record holds the in-memory position (`lastSeq`, `localSeqAtLastSeq`)
+ * and this object holds the tables derived from it for the lifetime of one mount;
+ * neither is persisted, and both are rebuilt from the remote snapshot. Keeping
+ * them together is what lets replay decisions be tested without constructing a
+ * Cordis service or a DSH Session.
  *
  * @module dsh-waypoint/mirror/replay/state
  */
@@ -19,7 +20,7 @@ export interface ReplayWindow {
 }
 
 export interface ReplayState {
-  /** Durable position record; `lastSeq`/`localSeqAtLastSeq` are updated here. */
+  /** Mounted position record; `lastSeq`/`localSeqAtLastSeq` are updated here. */
   readonly record: MirrorRecord
   remoteToLocalSeq: Map<number, number>
   replayWindow?: ReplayWindow

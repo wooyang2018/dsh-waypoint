@@ -144,7 +144,7 @@
 | `pendingSelection` | 已在飞行中的模型选择（往返期间显示用） | 选择器退回主机已记录的那个模型 |
 | `pending` | 宿主机上一次报的队列（只在已连接时被读，见 §4.7）；`pendingReadGeneration` 只让最新发起的读取写入它 | 队列回落到重放的 `inbox` 投影 |
 | `diverged` | 远端 seq 倒退 | 终态，只有重挂载能清 |
-| `persistDegraded`、`pollFailures`、`notFoundStreak` | 失败分级 | 影响是否停止跟随，不影响事实 |
+| `pollFailures`、`notFoundStreak` | 失败分级 | 影响是否停止跟随，不影响事实 |
 
 `closedTurns` 不在这张表里：取消不合成 `turn/end`，`mirror/recovery.ts` 与 `isClosedTurnEnd` 不维护本地关过哪一轮。远端自己的 `turn/end` 就是结束。
 

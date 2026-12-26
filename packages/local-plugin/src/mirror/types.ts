@@ -88,7 +88,12 @@ export interface DraftPermissionHandoff {
   readonly approvalPolicy?: 'ask' | 'never'
 }
 
-/** What the mirror remembers about one mirrored Session, across restarts. */
+/**
+ * What a mounted mirror remembers about one remote Session.
+ *
+ * The record lives with the mounted runtime; `mirrors.json` persists only the
+ * workspace bindings. Position and mapping are rebuilt from the remote snapshot.
+ */
 export interface MirrorRecord {
   readonly hostId: string
   readonly remoteSessionId: string
@@ -104,9 +109,9 @@ export interface MirrorRecord {
    * whether the transcript it describes is the one still loaded. A mount that
    * replays from a `lastSeq` the log has already passed appends history a second
    * time, and a second `goal/change` create is enough to freeze the local goal
-   * projection for good. This number is the evidence a later mount needs to see
-   * the log grow past what the record accounts for, and the only durable witness
-   * a mirror has — its Session log lives in memory.
+   * projection for good. This number is the evidence a fresh runtime mounted over
+   * the same Session needs to see the log grow past what the record accounts for,
+   * while both the position and the Session log live in memory.
    *
    */
   localSeqAtLastSeq: number
@@ -359,20 +364,6 @@ export interface MirrorRuntime {
   approvalCalls: Map<string, string>
 
   // --- Convergence and terminal states, plus once-per-runtime warnings. ---
-  /**
-   * The last write of this mirror's record failed, and no later one has succeeded.
-   *
-   * `mirrors.json` is what tells a later mount where the transcript had got to, so
-   * while this is set the record describes an older position than the runtime does.
-   * Two readers care. `#followStream` keeps following the remote instead of ending
-   * the stream on a write fault (a full disk must not stop the mirror), and
-   * `#detectDivergence` refuses to read "the cursor is behind the record" as proof
-   * the remote's log moved backwards — that conclusion stops the mirror for good,
-   * and it would be drawn from a file this side failed to write.
-   *
-   * Cleared by the next write that lands.
-   */
-  persistDegraded: boolean
   /** Consecutive poll failures; 0 after any poll the remote answered. */
   pollFailures: number
   /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */

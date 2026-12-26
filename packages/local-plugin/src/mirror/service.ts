@@ -7162,10 +7162,10 @@ export class RemoteMirrorService {
   /**
    * Whether the transcript holds remote events from beyond `lastSeq`.
    *
-   * The mirror's Session log is memory-only, so `mirrors.json` is the only
-   * durable statement about where the mirror had got to — and `#saveCritical()` is
-   * fail-soft, so it can lag the runtime. When it does, replaying from
-   * `lastSeq` appends events the transcript already holds.
+   * Both the mirror's Session log and its position are in memory, so this is a
+   * check inside one mounted runtime: an existing Session handed to a fresh
+   * runtime may already hold content the record does not account for. When it
+   * does, replaying from `lastSeq` appends events the transcript already holds.
    *
    * `localSeqAtLastSeq` is the local log length at the moment `lastSeq` last
    * advanced, which makes the check cheap: anything appended since then is
@@ -7176,7 +7176,7 @@ export class RemoteMirrorService {
    * duplicated replay leaves behind: an assistant message or a tool call cannot
    * be produced locally.
    *
-   * @param record - the persisted mirror record.
+   * @param record - the mounted mirror's record.
    * @param session - its live local Session.
    * @returns the first unaccounted local seq, or undefined when the record is
    *   consistent with the transcript.
@@ -7232,11 +7232,11 @@ export class RemoteMirrorService {
     live: boolean,
     seededChanges: ReadonlyMap<number, number> = new Map(),
   ): Promise<void> {
-    // Reconcile the persisted mapping against the local log before anything
-    // replays. `lastSeq` is written with `#saveCritical()`, while the events are
-    // persisted by DSH itself, so an unclean shutdown can leave the two out of
-    // step: replaying from a stale `lastSeq` then duplicates history, and
-    // trusting a mapping whose nodes are gone points at nothing.
+    // Reconcile the mapping against the local log before anything replays.
+    // `lastSeq` lives with this runtime, while the events belong to the Session,
+    // so the two can disagree when a runtime is rebuilt over an existing Session:
+    // replaying from a stale `lastSeq` then duplicates history, and trusting a
+    // mapping whose nodes are gone points at nothing.
     this.#reconcileMapping(record, session, remoteToLocalSeq)
     // A record that under-reports where the mirror had got to turns the replay
     // below into a second copy of history the transcript already holds. That is
@@ -7299,7 +7299,6 @@ export class RemoteMirrorService {
       remoteAnswered: new Set(),
       approvalCalls: new Map(),
       // Convergence, terminal state and once-per-runtime warnings.
-      persistDegraded: false,
       pollFailures: 0,
       notFoundStreak: 0,
       noiseWarned: false,
@@ -7550,14 +7549,12 @@ export class RemoteMirrorService {
       // That is a different history under the same id, so stop and say so
       // rather than silently overwriting what the user already read.
       if (this.#detectDivergence(runtime, snapshot)) {
-        await this.#saveCritical()
         return
       }
-      // What this pass can persist, read before the replay. An idle mirror polls
-      // about every 1.5s and almost every pass finds nothing new; writing
-      // mirrors.json for those rewrote the whole catalog — a temp file, a rename
-      // and a fresh `updatedAt` — several times a second, on the same disk the
-      // Session logs live on.
+      // Whether this pass advanced the mirror's position, read before the
+      // replay. The position is memory-only, so a pass that advances it writes
+      // nothing: `mirrors.json` holds workspace bindings and test visibility, not
+      // where any Session has got to.
       const lastSeqBefore = runtime.record.lastSeq
       await this.#replaySnapshot(runtime, snapshot)
       // The remote answered: the ladder, the streak and the reported failure are
@@ -7591,9 +7588,6 @@ export class RemoteMirrorService {
       this.#settleColdRemote(runtime, snapshot)
       if (runtime.record.lastSeq !== lastSeqBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
-        // With the runtime, so a refusal both lands in the failure ladder below and
-        // tells `#detectDivergence` that this position may not be on disk.
-        await this.#saveCritical(runtime)
       }
       if (snapshot.live && !runtime.stopped) {
         this.#startStream(runtime)
@@ -7685,22 +7679,9 @@ export class RemoteMirrorService {
     // window legitimately starts early but still ends past `lastSeq`.
     const tail = snapshot.events.at(-1)?.seq ?? snapshot.cursor - 1
     if (last > 0 && snapshot.cursor < last && tail < last - 1) {
-      // A record this side could not write is a record this side cannot trust as
-      // evidence about the remote. Declaring divergence is irreversible — it
-      // stops the stream, latches `diverged`, and writes a hole into the
-      // transcript — so it waits for one successful write. If the remote really
-      // did move backwards, the next pass that persists cleanly reaches this
-      // branch with the flag clear and declares it then; the cost of waiting is
-      // one more poll, and the cost of being wrong is a Session that has to be
-      // re-added by hand.
-      if (runtime.persistDegraded) {
-        this.#log.debug(
-          'dsh-waypoint: %s looks diverged but the mirror record is not persisted; not stopping it on evidence '
-            + 'from a file this side could not write',
-          runtime.record.remoteSessionId,
-        )
-        return false
-      }
+      // The floor is this runtime's own in-memory position, which was never read
+      // back from disk; a snapshot cursor behind it is therefore evidence about
+      // the remote log rather than about a write this side may have lost.
       runtime.diverged = { reason: `remote cursor ${String(snapshot.cursor)} is behind mirror ${String(last)}` }
       this.#haltRuntime(runtime, true)
       this.#log.warn(
@@ -8177,12 +8158,6 @@ export class RemoteMirrorService {
         if (outcome !== 'duplicate') {
           runtime.record.updatedAt = this.#clock.stamp()
         }
-        // Advisory, not critical: this write is an optimisation of what the poll
-        // loop makes durable anyway, and letting it throw would end the whole
-        // stream. A full disk would then stop both arrival paths at once — this
-        // `await` sits inside the `try` below, whose `catch` logs and returns — and
-        // the mirror would freeze on its last event with nothing to resume it.
-        await this.#saveAdvisory(runtime)
       }
     } catch (error) {
       if (signal.aborted || runtime.stopped || this.#disposed) return
@@ -8925,7 +8900,7 @@ export class RemoteMirrorService {
   // `MirrorReplayWindows` stores both files; this section decides what is loaded
   // into `#state`, when a record is refused, and which projections are retired.
   //
-  // Entry points: #load, #saveCritical, #saveAdvisory
+  // Entry points: #load, #saveCritical
   // ==========================================================================
 
   /**
@@ -9050,91 +9025,29 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Persist the record file and let a failure reach the caller.
+   * Persist the workspace-binding record file and let a failure reach the caller.
    *
-   * `mirrors.json` is the only durable statement of where each mirror has got to,
-   * so a caller that is about to act on that answer — a mount, a workspace
-   * reconciliation, a retirement — has to know whether the write landed. A
-   * swallowed failure here is a record that says one position while the transcript
-   * shows another, which every later reader treats as authoritative.
-   *
-   * `#followStream` deliberately does **not** call this; see
-   * {@link #saveAdvisory} for why, and for what it does instead.
-   *
-   * @param runtime - the mirror this write is about, when the caller knows it. A
-   *   write that lands is what clears {@link MirrorRuntime.persistDegraded} and one
-   *   that fails is what sets it, and only a caller holding a runtime can say whose
-   *   fault it was. The failure is still rethrown: a critical caller asked to know.
+   * `mirrors.json` holds workspace bindings and test visibility, not Session
+   * progress: position, mapping and history live with a mounted runtime and are
+   * rebuilt from the remote snapshot. Callers that change a binding — a mount, a
+   * workspace reconciliation, a retirement — still need to know whether that
+   * write landed, so its failure is rethrown here. The event path never writes
+   * the record at all.
    */
-  async #saveCritical(runtime?: MirrorRuntime): Promise<void> {
-    try {
-      await this.#persistRecordFile()
-    } catch (error) {
-      if (runtime !== undefined) this.#notePersistenceFailure(runtime, error)
-      throw error
-    }
-    if (runtime !== undefined) runtime.persistDegraded = false
-  }
-
-  /**
-   * Persist the record file, treating a failure as a warning.
-   *
-   * The one caller is the live stream, which writes once per remote event. That
-   * write is an optimisation — the poll loop writes the same records and is what
-   * makes them durable — so a failure here must not end the SSE loop: letting an
-   * `ENOSPC` out of the record write would escape `#followStream`'s `try`, whose
-   * `catch` only logs before returning. A full disk would then stop both arrival
-   * paths at once and leave the mirror sitting silently on the last event it had,
-   * with one warn line and no recovery: nothing restarts a finished stream until
-   * a later mount.
-   *
-   * So a failure here is recorded as {@link MirrorRuntime.persistDegraded} and the
-   * stream keeps following. `#poll` reads that flag and refuses to let a
-   * persistence fault read as the remote log moving backwards — a divergence it
-   * cannot distinguish otherwise, since a `mirrors.json` that stopped being
-   * written looks exactly like a record that is behind.
-   */
-  async #saveAdvisory(runtime: MirrorRuntime): Promise<void> {
-    try {
-      await this.#persistRecordFile()
-      runtime.persistDegraded = false
-    } catch (error) {
-      this.#notePersistenceFailure(runtime, error)
-    }
+  async #saveCritical(): Promise<void> {
+    await this.#persistRecordFile()
   }
 
   /**
    * Write the current record document through its owner, unless this service
    * refused to rebuild over an unusable record.
    *
-   * Both save paths share this write, while they keep their own failure policy:
-   * critical callers need the outcome, the stream treats it as advisory. When a
-   * rebuild is refused the owner is not called at all; the write is a no-op so
-   * callers keep their normal success bookkeeping.
+   * When a rebuild is refused the owner is not called at all; the write is a no-op
+   * so callers keep their normal success bookkeeping.
    */
   async #persistRecordFile(): Promise<void> {
     if (this.#refuseRebuild) return
     await this.#replayWindows.write(this.#document)
-  }
-
-  /**
-   * Remember that persistence is failing for one mirror, and say so once.
-   *
-   * Reported per runtime rather than per process because that is the granularity
-   * `#poll` needs: the flag is what tells it a write fault is its own problem and
-   * not the remote's, and a mirror that mounted after the disk was fixed should
-   * not inherit the previous one's warning.
-   */
-  #notePersistenceFailure(runtime: MirrorRuntime, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error)
-    if (runtime.persistDegraded) return
-    runtime.persistDegraded = true
-    this.#log.warn(
-      'dsh-waypoint: could not write the mirror record (%s); following %s continues, and the next successful '
-        + 'write clears this',
-      message,
-      runtime.record.remoteSessionId,
-    )
   }
 
 }

@@ -219,7 +219,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 4. **Prompts, questions and approvals** —— `#sendPrompt`、`prompt`、`cancel`
 5. **Mounting and reconciliation** —— `#ensureWorkspace`、`#ensureMirrorOnce`
 6. **Event replay and streaming** —— `#poll`、`#followStream`、`#appendEvent`
-7. **Durable record** —— `#load`、`#saveCritical`、`#saveAdvisory`
+7. **Durable record** —— `#load`、`#saveCritical`（只写工作区绑定与测试可见性；事件回放和轮询不写记录文件）
 
 模块注释指向横幅而不是重复那份清单，所以两者不会漂移。这在代码上是纯加法：没有成员移动、没有行为改变、没有引入新抽象。
 
