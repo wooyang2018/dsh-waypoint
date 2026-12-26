@@ -65,18 +65,69 @@ export interface Config {
   readonly approvalTimeoutMs?: number
 }
 
+/** Defaults the loader schema and `resolveConfig` must agree on. */
+export const CONFIG_DEFAULTS = {
+  stateFile: '',
+  token: '',
+  loopbackOnly: true,
+  defaultSnapshotEvents: 500,
+  maxSnapshotEvents: 2_000,
+  heartbeatMs: 15_000,
+  gitCommand: 'git',
+  questionTimeoutMs: 0,
+  terminalIdleTimeoutMs: 1_800_000,
+  approvalTimeoutMs: 0,
+} as const
+
+/** Numeric keys whose values are bounded; one authority for schema and resolveConfig. */
+type NumericConfigKey =
+  | 'defaultSnapshotEvents'
+  | 'maxSnapshotEvents'
+  | 'heartbeatMs'
+  | 'questionTimeoutMs'
+  | 'terminalIdleTimeoutMs'
+  | 'approvalTimeoutMs'
+
+/** Inclusive numeric ranges shared by the loader schema and `resolveConfig`. */
+export const CONFIG_BOUNDS = {
+  defaultSnapshotEvents: { min: 1, max: 10_000 },
+  maxSnapshotEvents: { min: 1, max: 10_000 },
+  heartbeatMs: { min: 1_000, max: 300_000 },
+  questionTimeoutMs: { min: 0, max: 86_400_000 },
+  terminalIdleTimeoutMs: { min: 0, max: 86_400_000 },
+  approvalTimeoutMs: { min: 0, max: 86_400_000 },
+} as const satisfies Record<NumericConfigKey, { readonly min: number; readonly max: number }>
+
 /** Schema validated by the Cordis Loader. */
 export const Config: z<Config> = z.object({
-  stateFile: z.string().default(''),
-  token: z.string().default(''),
-  loopbackOnly: z.boolean().default(true),
-  defaultSnapshotEvents: z.number().min(1).max(10_000).default(500),
-  maxSnapshotEvents: z.number().min(1).max(10_000).default(2_000),
-  heartbeatMs: z.number().min(1_000).max(300_000).default(15_000),
-  gitCommand: z.string().default('git'),
-  questionTimeoutMs: z.number().min(0).max(86_400_000).default(0),
-  terminalIdleTimeoutMs: z.number().min(0).max(86_400_000).default(1_800_000),
-  approvalTimeoutMs: z.number().min(0).max(86_400_000).default(0),
+  stateFile: z.string().default(CONFIG_DEFAULTS.stateFile),
+  token: z.string().default(CONFIG_DEFAULTS.token),
+  loopbackOnly: z.boolean().default(CONFIG_DEFAULTS.loopbackOnly),
+  defaultSnapshotEvents: z.number()
+    .min(CONFIG_BOUNDS.defaultSnapshotEvents.min)
+    .max(CONFIG_BOUNDS.defaultSnapshotEvents.max)
+    .default(CONFIG_DEFAULTS.defaultSnapshotEvents),
+  maxSnapshotEvents: z.number()
+    .min(CONFIG_BOUNDS.maxSnapshotEvents.min)
+    .max(CONFIG_BOUNDS.maxSnapshotEvents.max)
+    .default(CONFIG_DEFAULTS.maxSnapshotEvents),
+  heartbeatMs: z.number()
+    .min(CONFIG_BOUNDS.heartbeatMs.min)
+    .max(CONFIG_BOUNDS.heartbeatMs.max)
+    .default(CONFIG_DEFAULTS.heartbeatMs),
+  gitCommand: z.string().default(CONFIG_DEFAULTS.gitCommand),
+  questionTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.questionTimeoutMs.min)
+    .max(CONFIG_BOUNDS.questionTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.questionTimeoutMs),
+  terminalIdleTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.terminalIdleTimeoutMs.min)
+    .max(CONFIG_BOUNDS.terminalIdleTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.terminalIdleTimeoutMs),
+  approvalTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.approvalTimeoutMs.min)
+    .max(CONFIG_BOUNDS.approvalTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.approvalTimeoutMs),
 })
 
 /** Config with every default materialized. */
@@ -122,24 +173,49 @@ export function stateDirectory(stateFile: string): string {
 
 /** Materialize defaults and resolve the state file. */
 export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
-  const maxSnapshotEvents = config.maxSnapshotEvents ?? 2_000
-  const defaultSnapshotEvents = Math.min(config.defaultSnapshotEvents ?? 500, maxSnapshotEvents)
+  const maxSnapshotEvents = boundedNumber('maxSnapshotEvents', config.maxSnapshotEvents, CONFIG_DEFAULTS.maxSnapshotEvents)
+  const defaultSnapshotEvents = Math.min(
+    boundedNumber('defaultSnapshotEvents', config.defaultSnapshotEvents, CONFIG_DEFAULTS.defaultSnapshotEvents),
+    maxSnapshotEvents,
+  )
   return {
-    stateFile: resolveUserPath(config.stateFile ?? '', resolveDshHome(env)),
-    token: (config.token ?? '').trim(),
-    loopbackOnly: config.loopbackOnly ?? true,
+    stateFile: resolveUserPath(config.stateFile ?? CONFIG_DEFAULTS.stateFile, resolveDshHome(env)),
+    token: (config.token ?? CONFIG_DEFAULTS.token).trim(),
+    loopbackOnly: config.loopbackOnly ?? CONFIG_DEFAULTS.loopbackOnly,
     defaultSnapshotEvents,
     maxSnapshotEvents,
-    heartbeatMs: config.heartbeatMs ?? 15_000,
-    gitCommand: normalizeGitCommand(config.gitCommand),
-    questionTimeoutMs: config.questionTimeoutMs ?? 0,
-    terminalIdleTimeoutMs: config.terminalIdleTimeoutMs ?? 1_800_000,
-    approvalTimeoutMs: config.approvalTimeoutMs ?? 0,
+    heartbeatMs: boundedNumber('heartbeatMs', config.heartbeatMs, CONFIG_DEFAULTS.heartbeatMs),
+    gitCommand: normalizeGitCommand(config.gitCommand ?? CONFIG_DEFAULTS.gitCommand),
+    questionTimeoutMs: boundedNumber(
+      'questionTimeoutMs',
+      config.questionTimeoutMs,
+      CONFIG_DEFAULTS.questionTimeoutMs,
+    ),
+    terminalIdleTimeoutMs: boundedNumber(
+      'terminalIdleTimeoutMs',
+      config.terminalIdleTimeoutMs,
+      CONFIG_DEFAULTS.terminalIdleTimeoutMs,
+    ),
+    approvalTimeoutMs: boundedNumber(
+      'approvalTimeoutMs',
+      config.approvalTimeoutMs,
+      CONFIG_DEFAULTS.approvalTimeoutMs,
+    ),
   }
 }
 
 /** Trim the configured Git executable, falling back to the PATH name. */
-function normalizeGitCommand(value: string | undefined): string {
-  const trimmed = (value ?? '').trim()
-  return trimmed === '' ? 'git' : trimmed
+function normalizeGitCommand(value: string): string {
+  const trimmed = value.trim()
+  return trimmed === '' ? CONFIG_DEFAULTS.gitCommand : trimmed
+}
+
+/** Validate one numeric option against the same bounds its schema entry uses. */
+function boundedNumber(key: NumericConfigKey, value: unknown, fallback: number): number {
+  if (value === undefined || value === null) return fallback
+  const { min, max } = CONFIG_BOUNDS[key]
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`invalid ${key}: ${String(value)} (expected a number between ${min} and ${max})`)
+  }
+  return value
 }

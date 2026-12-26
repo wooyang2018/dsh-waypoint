@@ -14,7 +14,14 @@ import {
   parseBearer,
   tokensEqual,
 } from '../src/auth.ts'
-import { resolveConfig, resolveDshHome, resolveUserPath } from '../src/config.ts'
+import {
+  CONFIG_BOUNDS,
+  CONFIG_DEFAULTS,
+  Config as RemoteAgentConfig,
+  resolveConfig,
+  resolveDshHome,
+  resolveUserPath,
+} from '../src/config.ts'
 import {
   findWorkspaceId,
   projectSession,
@@ -96,6 +103,43 @@ describe('config', () => {
     const resolved = resolveConfig({ defaultSnapshotEvents: 9_000, maxSnapshotEvents: 100 })
     assert.equal(resolved.defaultSnapshotEvents, 100)
     assert.equal(resolved.maxSnapshotEvents, 100)
+  })
+
+  it('keeps the loader schema and resolveConfig on one set of defaults', () => {
+    const fromSchema = RemoteAgentConfig({} as never) as unknown as Record<string, unknown>
+    const fromResolver = resolveConfig({}) as unknown as Record<string, unknown>
+    for (const key of Object.keys(CONFIG_DEFAULTS) as Array<keyof typeof CONFIG_DEFAULTS>) {
+      assert.equal(fromSchema[key], CONFIG_DEFAULTS[key], `schema default of ${key}`)
+      const expected = key === 'stateFile'
+        ? resolveUserPath(CONFIG_DEFAULTS.stateFile, resolveDshHome())
+        : CONFIG_DEFAULTS[key]
+      assert.equal(fromResolver[key], expected, `resolveConfig default of ${key}`)
+    }
+  })
+
+  it('rejects every numeric option outside its shared range or when non-numeric', () => {
+    for (const [key, { min, max }] of Object.entries(CONFIG_BOUNDS)) {
+      for (const bad of [min - 1, max + 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '1500']) {
+        assert.throws(
+          () => resolveConfig({ [key]: bad } as never),
+          new RegExp(`invalid ${key}`),
+          `${key}=${String(bad)} must be refused`,
+        )
+      }
+      for (const good of [min, max, (min + max) / 2]) {
+        const resolved = resolveConfig({ [key]: good } as never) as unknown as Record<string, unknown>
+        const expected = key === 'defaultSnapshotEvents' ? Math.min(good, CONFIG_DEFAULTS.maxSnapshotEvents) : good
+        assert.equal(resolved[key], expected, `${key}=${String(good)} must be accepted`)
+      }
+      for (const absent of [undefined, null]) {
+        const resolved = resolveConfig({ [key]: absent } as never) as unknown as Record<string, unknown>
+        assert.equal(
+          resolved[key],
+          CONFIG_DEFAULTS[key as keyof typeof CONFIG_DEFAULTS],
+          `${key}=${String(absent)} falls back to its default`,
+        )
+      }
+    }
   })
 })
 
