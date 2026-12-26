@@ -470,7 +470,7 @@ install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the r
 | Remote terminal opens a local shell | Expected for local Sessions; remote Sessions use `Remote · <dir>` terminals. If a *mirrored* Session gets a local shell, an agent older than the terminal contract is connected — reinstall it |
 | The host stops reconnecting after a remote restart | Automatic reconnects stop once one outage has lasted `reconnectWindowMs` (default two minutes), which is sized for a reboot plus a cold start. The host then shows **Waiting for host** and a slow probe keeps watching it, so it reconnects on its own when it comes back; **Connect** retries at once, and `reconnectWindowMs` (`0` = never stop) is the setting to raise on a host whose restarts are slower than that |
 | Remote workspace not in the sidebar | **Settings → Remote development** shows the row's state: **Removed here** → `⋯` → **Restore mirror**; **Pending** → **Sync to this machine** |
-| Remote agent port jumps around or the host keeps disconnecting | Two `dsh web` processes are writing the same `agent.json`. Run one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. [docs/usage/operations.md](docs/usage/operations.md) has the cleanup order that does not wedge the host |
+| Remote agent port jumps around or the host keeps disconnecting | Two `dsh web` processes are writing the same `agent.json`. Run one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. See the troubleshooting table in [docs/usage/operations.md](docs/usage/operations.md) |
 | `dsh` not found in your own shell after installing | The install log printed the `export PATH=…` line to add to your shell startup. The installer does not edit those files itself |
 
 Remote logs: `journalctl --user -u dsh-waypoint-agent -f` or `$DSH_HOME/waypoint-agent/web.log`. The full
@@ -512,7 +512,7 @@ look.
 - [Getting started](docs/usage/getting-started.md) — install the plugin, add a host, create a workspace, send
   the first prompt
 - [Operations guide](docs/usage/operations.md) — the operator's steps: add a host, add a workspace, use a
-  mirrored Session, preview a dev server, update, clear a stale process, and the troubleshooting table
+  mirrored Session, preview a dev server, update, and the troubleshooting table
 - [Configuration reference](docs/usage/configuration.md) — every local plugin and remote agent key with its
   default, what it does, and when to change it
 - [Security](docs/usage/security.md) — the threat model, where credentials land, host keys, and the hardening

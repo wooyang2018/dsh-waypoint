@@ -6,14 +6,14 @@
 
 ## 本页导航
 
-运维手册。**先跑通，再排障**：§1–§5 是你每天走的路，§9–§13 是偶尔才需要的那几次。
+运维手册。**先跑通，再排障**：§1–§8 是你每天走的路，§9–§10 是偶尔才需要的那几次，§11 是出事了再看。
 
 | 阶段 | 节 |
 |---|---|
 | 装起来 | [§1 安装本地插件](#1-安装本地插件) · [§2 加一台主机](#2-加一台主机) · [§3 加一个工作区](#3-加一个工作区本地或远端) |
 | 用起来 | [§4 普通对话界面](#4-使用普通的对话界面) · [§5 预览远端 dev server](#5-预览远端-dev-server) · [§7 模型的凭据落点](#7-模型的凭据落点) · [§8 镜像的原生规则](#8-镜像的原生规则) |
-| 出事了 | [§12 故障排查](#12-故障排查)——按症状查表，日志位置在那一节末尾 |
-| 偶尔才动 | [§6 测试可见性](#6-测试与-ci-的工作区可见性) · [§9 手动安装器](#9-手动安装器仅调试) · [§10 更新](#10-更新) · [§11 清理残留进程](#11-清理残留进程) |
+| 出事了 | [§11 故障排查](#11-故障排查)——按症状查表，日志位置在那一节末尾 |
+| 偶尔才动 | [§6 测试可见性](#6-测试与-ci-的工作区可见性) · [§9 手动安装器](#9-手动安装器仅调试) · [§10 更新](#10-更新) |
 
 ## 1. 安装本地插件
 
@@ -278,42 +278,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 因为 `dsh` 活在 npm 全局前缀里，任何替换它的动作都在下一次重启时生效：一次手动的 `npm i -g @deepseek-ai/dsh@…` 会让那个版本一直跑到下一次 provision 重新钉住目标版本。
 - 远端重启若改变了端口，隧道会断，插件会重连并自己重跑发现；**Restart remote DSH** 或 **Reinstall remote agent** 可随时做同样的事。
 
-## 11. 清理残留进程
-
-一台主机可能为一个 `DSH_HOME` 留下不止一个 `dsh web`：更早的安装留下一个 `nohup` 子进程、一个残留的 systemd 单元还挨着当前单元，或一次被杀掉的安装从没记下 pid。那些进程每一个都会写 `$DSH_HOME/waypoint-agent/agent.json`，所以清理顺序比 kill 本身更要紧。
-
-**先停拥有者，再清状态。绝不反过来。**
-
-1. 停监督那个进程的东西，而不是进程：
-
-   ```sh
-   systemctl --user disable --now dsh-waypoint-agent.service
-   ```
-
-   `disable --now` 是刻意的：单独的 `stop` 会把单元留在 `default.target.wants` 里，下次登录它又回来。带 `Restart=always` 的单元会在几秒内用单元自己的环境重启一个被 kill 的进程——所以 kill 一个被监督的进程什么都不改，只多一次状态写入。
-
-2. `nohup` 部署，停当前安装记下的那个 pid：
-
-   ```sh
-   kill "$(cat "$DSH_HOME/waypoint-agent/web.pid")"
-   ```
-
-   那个文件指名这次安装启动的进程。用 `pkill -f "dsh web"` 则匹配机器上每一个 DSH host——其他账户、其他 profile，以及你本想留着的那个。
-
-3. 要料到被停的进程可能在共享的 `agent.json` 写下 `{"port": null, "stoppedAt": …}`。插件把它读成 `agent/stopped`（不是「这台主机没装过」），连接会去**重启**而不是重装，所以主机仍会自愈；真正让它看起来已宕机的是残留的第二条进程重写那个文件，见 [connection.md](../internals/connection.md) §2 与 §6。
-
-4. 继续之前核实一个 home 一个进程：
-
-   ```sh
-   pgrep -af "dsh web"                              # 每个 DSH_HOME 一行
-   cat "$DSH_HOME/waypoint-agent/agent.json"        # pid 活着、端口在听、没有 stoppedAt
-   curl -s -H "authorization: Bearer $TOKEN" \
-     "http://127.0.0.1:$PORT/dsh-waypoint-agent/api/v1/health"
-   ```
-
-   `doctor` 会把同样的进程数报成 `dsh_web_processes`。
-
-## 12. 故障排查
+## 11. 故障排查
 
 | 症状 | 可能原因 | 动作 |
 |---|---|---|
@@ -327,7 +292,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 安装失败并点名 npm 全局前缀、pnpm 或 `dsh` 的版本 | npm 写不进前缀、无法替换已有的 corepack 链接、或安装后的 `dsh -V` 不符（原先的 `prefix-unreadable`、`dsh-missing`、`pnpm-missing`、`overlay-write-failed` 均已并入通用码 24，具体原因见 stderr） | 按 stderr 点名的那一项处理：设置 `remoteGlobalPrefix` 到本账户可写的空目录、先 `corepack prepare` 或仅在别的项目不依赖 corepack 时删掉链接、或检查 Node.js 版本与 `$DSH_HOME/waypoint-agent` 的写权限；修好后**重试或重装** |
 | 重启或切模型以 `runtime-missing` 失败 | 全局前缀里的 `dsh` 不见了，只有重装才能启动 host | 点 **Reinstall remote agent**。模型来源切换自己会回落到一次完整 provision |
 | 安装一直不结束，且没有安装器错误 | SSH 认证是交互式的，或远端缺 Node/npm | `ssh -o BatchMode=yes host true`；跑 `doctor`；看卡片 |
-| 安装以 `install/failed` 失败，stderr 说无法切换部署或前一个部署没有停 | 请求从 `systemd` 切换到 `nohup`（或反向）时旧进程不肯停，安装器拒绝再起第二个 `dsh web` | 先按 §11 停掉旧监督路径（`systemctl --user disable --now …` 或 `web.pid`），确认没有残留 `dsh web` 后重试 |
+| 安装以 `install/failed` 失败，stderr 说无法切换部署或前一个部署没有停 | 请求从 `systemd` 切换到 `nohup`（或反向）时旧进程不肯停，安装器拒绝再起第二个 `dsh web` | 先停掉旧监督路径（`systemctl --user disable --now dsh-waypoint-agent.service`，或 kill `$DSH_HOME/waypoint-agent/web.pid` 里的进程），确认没有残留 `dsh web` 后重试 |
 | `remote agent state file was not found` | Auto-deploy 被关，或远端启动失败 | 点 **Reinstall remote agent**；查 `$DSH_HOME/waypoint-agent/web.log` |
 | `does not accept POST` | 远端 agent 比本地插件老 | 点 **Reinstall remote agent** |
 | 远端工作区不在侧栏 | 要么从没添加过，要么远端注册已被删除，要么镜像行在本地被移除了（那次移除是粘性的） | 打开 **设置 → 远程开发** 看该行的点：**Removed here** 表示 `⋯` → **Restore mirror**；**Pending** 表示 **Sync to this machine**。列表里连这一行都没有而远端注册也已不存在时，先在远端重新注册该工作区，下一趟同步会自动镜像。主机留在所有工作区之外的会话完全不被镜像 |
@@ -344,7 +309,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 操作者自己的 shell 里找不到 `dsh` | 全局前缀不在那个 shell 的 `PATH` 上 | 自己把安装日志打印的 `export PATH=…` 那行加进该 shell 的启动文件；安装器从不编辑它们 |
 | 切 Node.js 版本后远端 DSH 停止启动 | nvm/Volta 挪了全局前缀，单元里烘死的 `dsh` 路径没了 | 点 **Reinstall remote agent**；`doctor` 显示 `global_dsh` 与 `login_path_has_dsh` |
 | 打开远端 Web UI 时提示远端没有发布 Web UI 启动链接 | 远端 DSH 没有通过 `webserver/entry-url` 发布启动令牌 URL，或远端 agent 版本与本构建不同 | 让连接流程重装版本不同的 agent；手动维护的主机需自己更新。插件不会打开远端登录页 |
-| agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态；§11 有那个不会把主机卡住的顺序 |
+| agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
 | 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。告警按路径记录；把那个目录作为工作区打开一次（表里随即点名它的主机）再试。判定规则在 `mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释里。 |
 

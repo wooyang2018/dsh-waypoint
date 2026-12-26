@@ -1,6 +1,6 @@
 # 安全模型与加固清单
 
-这页写给安全审计者与负责部署的运维，回答一个问题：这套插件的信任边界到底画在哪，以及为了守住它必须做到哪几条。操作步骤不在这页——加主机、重装 agent、清进程见 [operations.md](operations.md)；协议侧的攻击面清单见 [protocol.md](../internals/protocol.md) 的"安全说明"一节。
+这页写给安全审计者与负责部署的运维，回答一个问题：这套插件的信任边界到底画在哪，以及为了守住它必须做到哪几条。操作步骤不在这页——加主机、重装 agent 见 [operations.md](operations.md)；协议侧的攻击面清单见 [protocol.md](../internals/protocol.md) 的"安全说明"一节。
 
 ## 1. 谁以什么权限运行
 
