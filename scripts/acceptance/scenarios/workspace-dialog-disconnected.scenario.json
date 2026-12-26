@@ -1,0 +1,280 @@
+{
+  "id": "workspace-dialog-disconnected",
+  "title": "After a connected host is disconnected at runtime, the sidebar + opens the create dialog with no host destination and ends in Connect a remote host…",
+  "requires": {
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "reconnect": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-dialog-disconnected/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-dialog-disconnected/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "添加工作区",
+          "Add workspace"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "添加工作区",
+          "Add workspace"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.attr",
+      "args": {
+        "role": "dialog",
+        "attr": "aria-label"
+      },
+      "expect": {
+        "value": {
+          "matches": "工作区|workspace"
+        }
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-select"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-destination-item:has-text(\"$target\")",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "管理远端主机…",
+          "Manage remote hosts…"
+        ],
+        "timeoutMs": 15000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-button:not(.dshwp-workspace-add-dialog-primary)"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 1000
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "host.disconnect"
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": false,
+        "disconnected": true,
+        "forwardCount": 0
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "添加工作区",
+          "Add workspace"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "dialog"
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "添加工作区",
+          "Add workspace"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.attr",
+      "args": {
+        "role": "dialog",
+        "attr": "aria-label"
+      },
+      "expect": {
+        "value": {
+          "matches": "工作区|workspace"
+        }
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-select"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-destination-item",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-destination-item:has-text(\"$target\")"
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "连接远端主机…",
+          "Connect a remote host…"
+        ],
+        "timeoutMs": 15000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "workspace-dialog-disconnected"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-workspace-add-dialog-button:not(.dshwp-workspace-add-dialog-primary)"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 1000
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "host.connect"
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true,
+        "disconnected": false
+      }
+    }
+  ]
+}

@@ -291,3 +291,66 @@ test('scenarios do not hard-code a DSH release they were written against', () =>
       + pinned.join('; '),
   )
 })
+
+/**
+ * Scenario rows of the `已有的场景` table in `acceptance.md`, keyed by id.
+ *
+ * Only that `##` section is read: other tables in the page mention scenario names
+ * in prose, and `open-items.md` keeps the coverage ledger separately. Each row is
+ * ``| `id` | `driver` | ... |``; the driver is what a reader is told will run it.
+ *
+ * @returns {{ rows: Map<string, string>, duplicates: string[] }} Documented driver by id.
+ */
+function documentedScenarioDrivers() {
+  const path = resolve(import.meta.dirname, '..', '..', 'docs', 'contributing', 'acceptance.md')
+  const text = readFileSync(path, 'utf8')
+  const opening = text.indexOf('## 已有的场景')
+  assert.notEqual(opening, -1, 'acceptance.md no longer has the `## 已有的场景` section')
+  const nextSection = text.indexOf('\n## ', opening + 1)
+  const section = nextSection === -1 ? text.slice(opening) : text.slice(opening, nextSection)
+  /** @type {Map<string, string>} */
+  const rows = new Map()
+  /** @type {string[]} */
+  const duplicates = []
+  for (const match of section.matchAll(/^\|\s*`([a-z0-9-]+)`\s*\|\s*`([a-z]+)`\s*\|/gmu)) {
+    const id = /** @type {string} */ (match[1])
+    const driver = /** @type {string} */ (match[2])
+    if (rows.has(id)) duplicates.push(id)
+    rows.set(id, driver)
+  }
+  return { rows, duplicates }
+}
+
+test('every scenario on disk has one row in the acceptance.md scenario table, with its real driver', () => {
+  // The table is what a reader trusts when deciding which behaviours a run proves.
+  // It drifted silently before: `web-carriers` ran but had no row, and three
+  // scenarios declared `host` while the table claimed `ui`.
+  const { rows, duplicates } = documentedScenarioDrivers()
+  /** @type {Record<string, string>} */
+  const actual = {}
+  for (const path of scenarioFiles()) {
+    const name = path.split(/[\\/]/u).at(-1) ?? path
+    /** @type {{ id?: unknown, requires?: { driver?: unknown } }} */
+    const scenario = JSON.parse(readFileSync(path, 'utf8'))
+    const id = String(scenario.id ?? name)
+    const driver = typeof scenario.requires?.driver === 'string' ? scenario.requires.driver : 'agent'
+    actual[id] = driver
+  }
+  /** @type {string[]} */
+  const problems = []
+  for (const duplicate of duplicates) problems.push(`duplicate row: ${duplicate}`)
+  for (const [id, driver] of Object.entries(actual)) {
+    const documented = rows.get(id)
+    if (documented === undefined) problems.push(`missing row: ${id} (${driver})`)
+    else if (documented !== driver) problems.push(`driver mismatch: ${id} is ${driver}, the table says ${documented}`)
+  }
+  for (const id of rows.keys()) {
+    if (actual[id] === undefined) problems.push(`row names no scenario file: ${id}`)
+  }
+  assert.deepEqual(
+    problems,
+    [],
+    `docs/contributing/acceptance.md#已有的场景 disagrees with scripts/acceptance/scenarios: ${problems.join('; ')}. `
+      + 'Update the table row (or the scenario and its lock) in the same change.',
+  )
+})

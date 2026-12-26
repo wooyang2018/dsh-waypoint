@@ -126,6 +126,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `host-disconnect` | `ui` | 点 **断开**：`state` 报 `connected: false` / `forwardCount: 0`；再点 **连接**：回到 `connected`，远端 agent 仍活着 |
 | `harness-smoke` | `ui` | 这一轮新增的 verb 在真主机上答得出来：`state.view`、`ui.count`、`ui.attr` 各自给出卡片与对话框需要的观测 |
 | `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有已连接主机时侧栏 `+` 仍打开创建对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
+| `workspace-dialog-disconnected` | `ui` | 先有已连接主机并在目的地列表里看见它，再经 `host.disconnect` 真实断开：点 `+` 仍打开创建对话框，已断开的主机不在目的地列表里，末行是 **Connect a remote host…**，取消后对话框数为零；`host.connect` 后主机回到 `connected`。场景跑在自己的 `/tmp/waypoint-dialog-disconnected` 一次性远端 home 上（`autoProvision` 自建当前构建的 agent，结束后回收） |
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected`。**它跑在自己的一次性远端 home 上**（`remoteDshHome` 指到 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署）：每台可达测试主机上的生产 `~/.dsh` 都由一个桌面客户端管着，它在故障杀掉 agent 之后立刻按自己的 bundle 重连，故障场景在那上面测不了重启 |
 | `host-restart-graceful` | `host` | 同一个恢复走**优雅停机**这条路：`SIGTERM` 让 agent 写下 `port: null` / `stoppedAt` 的退出注记，插件把它读成 `agent/stopped` 并**重启**远端，而不是当成没装过而重装。`agentVersionUnchanged` 与 `pidChanged` 一起断言：进程换了、构建没换。同样跑在自己的一次性 home 上 |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
@@ -146,15 +147,16 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-row-rename` | `ui` | 行菜单 **重命名** → 对话框 → 确认，然后断言 `session.snapshot.title` 等于新标题——那个事件只存在于**远端**日志，所以它证明重命名被转发而不是本地写 |
 | `session-unarchive` | `ui` | `Ctrl+Alt+A` 归档后远端列表把它移进归档集合，本地影子被删除、侧栏行消失；随后用 `session.remote-unarchive` 经远端自己的 API 取消归档（等同于在远端 Web UI 操作），下一趟同步从远端快照新建影子，侧栏行重新出现。每一步都用 `session.list` 的 `until` 等写入落地。**轮次必须已结束**（等 `turn/end`，不只是 `user/message`）：一个正在运行的会话按归档不会归档，主机会留着它 |
 | `session-stop` | `ui` | 发一条长任务 → 点 **停止** → 远端日志出现 `turn/end`、`promptCount` 为 1、错误元素数为 0——即输入框回到空闲而不是卡在 running |
-| `session-multiturn` | `ui` | 连发两条提示，`session.snapshot.promptCount` 恰好 2：既不是 0（没发出去）也不是 3/4（乐观回声重复） |
-| `session-goal-counts` | `ui` | `/goal` 之后，转写里的 goal 续轮数**不少于**最后一次 `goal/change` 声称的轮次数（`goalRoundsShort: false`），且确实收到了轮次（`goalRounds >= 1`）。断言的是这个**方向**，不是某一轮的具体数字——那由模型决定。`goalRoundsStarted` 取自最后一次 `goal/change`，创建时为 0，所以不能拿它跟累计轮次比 |
-| `session-goal-rounds` | `ui` | 「goal 的自动轮次能到达镜像转写」：日志里有 `goal/change`、有 goal 源的消息、且没有声称超出转写，于是折叠器不会冻结 |
+| `session-multiturn` | `host` | 连发两条提示，`session.snapshot.promptCount` 恰好 2：既不是 0（没发出去）也不是 3/4（乐观回声重复） |
+| `session-goal-counts` | `host` | `/goal` 之后，转写里的 goal 续轮数**不少于**最后一次 `goal/change` 声称的轮次数（`goalRoundsShort: false`），且确实收到了轮次（`goalRounds >= 1`）。断言的是这个**方向**，不是某一轮的具体数字——那由模型决定。`goalRoundsStarted` 取自最后一次 `goal/change`，创建时为 0，所以不能拿它跟累计轮次比 |
+| `session-goal-rounds` | `host` | 「goal 的自动轮次能到达镜像转写」：日志里有 `goal/change`、有 goal 源的消息、且没有声称超出转写，于是折叠器不会冻结 |
 | `session-model-first-turn` | `ui` | 菜单选一个模型、再发一条提示后，日志里有非空的 `model/selection` 且 `promptCount` 增加——菜单选择真的随轮次走了，而不只是一条本地偏好 |
 | `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
 | `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；真实点击经 `ui.popup` 打开本机改写地址 `127.x.y.z:<port>/deep/path` 的页面并读到 `WP-LINK-OK` 正文，同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径；再点同一链接一次，弹窗地址不变（`sameAsPrevious`）且转发数仍是一。Web 载体以占位窗口投递，桌面壳的外部交给 `ui.open-web-ui` 证明 |
 | `blank-promotion` | `ui` | 在工作区行上点 **新建会话** 建的空白会话是**本地**的：远端会话数不变，对话窗格切到新空白；在空白的 composer 里发第一条提示后，远端会话数加一，远端日志里出现那条 `user/message`。场景跑在自己的 `/tmp/waypoint-blank` 一次性 home 上（模型凭据从远端复制到该 home），`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
+| `web-carriers` | `ui` | Web 载体经隔离的 loopback authority 打开远端 Web UI 并保持登录，即使共享的 `127.0.0.1` cookie 罐很大；断言 `carrier: web`、`delivered: window`、`carriesToken`、`dedicatedLoopback`、`loaded` 与 `busySeen`，并与 `desktop-carriers` 成对 |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
 | `new-session-global` | `ui` | 侧栏**全局** New session 落到镜像工作区上，并且保持远端惰性——远端什么都不建 |
 | `new-session-twice` | `ui` | 在工作区行上连点两次「新建会话」后，主机上仍然什么都没有。这一条的可见面就是**惰性本身**，所以它不需要模型 |
@@ -220,7 +222,7 @@ verb 住在五个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 | `ui.keyboard` | 逐字键入（可带回车） | 终端：xterm 只转发真实按键，`fill` 写进它的缓冲区而 PTY 永远收不到，症状读起来像「远端 shell 坏了」 |
 | `remote.write` | 在主机上写一个 fixture 文件 | 断言远端文件面板真的在读**远端**磁盘，而不是本地锚点 |
 
-**要在提示上断言，数 `promptCount`，不是 `userMessageCount`。** 后者数每一条 `user/message` 事件，而 DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6；`promptCount` 按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒），这才是「发了两条提示」的意思。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。两个字段都来自 `session.snapshot`，定义与理由在 [`session-events.mjs`](../../scripts/acceptance/session-events.mjs) 的 `countPrompts`。
+**要在提示上断言，数 `promptCount`，不是 `userMessageCount`。** 后者数每一条 `user/message` 事件，其中包含 DSH 一轮注入的 `<system-reminder>` 用户消息（数量随 DSH 版本变）；`promptCount` 按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒），这才是「发了两条提示」的意思。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。两个字段都来自 `session.snapshot`，定义与理由在 [`session-events.mjs`](../../scripts/acceptance/session-events.mjs) 的 `countPrompts`，注入提醒与真实提示的区分由 `session-events.test.mjs` 的用例钉住。
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
@@ -290,7 +292,6 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 哪些行为今天没有机器证据、各自试过哪些路、以及需要人按步骤确认的那几条，全部搬到 [open-items.md](open-items.md#验收覆盖的缺口) 的「验收覆盖的缺口」一节。这一页只留**怎么跑、怎么读、怎么加一个场景**——那两样东西的寿命不同：「已覆盖什么」每跑一轮都会变，而一条命令不变。
 
-没有自动化路径的行为在 `open-items.md` 维护；这一页只保留怎么跑、怎么读、怎么加一个场景。
 ## 整个套件
 
 ```sh
@@ -302,6 +303,8 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 
 **手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威。`scenarios.lock.json` 为每个场景文件记一个哈希，`scenarios.test.mjs` 用 `scenarioDrift()` 比对三件事：**改过**（哈希变了）、**新增**（lock 里没有）、**删除**（lock 里有而磁盘上没有）。所以加一个场景却忘了 `--update` 会让套件红——但没有任何断言要求「lock 的项数等于磁盘文件数」，那一条是 `scenarioDrift()` 三分法的结果，不是一次独立的计数检查。把数字写死在这句话里，它会在场景增加之后变成一句读起来很像事实的错话——所以这句话不复述这个数字。
 
+同一份测试还核对上面的[已有场景表](#已有的场景)与磁盘：每个 `.scenario.json` 必须有一行，表的 driver 列必须与场景的 `requires.driver`（缺省为 `agent`）一致。新增场景、改了驱动、或删场景时忘了改表，`pnpm test` 就会点名。
+
 每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 
 `--target` 之外的开关：
@@ -312,7 +315,7 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 
 ### 每次运行都跑的检查
 
-有**五项检查不写在任何场景里**：它们是运行本身的性质，不是某个场景的断言。前三项在步骤之前跑，后两项在之后；前两项不需要主机，所以连 `agent` 驱动的运行也会跑它们。`package.agent-build` 的唯一例外是声明了 `autoProvision` 且预检发现包会被替换：那时它在运行结束后对着这次装好的包判，而不是跳过。
+有**五项检查不写在任何场景里**：它们是运行本身的性质，不是某个场景的断言。`package.clean-archive` 与 `package.fresh-archive` 只读这次构建出的归档，不需要主机，连 `agent` 驱动的运行也会跑它们；`package.agent-build` 读主机上的部署包，`run.identity-stable` 与 `run.process-hygiene` 在步骤之后判。`package.agent-build` 的唯一例外是声明了 `autoProvision` 且预检发现包会被替换：那时它在运行结束后对着这次装好的包判，而不是跳过。每项的实际时机以 `scripts/acceptance/run.mjs` 里的检查名为准。
 
 - **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。
 - **`package.fresh-archive`** —— 归档比全部工作区源码新，各包 `lib/` 不陈旧，且归档里的 agent 就是 `packages/local-plugin/assets/` 当前构建的那一个。`run.mjs` 默认先构建再检查；用 `--no-build` 或 `--plugin-spec` 跳过构建时，这一项仍会判出陈旧或混用的归档。
@@ -351,6 +354,8 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 ### `ui.open-web-ui`：两个载体如何交付同 host handoff
 
 **Open remote Web UI** 解析出隧道 host 上的 handoff 地址，再把它送到载体：浏览器开一个窗口（Playwright 看得见），桌面外壳**拒绝每一个 `window.open`** 并把 http(s) 导航转成 `shell.openExternal`（本进程看不见）。
+
+两边各有一个场景证明自己那一半：`desktop-carriers` 走桌面载体，`web-carriers` 走浏览器载体并覆盖共享 `127.0.0.1` cookie 罐很大时的行为；它们跑在同一对一次性远端目录上，不能并行。
 
 所以这个 verb 断言**每个载体可观测的后果**：`desktop` 要求发出一次带正确 URL 的导航，`web` 要求一个弹窗且**禁止**导航。载体只通过既定的 UI 动作触发，不启动外部浏览器；`desktop` 侧用 CDP 的 `Page.frameRequestedNavigation` 读渲染进程请示的地址，并断言应用本身没有跟过去（`core.carrier`、`core.not-navigated`）。
 

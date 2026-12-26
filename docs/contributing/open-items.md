@@ -28,7 +28,7 @@
 
 ## 验收覆盖的缺口
 
-假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了；本仓库曾用一个已移除的手工 Forge harness 当场找到两个所有假件都放过的缺陷。所以下面每一行都是「今天**没有**机器证据」的行为。
+假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了；真实主机上曾当场找到两个所有假件都放过的缺陷。所以下面每一行都是「今天**没有**机器证据」的行为。
 
 判断标准很窄：不是「麻烦」，而是**这一轮已经把能试的路径都试过并失败**。它回答的是「为什么这个行为还没进套件」，不是「谁该去做」。
 
@@ -36,7 +36,7 @@
 
 ### 覆盖归属：今天谁证明了什么
 
-这张表是上面那些缺口的**反面**：已经进套件的，以及进到哪一半。两者合起来才回答「这个行为今天有没有证据」。表里的场景名都可以在 `scripts/acceptance/scenarios/` 里找到，磁盘上的文件数是唯一权威。
+这张表是上面那些缺口的**反面**：已经进套件的，以及进到哪一半。它只列**曾登记为缺口、后来由场景覆盖**的行为；其余已覆盖场景见 [acceptance.md 的已有场景表](acceptance.md#已有的场景)（那张表与磁盘上的场景文件由 `pnpm test` 核对，这里不重复枚举）。
 
 | 行为 | 覆盖率 | 在哪 |
 |---|---|---|
@@ -48,29 +48,29 @@
 | 空白会话是惰性的：第一条提示之前没有远端会话 | 已覆盖 | `session-lazy` |
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
 | 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖 | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection` |
-| 被远端拒绝的模型选择在镜像会话的选择器里显示本地化提示且不记录 | **已覆盖，`native3` 上实测通过** | `session-model-refused-ui`：先取远端目录，再用 `host.model-source` 把主机切到本地代理（目录变成只含注入的 `acceptance-local` provider），在旧目录仍显示时点一个旧的 provider/model 行；主机拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。场景跑在 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 和 `ACCEPTANCE_LOCAL_MODEL_KEY`（仅用于目录，不发起调用）。触发器文案不动由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖 |
+| 被远端拒绝的模型选择在镜像会话的选择器里显示本地化提示且不记录 | **已覆盖** | `session-model-refused-ui`：先取远端目录，再用 `host.model-source` 把主机切到本地代理（目录变成只含注入的 `acceptance-local` provider），在旧目录仍显示时点一个旧的 provider/model 行；主机拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。场景跑在 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 和 `ACCEPTANCE_LOCAL_MODEL_KEY`（仅用于目录，不发起调用）。触发器文案不动由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
 | 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由 |
-| 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3` |
+| 输入框里附上的文件到达远端会话 | **已覆盖** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
 | 选中的模型确实随第一条提示被转发 | 已覆盖 | `session-model-first-turn`（非空 `model/selection` + `promptCount` 递增） |
-| 断开的主机拒绝 `+` 且不创建本地空白 | 已覆盖 | `workspace-dialog-nohost` 证明了「没有已连接主机时对话框以 Connect a remote host… 收尾」这一半；**「断开之后点 `+`」那一半仍未覆盖**，因为一个场景只能声明一次 `noHost`，而断开是一个运行期状态 |
+| 断开的主机不再能当工作区目的地：侧栏 `+` 仍打开创建对话框，不提供已断开的主机，并以 Connect a remote host… 收尾；取消后没有残留对话框，重连复原 | 已覆盖 | `workspace-dialog-disconnected`：先连接着一台主机，打开对话框确认它出现在目的地列表里，经 `host.disconnect` 真实断开，再点 `+` 断言已断开的主机不在列表里、末行变 **Connect a remote host…**、取消后没有对话框，最后经 `host.connect` 复原。场景跑在自己的 `/tmp/waypoint-dialog-disconnected` 一次性远端 home 上。没有已连接主机的另一半由 `workspace-dialog-nohost` 证明 |
 | 全局「新建会话」动作解析到当前远端工作区 | 已覆盖 | `new-session-global`：侧边栏顶部的 **新建会话** 在镜像工作区打开时仍走远端路径，且远端会话数不变（惰性）。**按钮的 accessible name 是「新建会话」，不是「新会话」**——后者是侧边栏顶部那个本地动作 |
 | 连点两次工作区的「新建会话」仍保持远端创建惰性 | 已覆盖 | `new-session-twice`：连点两次之后 `session.list { compare: true }` 仍答 `unchanged` |
 | 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
 | 审批到达本地 UI 且决定回到远端 | 已覆盖 | `session-approval-card`：脚本化模型端点（`requires.scriptedModel`，不花真实调用、不需要 `--allow-model`）返回带 `danger-full-access` 的 `bash` `tool_use`，在 `/tmp/waypoint-approval` 一次性远端 home 上运行；先 `agent.info` 断言 `session.approval` 在能力清单里，再设 `ask`、等 `approval/asked`、在卡片上点允许，断言 `approval/asked` 与 `approval/decided`、`approvalOutcome: allowed-once`、`bashCalls/bashResults: 1`、`bashErrors: 0`、`toolResultErrors: 0`。`mirrorRemote: false` 下审批流在镜像挂载时附着；之前只在目录同步里打开，草稿路径永远收不到卡片 |
 | 提问到达本地卡片 | 已覆盖 | `session-question-card`：脚本化模型端点（`requires.scriptedModel`，不花真实调用、不需要 `--allow-model`）返回 `ask_user_question` 的 `tool_use`，在 `/tmp/waypoint-question` 一次性远端 home 上运行；在卡片上选第一个选项并点最后一个按钮提交，断言远端日志里那条 `tool/result` 关闭了这次提问（`questionAnswered >= 1`）、脚本化端点收到 1 次工具结果且 `toolResultErrors: 0`。两条流在镜像挂载时一起附着，`packages/local-plugin/test/node/approval-queue.test.ts` 用 `mirrorRemote: false` 的 fixture 各钉一例 |
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入、切到第 1 行时 `ui.selected` 断言选中换了且输入框为空，切回来草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈 |
-| 镜像工作区里创建的原生空白在第一次提示时被提拔 | **已覆盖，`native3` 上实测通过** | `blank-promotion`：在工作区行上点「新建会话」、断言远端列表不动、等对话窗格切到新空白、在它的 composer 发第一条提示；远端会话数加一，远端日志出现那条 `user/message`。场景跑在自己的 `/tmp/waypoint-blank` 一次性 home 上，`requires.model` 付那次真实调用 |
+| 镜像工作区里创建的原生空白在第一次提示时被提拔 | **已覆盖** | `blank-promotion`：在工作区行上点「新建会话」、断言远端列表不动、等对话窗格切到新空白、在它的 composer 发第一条提示；远端会话数加一，远端日志出现那条 `user/message`。场景跑在自己的 `/tmp/waypoint-blank` 一次性 home 上，`requires.model` 付那次真实调用 |
 | 点转写里的远端 dev-server 链接 | 已覆盖 | `link-forward-click`：真实点击那个 `target="_blank"` 锚点，`ui.popup` 观测到本机 `127.x.y.z:<port>/deep/path` 的窗口与 `WP-LINK-OK` 正文，随后 `state.view` 确认端口已发布；同一链接再点一次，地址与转发数都不变。Web 载体用占位窗口投递 |
 | 在镜像会话里提交会话反馈 | 已覆盖 | `session-feedback-ui`：经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交，等 portal 里的成功 toast，再以 `session.snapshot.types` 从远端的持久日志读到 `feedback/record` |
-| 镜像会话里点输入框的**继续生成**让远端续上 | **已覆盖，`native3` 上实测通过** | `session-continuation`：远端 loopback 上的脚本化模型端点（`model.start-scripted`）让第一轮以 `STREAM_CLOSED` 结束；场景在真 UI 里等 **继续生成** 按钮出现并真实点击，远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到第二次主请求且两次都带着原始提示（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里 |
+| 镜像会话里点输入框的**继续生成**让远端续上 | **已覆盖** | `session-continuation`：远端 loopback 上的脚本化模型端点（`model.start-scripted`）让第一轮以 `STREAM_CLOSED` 结束；场景在真 UI 里等 **继续生成** 按钮出现并真实点击，远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到第二次主请求且两次都带着原始提示（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里 |
 
-两行值得读第二遍，因为它们是「一行覆盖了一半」的例子：
+有一行值得读第二遍，因为它是「只覆盖了一半」的例子：
 
-- **`workspace-dialog-nohost`。** `requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。那个 verb 现在有了（`host.disconnect` / `host.connect`），所以这一半只差一个场景。
+- **`workspace-dialog-disconnected`。** 它证明的是「连接过再被手动断开」那一半：目的地列表里已断开的主机消失，末行变成 **Connect a remote host…**，不保留可提交的目的地。产品并不会把 `+` 整个拦下——这正是 [operations.md](../usage/operations.md) 写的「没有已连接主机时列表以 Connect a remote host… 结尾」。
 - **`session-id-copy`。** 它证明的是那个菜单项存在，不是它的缺席；「不是镜像的那一行不提供这个项」归 `test/client/session-id-copy.test.ts` 管。
 
 ### 人工验收：需要一个人，不写进代码

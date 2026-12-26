@@ -53,6 +53,7 @@
     "terminal-remote.scenario.json": "16b239b8a1ef7d7574fad0ccfd54963aa288477af8e0dd72533765ec30aec84b",
     "web-carriers.scenario.json": "475cee36db5be7dbd24e7af6aa573f3e51bd41eddfe07d02c050733c7db0dc8a",
     "workspace-create-dialog.scenario.json": "d9aa8ac2f9d6f89962c55e567f8d1160b7838476409f485e2d64c3b3ed35a534",
+    "workspace-dialog-disconnected.scenario.json": "0b465d1d5a5c1066ea5adf3b439de3546ee7b43cb4c3f4067cdfeda1aa57dbdd",
     "workspace-dialog-nohost.scenario.json": "0b64d14d1b045791e3c2146a5e1c569f679d487c974bd5939bab8e5dff5f4788",
     "workspace-remove.scenario.json": "f3e0a68d79dc10cba81a9403d62e28bcb4856d37324d0d5aef2161e5472e101c"
   }
