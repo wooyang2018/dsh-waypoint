@@ -19,7 +19,7 @@ import { compareVersions, resolveLocalDshVersion } from '../version.ts'
 import type { ResolvedConfig } from '../config.ts'
 import { LocalError } from '../errors.ts'
 import type { HostDetail, UiText } from '../messages.ts'
-import { discoverAgent } from '../ssh/probe.ts'
+import { discoverAgent, type DiscoveryResult } from '../ssh/probe.ts'
 import type { ParsedSshTarget } from '../ssh/target.ts'
 
 /** Progress callback shown in the host card. */
@@ -33,7 +33,128 @@ export type ProvisionProgress = (code: HostDetail) => void
  * version, so it tracks the newest supported release rather than a development
  * baseline.
  */
-const FALLBACK_REMOTE_DSH_VERSION = '0.3.0-rc.4'
+const FALLBACK_REMOTE_DSH_VERSION = '0.3.0-rc.5'
+
+/**
+ * Milliseconds left before one provisioning deadline; never negative.
+ *
+ * Every SSH step inside `ensureInstalled` derives its timeout from this one
+ * value, so the phases cannot silently add up past the configured budget.
+ *
+ * @param deadline - absolute deadline in epoch milliseconds.
+ * @param now - current clock, injectable for tests.
+ * @returns remaining milliseconds, or `0` once the deadline has passed.
+ */
+export function remainingBudgetMs(deadline: number, now: number = Date.now()): number {
+  return Math.max(0, deadline - now)
+}
+
+/** Inputs for waiting until the state file reports the expected agent. */
+export interface WaitForAgentOptions {
+  readonly targetLabel: string
+  readonly expectedVersion: string | undefined
+  readonly baselineKnown: boolean
+  readonly baselinePid: number | undefined
+  /** Absolute epoch-millisecond deadline shared with the rest of `ensureInstalled`. */
+  readonly deadline: number
+  /** The configured budget in milliseconds, used only to word the timeout error. */
+  readonly budgetMs: number
+  /** Upper bound for one discovery probe, before the remaining budget is applied. */
+  readonly probeTimeoutMs: number
+  readonly discover: (timeoutMs: number) => Promise<DiscoveryResult>
+  readonly onProgress?: ProvisionProgress
+  readonly signal?: AbortSignal
+  /** Injectable clock and sleep so the polling budget is testable without wall time. */
+  readonly now?: () => number
+  readonly sleep?: (ms: number) => Promise<void>
+}
+
+/**
+ * Poll discovery until the remote state file reports the expected live agent,
+ * or until the caller's shared provisioning deadline passes.
+ */
+export async function waitForAgentReady(options: WaitForAgentOptions): Promise<void> {
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)) })
+  const remaining = (): number => remainingBudgetMs(options.deadline, now())
+  let versionFailure: LocalError | undefined
+  let lastError: unknown
+  options.onProgress?.('waitingAgent')
+  while (remaining() > 0) {
+    if (options.signal?.aborted === true) throw new LocalError('internal', 'the remote install was cancelled')
+    try {
+      const discovered = await options.discover(
+        Math.max(1, Math.min(options.probeTimeoutMs, remaining())),
+      )
+      if (discovered.kind === 'live') {
+        const transition = agentVersionTransition(
+          discovered.state.agentVersion,
+          discovered.state.pid,
+          options.expectedVersion,
+          options.baselineKnown,
+          options.baselinePid,
+        )
+        if (transition === 'ready') {
+          options.onProgress?.('agentReady')
+          return
+        }
+        const mismatch = () => new LocalError(
+          'agent/unavailable',
+          `remote agent version mismatch: expected ${options.expectedVersion}, found ${discovered.state.agentVersion}`,
+          {
+            details: { expectedVersion: options.expectedVersion, actualVersion: discovered.state.agentVersion },
+            ui: {
+              key: 'error.agentVersionMismatch',
+              params: {
+                expected: options.expectedVersion ?? 'n/a',
+                actual: discovered.state.agentVersion,
+              },
+            },
+          },
+        )
+        // A newly started process with the wrong version is a real failure;
+        // an unchanged old pid is just the restart transition.
+        if (transition === 'mismatch') {
+          versionFailure = mismatch()
+          break
+        }
+        lastError = mismatch()
+        options.onProgress?.('stillWaiting')
+      } else {
+        lastError = discovered.kind === 'not-running'
+          ? `remote DSH is installed but not running (${discovered.reason})`
+          : discovered.kind === 'absent'
+            ? 'remote agent state file is not present yet'
+            : discovered.reason
+        options.onProgress?.('stillWaiting')
+      }
+    } catch (error) {
+      lastError = error
+      options.onProgress?.('stillWaiting')
+    }
+    const pause = Math.min(2_000, remaining())
+    if (pause > 0) await sleep(pause)
+  }
+  if (versionFailure !== undefined) throw versionFailure
+  const seconds = Math.round(options.budgetMs / 1_000)
+  throw new LocalError(
+    'agent/unavailable',
+    options.expectedVersion === undefined
+      ? `remote DSH web did not start within ${String(seconds)} seconds`
+      : `remote agent did not upgrade to ${options.expectedVersion} within ${String(seconds)} seconds`,
+    {
+      details: {
+        host: options.targetLabel,
+        expectedVersion: options.expectedVersion ?? null,
+        reason: lastError instanceof Error ? lastError.message : String(lastError),
+      },
+      retryable: true,
+      ui: options.expectedVersion === undefined
+        ? { key: 'error.agentUnavailable' }
+        : { key: 'error.agentStartTimeout', params: { expected: options.expectedVersion } },
+    },
+  )
+}
 
 /**
  * Resolve the DSH version to install on a remote host.
@@ -53,6 +174,17 @@ export function resolveRemoteDshVersion(
 }
 
 /** Provisioner bound to one plugin config. */
+export interface RemoteProvisionerDeps {
+  /** Clock used for the provisioning deadline, injectable for tests. */
+  readonly now?: () => number
+  /** Discovery used for the baseline and readiness polls, injectable for tests. */
+  readonly discover?: typeof discoverAgent
+  /** Installer entry point, injectable for tests. */
+  readonly provision?: typeof provisionRemoteAgent
+  /** Hand-installed-profile probe, injectable for tests that do not run SSH. */
+  readonly handInstalledProfile?: (target: ParsedSshTarget, deadline: number) => Promise<void>
+}
+
 export class RemoteProvisioner {
   readonly #config: ResolvedConfig
   readonly #localDshVersion: string | undefined
@@ -64,15 +196,20 @@ export class RemoteProvisioner {
    * thing that needs it.
    */
   readonly #logger: { warn(message: string, ...args: unknown[]): void } | undefined
+  readonly #deps: RemoteProvisionerDeps
+  readonly #now: () => number
 
   constructor(
     config: ResolvedConfig,
     localDshVersion: string | undefined = resolveLocalDshVersion(),
     logger?: { warn(message: string, ...args: unknown[]): void },
+    deps: RemoteProvisionerDeps = {},
   ) {
     this.#config = config
     this.#localDshVersion = localDshVersion
     this.#logger = logger
+    this.#deps = deps
+    this.#now = deps.now ?? Date.now
   }
 
   /**
@@ -96,28 +233,41 @@ export class RemoteProvisioner {
       readonly signal?: AbortSignal
     } = {},
   ): Promise<void> {
+    const budgetMs = this.#config.provisionTimeoutMs
+    const deadline = this.#now() + budgetMs
     const tarball = findAgentTarball()
     const version = /dsh-waypoint-agent-(.+)\.tgz$/u.exec(tarball)?.[1]
+    const discover = this.#deps.discover ?? discoverAgent
+    const provision = this.#deps.provision ?? provisionRemoteAgent
     let baselinePid: number | undefined
     let baselineKnown = false
     try {
-      const baseline = await discoverAgent(target, {
-        sshBinary: this.#config.sshBinary,
-        timeoutMs: this.#config.probeTimeoutMs,
-        strictHostKeyChecking: this.#config.strictHostKeyChecking,
-        remoteStateFile: this.#config.remoteStateFile,
-      })
-      baselineKnown = true
-      if (baseline.kind === 'live') baselinePid = baseline.state.pid
+      const baselineBudget = remainingBudgetMs(deadline, this.#now())
+      if (baselineBudget > 0) {
+        const baseline = await discover(target, {
+          sshBinary: this.#config.sshBinary,
+          timeoutMs: Math.min(this.#config.probeTimeoutMs, baselineBudget),
+          strictHostKeyChecking: this.#config.strictHostKeyChecking,
+          remoteStateFile: this.#config.remoteStateFile,
+        })
+        baselineKnown = true
+        if (baseline.kind === 'live') baselinePid = baseline.state.pid
+      }
     } catch {
       // The host may have no agent yet; absence of a baseline is not fatal.
     }
     options.onProgress?.('preparing')
     const proxyUrl = this.#config.remoteInstallProxy.trim() || undefined
     if (proxyUrl !== undefined) options.onProgress?.('proxyPreparing')
-    await this.#warnAboutHandInstalledProfile(target)
+    if (this.#deps.handInstalledProfile !== undefined) {
+      await this.#deps.handInstalledProfile(target, deadline)
+    } else {
+      await this.#warnAboutHandInstalledProfile(target, deadline)
+    }
     try {
-      await provisionRemoteAgent({
+      const installBudget = remainingBudgetMs(deadline, this.#now())
+      if (installBudget <= 0) throw new Error(`remote install timed out after ${String(budgetMs)}ms`)
+      await provision({
         target: target.canonical,
         agentTarballPath: tarball,
         sshBinary: this.#config.sshBinary,
@@ -129,7 +279,7 @@ export class RemoteProvisioner {
         pnpmVersion: this.#config.remotePnpmVersion,
         upgrade: options.upgrade === true,
         start: this.#config.remoteStart,
-        timeoutMs: this.#config.provisionTimeoutMs,
+        timeoutMs: installBudget,
         ...options.modelBaseUrl === undefined ? {} : { modelBaseUrl: options.modelBaseUrl },
         ...options.modelApiKey === undefined ? {} : { modelApiKey: options.modelApiKey },
         ...options.modelRoutes === undefined ? {} : { modelRoutes: options.modelRoutes },
@@ -155,8 +305,8 @@ export class RemoteProvisioner {
 
     // `remoteStart: none` means the operator starts the remote DSH themselves.
     // The bootstrap deliberately does not wait for the state file in that mode,
-    // so waiting here would always time out 120 seconds later and report a
-    // failure the configuration asked for. The install itself succeeded.
+    // so waiting here would spend the rest of the budget and report a failure the
+    // configuration asked for. The install itself succeeded.
     if (this.#config.remoteStart === 'none') {
       options.onProgress?.('installed')
       return
@@ -168,6 +318,8 @@ export class RemoteProvisioner {
       version,
       baselineKnown,
       baselinePid,
+      deadline,
+      budgetMs,
       options.onProgress,
       options.signal,
     )
@@ -253,7 +405,9 @@ export class RemoteProvisioner {
    *
    * @param target - validated SSH target being provisioned.
    */
-  async #warnAboutHandInstalledProfile(target: ParsedSshTarget): Promise<void> {
+  async #warnAboutHandInstalledProfile(target: ParsedSshTarget, deadline: number): Promise<void> {
+    const budget = remainingBudgetMs(deadline, this.#now())
+    if (budget <= 0) return
     const profileDir = `${this.#config.remoteDshHome}/profiles/web`
     let stdout: string | undefined
     try {
@@ -263,7 +417,7 @@ export class RemoteProvisioner {
         {
           binary: this.#config.sshBinary,
           strictHostKeyChecking: this.#config.strictHostKeyChecking,
-          timeoutMs: this.#config.probeTimeoutMs,
+          timeoutMs: Math.min(this.#config.probeTimeoutMs, budget),
           verbose: false,
           // The probe reads a directory listing, never the agent state file, but
           // there is nothing useful to echo either way.
@@ -301,88 +455,29 @@ export class RemoteProvisioner {
     expectedVersion: string | undefined,
     baselineKnown: boolean,
     baselinePid: number | undefined,
+    deadline: number,
+    budgetMs: number,
     onProgress?: ProvisionProgress,
     signal?: AbortSignal,
   ): Promise<void> {
-    const deadline = Date.now() + 120_000
-    let versionFailure: LocalError | undefined
-    let lastError: unknown
-    onProgress?.('waitingAgent')
-    while (Date.now() < deadline) {
-      if (signal?.aborted === true) throw new LocalError('internal', 'the remote install was cancelled')
-      try {
-        const discovered = await discoverAgent(target, {
-          sshBinary: this.#config.sshBinary,
-          timeoutMs: this.#config.probeTimeoutMs,
-          strictHostKeyChecking: this.#config.strictHostKeyChecking,
-          remoteStateFile: this.#config.remoteStateFile,
-        })
-        if (discovered.kind === 'live') {
-          const transition = agentVersionTransition(
-            discovered.state.agentVersion,
-            discovered.state.pid,
-            expectedVersion,
-            baselineKnown,
-            baselinePid,
-          )
-          if (transition === 'ready') {
-            onProgress?.('agentReady')
-            return
-          }
-          const mismatch = () => new LocalError(
-            'agent/unavailable',
-            `remote agent version mismatch: expected ${expectedVersion}, found ${discovered.state.agentVersion}`,
-            {
-              details: { expectedVersion, actualVersion: discovered.state.agentVersion },
-              ui: {
-                key: 'error.agentVersionMismatch',
-                params: {
-                  expected: expectedVersion ?? 'n/a',
-                  actual: discovered.state.agentVersion,
-                },
-              },
-            },
-          )
-          // A newly started process with the wrong version is a real failure;
-          // an unchanged old pid is just the restart transition.
-          if (transition === 'mismatch') {
-            versionFailure = mismatch()
-            break
-          }
-          lastError = mismatch()
-          onProgress?.('stillWaiting')
-        } else {
-          lastError = discovered.kind === 'not-running'
-            ? `remote DSH is installed but not running (${discovered.reason})`
-            : discovered.kind === 'absent'
-              ? 'remote agent state file is not present yet'
-              : discovered.reason
-          onProgress?.('stillWaiting')
-        }
-      } catch (error) {
-        lastError = error
-        onProgress?.('stillWaiting')
-      }
-      await new Promise(resolve => setTimeout(resolve, 2_000))
-    }
-    if (versionFailure !== undefined) throw versionFailure
-    throw new LocalError(
-      'agent/unavailable',
-      expectedVersion === undefined
-        ? 'remote DSH web did not start within 120 seconds'
-        : `remote agent did not upgrade to ${expectedVersion} within 120 seconds`,
-      {
-        details: {
-          host: target.canonical,
-          expectedVersion: expectedVersion ?? null,
-          reason: lastError instanceof Error ? lastError.message : String(lastError),
-        },
-        retryable: true,
-        ui: expectedVersion === undefined
-          ? { key: 'error.agentUnavailable' }
-          : { key: 'error.agentStartTimeout', params: { expected: expectedVersion } },
-      },
-    )
+    await waitForAgentReady({
+      targetLabel: target.canonical,
+      expectedVersion,
+      baselineKnown,
+      baselinePid,
+      deadline,
+      budgetMs,
+      probeTimeoutMs: this.#config.probeTimeoutMs,
+      discover: timeoutMs => (this.#deps.discover ?? discoverAgent)(target, {
+        sshBinary: this.#config.sshBinary,
+        timeoutMs,
+        strictHostKeyChecking: this.#config.strictHostKeyChecking,
+        remoteStateFile: this.#config.remoteStateFile,
+      }),
+      onProgress,
+      signal,
+      now: this.#now,
+    })
   }
 }
 

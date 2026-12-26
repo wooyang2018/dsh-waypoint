@@ -30,7 +30,6 @@ import type {
   DeleteWorkspaceResult,
   ForkSessionResult,
   HostInfo,
-  ListArchivedSessionsResult,
   ListSessionsResult,
   RemoteSessionEventPage,
   ListWorkspacesResult,
@@ -57,6 +56,7 @@ import type {
   RemoteMessageFeedbackPutResult,
   RemoteSessionFeedbackResult,
   WebUrlResult,
+  WorkspaceSessionsResult,
 } from './types.ts'
 import type {
   RemoteCommandAttachment,
@@ -318,10 +318,10 @@ export const isListSessionsResult = guardFromShape(SHAPES.ListSessionsResult) as
   value: unknown,
 ) => value is ListSessionsResult
 
-/** Guard for the on-demand archived-sessions listing. */
-export const isListArchivedSessionsResult = guardFromShape(SHAPES.ListArchivedSessionsResult) as (
+/** Guard for the on-demand listing of every Session in one workspace. */
+export const isWorkspaceSessionsResult = guardFromShape(SHAPES.WorkspaceSessionsResult) as (
   value: unknown,
-) => value is ListArchivedSessionsResult
+) => value is WorkspaceSessionsResult
 
 /** Guard for `session.snapshot`. */
 /**
@@ -352,6 +352,7 @@ export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
     && Array.isArray(value.events)
     && value.events.every(isRemoteEvent)
     && typeof value.truncated === 'boolean'
+    && (value.pending === undefined || isRemoteSessionPending(value.pending))
 }
 
 /** Guard for `session.create`. */

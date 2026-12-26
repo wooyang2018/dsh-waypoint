@@ -9,13 +9,20 @@ import {
   fixtureModelEnv,
   initialConnectTimeoutMs,
   isChromiumUnsafePort,
+  LOCAL_SCRIPTED_KEY_ENV,
+  LOCAL_SCRIPTED_MODEL_ID,
+  LOCAL_SCRIPTED_PROVIDER_ID,
+  localScriptedProvider,
   PROVISIONING_CONNECT_TIMEOUT_MS,
   selectLoopbackPort,
 } from './host.mjs'
 
 test('a scripted-model run replaces the inherited key with the placeholder', () => {
   const env = fixtureModelEnv(true)
-  assert.deepEqual(env, { DEEPSEEK_API_KEY: 'wp-acceptance-scripted-key' })
+  assert.deepEqual(env, {
+    DEEPSEEK_API_KEY: 'wp-acceptance-scripted-key',
+    ACCEPTANCE_SCRIPTED_MODEL_KEY: 'wp-acceptance-scripted-key',
+  })
 })
 
 test('every other run leaves the provider environment untouched', () => {
@@ -42,4 +49,14 @@ test('the loopback port selector returns a port Chromium will open', async () =>
   const port = await selectLoopbackPort()
   assert.equal(Number.isInteger(port), true)
   assert.equal(isChromiumUnsafePort(port), false)
+})
+
+test('the local scripted provider points at loopback and names a placeholder key variable', () => {
+  const provider = localScriptedProvider(28_123)
+  assert.deepEqual(Object.keys(provider), [LOCAL_SCRIPTED_PROVIDER_ID])
+  const profile = /** @type {Record<string, unknown>} */ (provider[LOCAL_SCRIPTED_PROVIDER_ID])
+  assert.equal(profile.api, 'anthropic-messages')
+  assert.equal(profile.apiKeyEnv, LOCAL_SCRIPTED_KEY_ENV)
+  assert.equal(profile.baseURL, 'http://127.0.0.1:28123')
+  assert.deepEqual(profile.models, [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }])
 })

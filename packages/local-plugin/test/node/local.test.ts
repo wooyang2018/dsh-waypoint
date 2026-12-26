@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { resolveConfig } from '../../src/config.ts'
+import { CONFIG_BOUNDS, CONFIG_DEFAULTS, Config, resolveConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { hostIdFor, isHostId } from '../../src/hosts/id.ts'
 import { HostStore, isHostRecord } from '../../src/hosts/store.ts'
@@ -173,6 +173,39 @@ describe('config', () => {
     // A value that is not a path would be pasted into the remote shell.
     assert.throws(() => resolveConfig({ remoteGlobalPrefix: 'npm-global' }), /remoteGlobalPrefix/)
     assert.throws(() => resolveConfig({ remoteGlobalPrefix: '/opt/npm;id' }), /remoteGlobalPrefix/)
+  })
+
+  it('keeps the loader schema and resolveConfig on one set of defaults', () => {
+    const fromSchema = Config({} as never) as unknown as Record<string, unknown>
+    const fromResolver = resolveConfig({}) as unknown as Record<string, unknown>
+    for (const key of Object.keys(CONFIG_DEFAULTS) as Array<keyof typeof CONFIG_DEFAULTS>) {
+      assert.deepEqual(fromSchema[key], CONFIG_DEFAULTS[key], `schema default of ${key}`)
+      assert.deepEqual(fromResolver[key], CONFIG_DEFAULTS[key], `resolveConfig default of ${key}`)
+    }
+  })
+
+  it('rejects every numeric option outside its shared range or when non-numeric', () => {
+    for (const [key, { min, max }] of Object.entries(CONFIG_BOUNDS)) {
+      for (const bad of [min - 1, max + 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '1500']) {
+        assert.throws(
+          () => resolveConfig({ [key]: bad } as never),
+          new RegExp(`invalid ${key}`),
+          `${key}=${String(bad)} must be refused`,
+        )
+      }
+      for (const good of [min, max, (min + max) / 2]) {
+        const resolved = resolveConfig({ [key]: good } as never) as unknown as Record<string, unknown>
+        assert.equal(resolved[key], good, `${key}=${String(good)} must be accepted`)
+      }
+      for (const absent of [undefined, null]) {
+        const resolved = resolveConfig({ [key]: absent } as never) as unknown as Record<string, unknown>
+        assert.equal(
+          resolved[key],
+          CONFIG_DEFAULTS[key as keyof typeof CONFIG_DEFAULTS],
+          `${key}=${String(absent)} falls back to its default`,
+        )
+      }
+    }
   })
 })
 

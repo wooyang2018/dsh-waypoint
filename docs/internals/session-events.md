@@ -34,7 +34,7 @@
 |---|---|---|
 | `GET /sessions/:id/events?cursor=N` | 已提交的语义事件（SSE），首帧永远是 `ready` | 追加进本地会话、驱动轮次状态 |
 | `GET /sessions/:id/assistant-events` | 进程内的密集 token 帧 | 让本地 UI 在事件提交之前就能显示流式输出 |
-| `GET /sessions/:id?limit=N` | 最新一页 | 冷会话、流修复、追平 |
+| `GET /sessions/:id?limit=N[&from=lastSeq][&includePending=1]` | 不带 `from` 是最新一页；带 `from` 是从该序号开始的前向一页；`includePending=1` 在同一次响应附带 pending | seed、冷会话、流修复、增量追平与队列刷新 |
 
 三者不可互相替代，理由各不相同。语义流是**唯一**能写进本地日志的东西——它承载的是已经提交的事件。token 帧不能落盘，因为它描述的是尚未成为事实的输出；重放它会让一份"提交了什么"的日志混进"某时刻渲染了什么"，而后者在一次重建之后毫无意义。快照则是**唯一**能修好一条断掉的流的通道：一条流断了之后重试同一条流只会再断一次（见 §5），而一份全新快照不依赖任何游标状态。
 
@@ -74,21 +74,21 @@ runtime.record.lastSeq = event.seq + 1
 - 回放区间用 `snapshotEvents(startCursor, liveEnd)`，而循环里同时判 `seq < cursor.next`（重放，跳过）与 `seq > cursor.next`（空洞，立即 `end` + `return`）。
 - 活事件走同一个 `cursor.inspect`，`duplicate` 直接跳过、`gap` 结束流。**两条路径共用同一个游标对象**，所以"回放与实时之间"没有第二套判断，也就不可能有第二套分歧。
 
-心跳帧也带 `cursor`，所以一个长时间没有事件的流仍然能让客户端确认游标没动——这与"首帧 `ready`"是同一个目的的两半：让沉默与断开可区分。
+心跳帧也带 `cursor`，所以一个长时间没有事件的流仍然能让客户端确认游标没动——这与"首帧 `ready`"是同一个目的的两半：让沉默与断开可区分。远端所有 live follower 共用 `RemoteAgentService` 的一个 `HeartbeatTicker`：第一个订阅者启动唯一的 interval，每个 follower 的闭包按自己的 `cursor.next` 入队，最后一个退订时清除；其他 SSE 的 keepalive 不在这个 ticker 里。
 
-`#appendEvent`（`packages/local-plugin/src/mirror/service.ts`）维护两件事：本地序号映射表，以及由 `turn/start`/`turn/end` 驱动的 running 标志。队列**不在**这里推进——它属于远端 Agent 的收件箱，重放的 `agent/inbox/spliced` 与 `#refreshPending` 读到的远端答案才是这一侧持有的全部（见 [sessions.md](sessions.md) §3）。
+`#appendEvent`（`packages/local-plugin/src/mirror/service.ts`）维护两件事：本地序号映射表，以及由 `turn/start`/`turn/end` 驱动的 running 标志。队列**不在**这里推进——它属于远端 Agent 的收件箱，重放的 `agent/inbox/spliced` 与 pending 读到的远端答案才是这一侧持有的全部（见 [sessions.md](sessions.md) §3）。只有来源是实时流的 `turn/end` 会额外触发一次受门控的 `#refreshPending`；快照重放里的 `turn/end` 不重复读，因为该轮 poll 已经处理过 pending。
 
 ## 4. 一次跟随的成本
 
 一个挂载的会话便宜但不是免费，三项成本落在三个不同的地方。
 
-**时间**：每个挂载会话一个 `setTimeout`，每次轮询结束时按 `mirrorPollMs`（默认 1.5 s）重新装填；`pollDelayMs`（`packages/local-plugin/src/mirror/service.ts`）在宿主机持续失败时把它加倍，上限 `POLL_BACKOFF_MAX_MS`（30 s）。它会自己停——一个完全追平的冷会话把 `runtime.stopped` 置位，从此不再被调度——所以侧栏里已经结束的会话在进程运行期间不产生成本。`#schedule` 是唯一装填定时器的地方，而且它复用同一个句柄：每个运行时一个定时器，而不是每个等待理由一个。否则更早的句柄会被遗弃——进程运行时看不见，但 `dispose` 只清最后一个，于是一个遗弃的定时器活得比镜像还久，在工作做完后又把进程撑住一整个轮询间隔。
+**时间**：每个挂载会话一个 `setTimeout`，每次轮询结束时由 `mirrorPollDelayMs`（`packages/local-plugin/src/mirror/service.ts`）重新装填。SSE 当前流已收到 `ready` 且未结束/报错/因 gap 退出（`runtime.streamHealthy`）并且 `pollFailures === 0` 时，间隔降到 `Math.max(5_000, mirrorPollMs * 4)`（默认 6 s）作为对账兜底；否则回到 `mirrorPollMs`（默认 1.5 s），宿主机持续失败时再经 `pollDelayMs` 加倍，上限 `POLL_BACKOFF_MAX_MS`（30 s）。`#startStream` 收到 `ready` 会把 timer 重排为对账间隔，流结束/报错/gap 的 `finally` 立即重排为快轮询；已停止或已销毁的 runtime 不重排。它会自己停——一个完全追平的冷会话把 `runtime.stopped` 置位，从此不再被调度——所以侧栏里已经结束的会话在进程运行期间不产生成本。`#schedule` 是唯一装填定时器的地方，而且它复用同一个句柄：每个运行时一个定时器，而不是每个等待理由一个。否则更早的句柄会被遗弃——进程运行时看不见，但 `dispose` 只清最后一个，于是一个遗弃的定时器活得比镜像还久，在工作做完后又把进程撑住一整个轮询间隔。
 
-**并发**：每个定时器回调若各自开一个 `snapshot` 请求，一台主机上的 N 个会话在同一瞬间就是隧道上的 N 次读；这种拥塞随后表现为超时、退避、以及一个"看起来卡住"的镜像——它其实是忙，不是坏。`#polls` 是 `PollGatePool`（`packages/local-plugin/src/mirror/poll-gate.ts`）：每台主机先过自己的 `PollGate`（上限 `MAX_CONCURRENT_POLLS_PER_HOST`，值为 2 道），再排到进程级 `PollGate` 的 `MAX_CONCURRENT_POLLS`（值为 4 道）之后。每主机 2 道防止一台慢主机上的几十个镜像占满全部进程车道、把别的主机的轮询饿死；进程级的 4 道仍限住共享的事件循环与远端日志读负载。`#schedule` 是定时器的唯一调用者，但**它并不是 `advance()` 的调用者**：`advance()` 按需把某个镜像推进到当下，只有测试会调它（`mirror-fixture.ts` 的 `poll()`，以及各镜像套件里的直接调用）。它**照样经过同一个 `PollGatePool`**——门回的是「同时最多几个 `snapshot` 在读」，一个绕过它的调用方会让那个上限在恰好吃两条路径的进程里变成一句假话。
+**并发**：每个定时器回调若各自开一个 `snapshot` 请求，一台主机上的 N 个会话在同一瞬间就是隧道上的 N 次读；这种拥塞随后表现为超时、退避、以及一个"看起来卡住"的镜像——它其实是忙，不是坏。`#polls` 是 `PollGatePool`（`packages/local-plugin/src/mirror/poll-gate.ts`）：每台主机先过自己的 `PollGate`（上限 `MAX_CONCURRENT_POLLS_PER_HOST`，值为 2 道），再排到进程级 `PollGate` 的 `MAX_CONCURRENT_POLLS`（值为 4 道）之后。每主机 2 道防止一台慢主机上的几十个镜像占满全部进程车道、把别的主机的轮询饿死；进程级的 4 道仍限住共享的事件循环与远端日志读负载。`#schedule` 是定时器的唯一调用者，但**它并不是 `advance()` 的调用者**：`advance()` 按需把某个镜像推进到当下，只有测试会调它（`mirror-fixture.ts` 的 `poll()`，以及各镜像套件里的直接调用）。它**照样经过同一个 `PollGatePool`**。支持 `session.snapshot-pending` 的主机在 snapshot 响应里合并 pending；旧 agent 的回退 pending 读取复用同一条 poll 车道，不重新取门。挂载、队列变更和实时流 `turn/end` 的独立 pending 刷新与公开 `forwardPending` 也通过同一 `PollGatePool`，因此没有绕过车道的 pending 请求。
 
 `PollGate.dispose()` 的语义也值得记住：一个已经在跑的任务被留着跑完（它持有真实 I/O，结果仍然有用），而一个还在排队的任务永不启动，其 promise settle 为 `undefined`。那个 `undefined` 正是 promise 类型是可选的原因：调用方是 `void` 定时器回调，在拆卸路径上凭空造一个 rejection 会变成未处理的 rejection，而在 `--unhandled-rejections=throw` 下它会在进程本该干净退出时结束它。
 
-**内存**：一次轮询的快照是最多 `mirrorMaxEvents`（默认 2 000）的一页。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
+**内存与载荷**：一次轮询请求的 `limit` 是 `mirrorMaxEvents`（默认 2 000），但稳态请求还带 `from=lastSeq`，远端只返回尚未消费的前向增量；追平时 `events` 为空，突发超过单页时由后续轮询接着取。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
 
 因此不存在"每条远端事件都要重写一份含映射的文件"的成本：映射只随本次挂载消费过的事件在内存里增长，并随影子删除释放；`mirrors.json` 不在事件路径上承载会话进度。
 
@@ -122,7 +122,9 @@ runtime.record.lastSeq = event.seq + 1
 
 `#adoptSnapshotSequence` 的动作是**删掉**所有落在洞之后的映射条目：那些条目描述的节点，镜像无法证明仍在本地表面上，而洞之上的快照会重建它们。删而不是留，是让这个过程收敛而不是在两个位置之间来回振荡的原因。
 
-被截断窗口还有一条单独的路径：如果快照带 `truncated=true`，而它的首事件 seq 已经越过 `lastSeq`，那么中间那段从未被看见过——`#replaySnapshot` 先记一个 `gap`（从 `lastSeq` 到首事件前一位），再把地板直接移到首事件。这个分支不经过"逐条比较"，因为那段事件根本不在窗口里，一条也拿不到。
+被截断窗口还有一条单独的路径：如果快照带 `truncated=true`，而它的首事件 seq 已经越过 `lastSeq`（无 `from` 的尾部窗口，或 `from` 请求的起点已不在远端可读窗口内），那么中间那段从未被看见过——`#replaySnapshot` 先记一个 `gap`（从 `lastSeq` 到首事件前一位），再把地板直接移到首事件。这个分支不经过"逐条比较"，因为那段事件根本不在窗口里，一条也拿不到。
+
+快照重放在循环开头直接跳过 `seq < lastSeq` 的已消费事件，不再为它们进入 `#projectEvent` 的投影锁或构造 `ReplayEngine`（`#replaySnapshotLocked`，`packages/local-plugin/src/mirror/service.ts`）。这条早退只负责省掉重复开销；锁内的 `incoming` 检查仍是正确性底线。旧远端忽略 `from` 而继续返回整段尾部时，重复事件也只走到一次序号比较。
 
 ### 两条到达路径由一把锁串行
 
@@ -227,7 +229,7 @@ runtime.record.lastSeq = event.seq + 1
 | `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `packages/local-plugin/src/mirror/poll-gate.ts` | `PollGatePool` 的每主机车道；防止一台慢主机上的几十个镜像占满进程级 4 道、饿死别的主机 |
-| `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定一次快照与一次 seed 的窗口；调大换更长历史，代价是每次轮询的载荷与内存 |
+| `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定 seed 历史窗口、增量轮询单页上限与压缩补取预算；稳态只传增量，调大主要增加 seed/单页内存与突发追赶时的单次上限 |
 
 注意 `MAX_CONCURRENT_POLLS` 是 `PollGatePool` 的**每进程**上限（4），而先于它的 `MAX_CONCURRENT_POLLS_PER_HOST`（2）是**每主机**车道：一台主机再多会话也只占两条，其余车道留给别的主机，总同时读仍不超过四条。
 
@@ -235,10 +237,12 @@ runtime.record.lastSeq = event.seq + 1
 
 `#poll`（`packages/local-plugin/src/mirror/service.ts`）读起来像一段线性代码，但它对每一个可能的状态都有一条不同的出口，而这些出口正是"镜像什么时候停"的全部定义：
 
+轮询请求先带上 `limit: mirrorMaxEvents`，并在 `lastSeq > 0` 时再带 `from: lastSeq`；`lastSeq === 0` 保持不带 `from` 的最新窗口，避免空本地日志重挂时绕开 seed/gap 边界。带 `from` 的响应是**前向**一页：`cursor` 仍是远端日志末尾，所以冷会话只有在最后一页把 `lastSeq` 推到 `cursor` 后才会命中第 4 步停止；`truncated=true` 且首页晚于 `lastSeq` 仍走上面的缺口路径，页后还有事件则继续由下一次轮询读取。
+
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
 2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#saveCritical` 之后返回。不重试（`#saveCritical` 与 `#saveAdvisory` 的差别正在这里：前者写不进去就抛，后者吞掉）。
-3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`，刷新一次 pending 读；源码在这一步只比较 `lastSeq` 与这一趟开始时是否变化（变了才调用 `#saveCritical`）。`lastSeq` 与重放表只活在内存，写出的 `mirrors.json` 只含工作区绑定与 `testHidden`，不含任何会话进度，所以这一步不会把镜像位置持久化。
-4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，并通过 `#refreshPending` 刷新收件箱（**只读远端、不写本地日志/事件**，也不合成 `turn/end`），`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与两条流，只把 `lastError` 写成「远端没有活记录等待回来」并同样只通过 `#refreshPending` 读一次待决队列。另外 `#replaySnapshot` 之后本身还会调用一次 `#refreshPending`（冷/热都会跑），同样只是读。
+3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`；支持 `session.snapshot-pending` 的主机在该轮快照里已带回 pending，重放后按 `pendingReadGeneration` 应用它；旧 agent 在同一条 poll 车道内顺序读一次 `/pending`。读取失败或缺省只记 debug、保留上一份值，不影响 poll 成功。源码在这一步只比较 `lastSeq` 与这一趟开始时是否变化（变了才调用 `#saveCritical`）。`lastSeq` 与重放表只活在内存，写出的 `mirrors.json` 只含工作区绑定与 `testHidden`，不含任何会话进度，所以这一步不会把镜像位置持久化。
+4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与两条流，只把 `lastError` 写成「远端没有活记录等待回来」。pending 已由本轮 poll 在上述步骤处理，这里不再额外读取。
 5. **仍然是活的**：重建两条流（`#startStream` / `#startAssistantStream`），它们各自在 `stopped` 或已存在时不重复启动。
 
 失败分支同样按"什么算终于"分档（见下），而每一档最后都会重新 `#schedule`，除了那个真的放弃的。

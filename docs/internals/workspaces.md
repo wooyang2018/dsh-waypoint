@@ -63,6 +63,8 @@ export interface SyncHostResult {
 
 ## 4. 移除、恢复与三态
 
+设置页把工作区放在主机卡下方的一张顶层 **Workspaces** 卡片里，按主机分段。点击某个工作区行会在行下方展开该工作区的全部会话（未归档在前、已归档在后并以灰色标记）；正常行提供 **Archive**（远端归档成功后删除影子），已归档行提供 **Unarchive**（远端取消归档成功后 `ensureRemoteSession` 重建影子）。展开面板按需调用 `host/workspace/sessions`（远端 `GET /workspaces/:workspaceId/sessions/all`），只读且不参与周期对账；同一主机分段内一次只展开一个工作区。主机卡不再渲染工作区列表。
+
 **本地移除是有粘性的。** 从侧栏删掉一条镜像行会在工作区绑定记录上写 `removed` 墓碑，并删除该工作区的影子与本地行；`isWorkspaceRemoved` 同时按 workspace id **和** `remoteRoot` 匹配，所以在主机上同一个目录重新注册出来的工作区仍然是未镜像状态，自动同步不会把它带回来。回头路是显式恢复：设置页的 **Restore mirror** 调 `restoreWorkspaceMirror`（`packages/local-plugin/src/mirror/service.ts`），或再次添加那个目录触发 `dsh-waypoint/workspace-added` 并跑 `#restoreWorkspace`。两者共用 `#restoreWorkspaceBinding`：清墓碑、按路径必要时重绑新的远端 workspace id、复用锚点，删除该锚点现有影子，然后从远端快照重新 seed 全新影子；本地未发送的草稿与视图状态被丢弃。
 
 `mirrorState()` 把三种结果投影成三个值（`mirrorState` in `packages/local-plugin/src/mirror/service.ts`，类型 `MirrorWorkspaceState` in `packages/local-plugin/src/host-api/contract.ts`），好让设置页提供恢复动作，而不是让用户自己得出「同步坏了」的结论：

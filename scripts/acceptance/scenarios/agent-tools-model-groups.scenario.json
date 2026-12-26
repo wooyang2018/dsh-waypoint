@@ -1,0 +1,458 @@
+{
+  "id": "agent-tools-model-groups",
+  "title": "Each Agent tools group switch changes what the very next local model request carries",
+  "requires": {
+    "agent": false,
+    "agentVersion": false,
+    "driver": "ui",
+    "localScriptedModel": true,
+    "noHost": true,
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-GROUPS-ON",
+        "title": "Agent tools groups",
+        "reply": "WP-ALL-ON"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays",
+      "args": {
+        "waitMs": 5000
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建会话",
+          "New chat"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "agentToolsHosts": true,
+        "agentToolsWorkspaces": true,
+        "agentToolsSessions": true
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-GROUPS-ON: reply and do nothing else."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-ALL-ON",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "titleRequests": {
+          "min": 0
+        },
+        "unknownRequests": 0,
+        "remoteTools": "remote_host_add,remote_host_auto_provision,remote_host_connect,remote_host_provision,remote_host_restart,remote_hosts_list,remote_session_cancel,remote_session_create,remote_session_prompt,remote_session_snapshot,remote_sessions_list,remote_workspace_add,remote_workspaces_list",
+        "remoteToolCount": 13
+      }
+    },
+    {
+      "verb": "agent-tools.set",
+      "args": {
+        "hosts": false
+      },
+      "expect": {
+        "hosts": false,
+        "workspaces": true,
+        "sessions": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 0,
+        "agentToolsHosts": false,
+        "agentToolsWorkspaces": true,
+        "agentToolsSessions": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-GROUPS-HOSTS-OFF",
+        "title": "Agent tools groups",
+        "reply": "WP-HOSTS-OFF"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-GROUPS-HOSTS-OFF: reply and do nothing else."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-HOSTS-OFF",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "unknownRequests": 0,
+        "remoteTools": "remote_session_cancel,remote_session_create,remote_session_prompt,remote_session_snapshot,remote_sessions_list,remote_workspace_add,remote_workspaces_list",
+        "remoteToolCount": 7
+      }
+    },
+    {
+      "verb": "agent-tools.set",
+      "args": {
+        "hosts": true,
+        "workspaces": false
+      },
+      "expect": {
+        "hosts": true,
+        "workspaces": false,
+        "sessions": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-GROUPS-WORKSPACES-OFF",
+        "title": "Agent tools groups",
+        "reply": "WP-WORKSPACES-OFF"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-GROUPS-WORKSPACES-OFF: reply and do nothing else."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-WORKSPACES-OFF",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "unknownRequests": 0,
+        "remoteTools": "remote_host_add,remote_host_auto_provision,remote_host_connect,remote_host_provision,remote_host_restart,remote_hosts_list,remote_session_cancel,remote_session_create,remote_session_prompt,remote_session_snapshot,remote_sessions_list",
+        "remoteToolCount": 11
+      }
+    },
+    {
+      "verb": "agent-tools.set",
+      "args": {
+        "workspaces": true,
+        "sessions": false
+      },
+      "expect": {
+        "hosts": true,
+        "workspaces": true,
+        "sessions": false
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-GROUPS-SESSIONS-OFF",
+        "title": "Agent tools groups",
+        "reply": "WP-SESSIONS-OFF"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-GROUPS-SESSIONS-OFF: reply and do nothing else."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-SESSIONS-OFF",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "unknownRequests": 0,
+        "remoteTools": "remote_host_add,remote_host_auto_provision,remote_host_connect,remote_host_provision,remote_host_restart,remote_hosts_list,remote_workspace_add,remote_workspaces_list",
+        "remoteToolCount": 8
+      }
+    },
+    {
+      "verb": "agent-tools.set",
+      "args": {
+        "sessions": true
+      },
+      "expect": {
+        "hosts": true,
+        "workspaces": true,
+        "sessions": true
+      }
+    },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-GROUPS-RESTORED",
+        "title": "Agent tools groups",
+        "reply": "WP-ALL-RESTORED"
+      },
+      "expect": {
+        "ready": true,
+        "toolCalls": 0
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-GROUPS-RESTORED: reply and do nothing else."
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-ALL-RESTORED",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "model.local-scripted-requests",
+      "expect": {
+        "mainRequests": 1,
+        "unknownRequests": 0,
+        "remoteTools": "remote_host_add,remote_host_auto_provision,remote_host_connect,remote_host_provision,remote_host_restart,remote_hosts_list,remote_session_cancel,remote_session_create,remote_session_prompt,remote_session_snapshot,remote_sessions_list,remote_workspace_add,remote_workspaces_list",
+        "remoteToolCount": 13
+      }
+    },
+    {
+      "verb": "agent-tools.set",
+      "args": {
+        "hosts": true,
+        "workspaces": true,
+        "sessions": true
+      },
+      "expect": {
+        "hosts": true,
+        "workspaces": true,
+        "sessions": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "agent-tools-model-groups"
+      }
+    }
+  ]
+}

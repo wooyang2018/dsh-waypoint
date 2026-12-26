@@ -6,6 +6,8 @@
  * @module @dsh-waypoint/protocol/types
  */
 
+import type { RemoteSessionPending } from './session-state.ts'
+
 /** JSON primitive. */
 export type JsonPrimitive = string | number | boolean | null
 
@@ -158,6 +160,16 @@ export type AgentCapability =
    */
   | 'session.prompt-identity'
   | 'session.cancel'
+  /**
+   * The agent's snapshot route accepts `includePending=1` and returns the
+   * Session's pending input beside the event page when that best-effort read
+   * succeeds.
+   *
+   * Advertised with `session.pending`: an agent that predates the honoured
+   * query parameter ignores it and returns a snapshot without `pending`, so a
+   * client must not treat its omission as an empty queue.
+   */
+  | 'session.snapshot-pending'
   | 'session.archive'
   | 'session.unarchive'
   /**
@@ -170,14 +182,15 @@ export type AgentCapability =
    */
   | 'session.archive-list'
   /**
-   * The agent serves the on-demand list of archived sessions by workspace.
+   * The agent serves the on-demand list of every Session in one workspace,
+   * including archived ones, with titles and creation times.
    *
    * `session.archive-list` only travels ids beside the active list; turning
    * those ids into browsable rows needs the title and creation time, which this
-   * endpoint reads lazily. It is a capability of its own so an older agent is
-   * told to update instead of answering 404 or an empty list.
+   * endpoint reads lazily per workspace. It is a capability of its own so an
+   * older agent is told to update instead of answering 404 or an empty list.
    */
-  | 'session.archived-sessions'
+  | 'session.workspace-sessions'
   /**
    * The agent serves `/sessions/:id/rename`, which writes the remote
    * `session/title`.
@@ -632,6 +645,14 @@ export interface SessionSnapshot {
   readonly events: readonly RemoteSessionEvent[]
   /** True when older events were omitted to respect the request limit. */
   readonly truncated: boolean
+  /**
+   * The Session's pending input when the caller asked for it and the host's
+   * best-effort read succeeded.
+   *
+   * Absence means "not requested or unavailable", not an empty queue. An empty
+   * queue is a present `RemoteSessionPending` with empty arrays.
+   */
+  readonly pending?: RemoteSessionPending
 }
 
 /** Reason a session stream ended. */
@@ -694,8 +715,8 @@ export interface ListSessionsResult {
   readonly archivedSessionIds: readonly string[]
 }
 
-/** One archived Session as Settings shows it, without ever mounting a shadow. */
-export interface RemoteArchivedSession {
+/** One Session in the Settings workspace browser, without ever mounting a shadow. */
+export interface RemoteWorkspaceSession {
   readonly sessionId: string
   /** Latest non-empty `session/title`; omitted when no title could be read. */
   readonly title?: string
@@ -704,20 +725,17 @@ export interface RemoteArchivedSession {
   readonly cwd: string | null
   readonly origin?: 'subagent' | 'side' | 'rewind'
   readonly parentSession?: string
+  /** Whether the host's archive set contains this Session right now. */
+  readonly archived: boolean
 }
 
-/** One remote workspace's archived Sessions, in registry order. */
-export interface RemoteArchivedWorkspace {
+/** Result of the on-demand listing of every Session in one workspace. */
+export interface WorkspaceSessionsResult {
   readonly workspaceId: string
   readonly path: string
   readonly title: string
-  readonly sessions: readonly RemoteArchivedSession[]
-}
-
-/** Result of the on-demand archived-sessions listing. */
-export interface ListArchivedSessionsResult {
-  /** Only workspaces with at least one archived Session, in registry order. */
-  readonly workspaces: readonly RemoteArchivedWorkspace[]
+  /** Active Sessions first, then archived; each group newest first. */
+  readonly sessions: readonly RemoteWorkspaceSession[]
 }
 
 /**
@@ -1233,8 +1251,31 @@ export interface RenameSessionResult {
 
 /** Options accepted by `session.snapshot`. */
 export interface SessionSnapshotOptions {
-  /** Number of most-recent events to include. Defaults to 500; capped by the agent. */
+  /**
+   * Maximum number of events in this page. Defaults to 500; capped by the agent.
+   *
+   * Without `from` the page is the newest window. With `from` it is the first
+   * page starting at that sequence number and moving forward.
+   */
   readonly limit?: number
+  /**
+   * First sequence number to include, inclusive.
+   *
+   * Omitted keeps the historical behaviour: the newest page of the log. When
+   * present, the snapshot is the first page at or after this position instead,
+   * so a caller that already consumed everything below it can advance by
+   * polling page by page. `truncated` is true when the first returned event is
+   * later than this position, meaning the requested start is no longer
+   * available on the host.
+   */
+  readonly from?: number
+  /**
+   * Ask the agent to also read the Session's pending input in this round trip.
+   *
+   * Only agents advertising `session.snapshot-pending` honour this; the response
+   * then carries `pending` when that read succeeds and omits it otherwise.
+   */
+  readonly includePending?: boolean
 }
 
 /**

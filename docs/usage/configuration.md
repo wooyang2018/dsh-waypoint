@@ -95,7 +95,7 @@
 | `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
 | `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |
 | `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none` |
-| `provisionTimeoutMs` | `600000`（60 000–1 800 000） | 一次完整 provision 的超时 | 极慢链路上首次装 DSH 时；调大它不如修网络 |
+| `provisionTimeoutMs` | `600000`（60 000–1 800 000） | `ensureInstalled` 一次调用的总预算：目录准备、上传、bootstrap 脚本与等待 agent 就绪共用同一个截止时刻 | 极慢链路上首次装 DSH 时调大（默认预算同时覆盖安装脚本与等待 agent 两段）；调大它不如修网络 |
 
 `remoteStart` 的三个值差别很实际：
 
@@ -130,11 +130,11 @@
 |---|---|---|---|
 | `mirrorRemote` | `true` | 是否镜像远端工作区**与**会话进本地侧栏。关掉时连定时对账与手动同步都不跑 | 只想让侧栏完全看不到这台远端的任何行时关掉。**它没有「只要工作区行、不要会话」的粒度**——那是两个需求，而代码只有一个开关。配置旧的 `mirrorSessions` 名称会报错并提示改用 `mirrorRemote` |
 | `mirrorPollMs` | `1500`（500–30 000） | 镜像事件日志的轮询间隔 | 想更实时（降低，代价是更多往返）或更省（提高）。对账频率是 `max(5s, mirrorPollMs × 4)`，但那个定时器只在 `mirrorRemote` 为真时存在 |
-| `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像时重放的远端事件上限 | 长会话的历史落在窗口外时上调。**上限是 10 000，不是无限** |
+| `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像的历史窗口，也是增量轮询的单页上限与压缩补取预算 | 长会话的 seed 历史落在窗口外，或突发追赶时希望每页取更多时上调。稳态轮询只读 `lastSeq` 之后的增量，追平时不返回事件。**上限是 10 000，不是无限** |
 | `mirrorRemoteCatalog` | `true` | 镜像会话的 `/` 菜单与命令执行由远端作答 | 想对比原生行为，或某台主机不该收到命令流量时关掉 |
 | `mirrorCommandTimeoutMs` | `120000`（1 000–1 800 000） | 单条转发命令的请求超时 | 有长跑命令（构建、测试套件）时上调 |
 
-`mirrorMaxEvents` 的语义要精确：它是**新建**镜像时的重放上限，不是截断值。超过它的远端会话从可用尾部里第一个完整轮开始镜像，更早的历史留在远端。所以一个"看得见可见的部分轮"比一个空镜像好，而提高这个键是往更早处镜像的唯一办法。上限 10 000 意味着极长的会话无论怎么调都只能看到一段尾巴。
+`mirrorMaxEvents` 同时决定三件事：新建镜像时从远端重放多少历史、增量轮询每页最多请求多少条事件、压缩区间补取的预算。作为历史窗口时它不是本地日志的截断值：超过窗口的远端会话仍从可用尾部里第一个完整轮开始镜像，更早的历史留在远端，所以提高这个键是往更早处镜像的唯一办法。作为轮询页大小时，本地请求会带 `from=lastSeq`，远端只返回尚未消费的增量；一次突发超过该页时由后续轮询接着取，不会因为长会话或调大上限而每轮重传整段历史。上限 10 000 意味着首次 seed 能看到的远端尾巴有限，更早的历史仍留在远端。
 
 `mirrorCommandTimeoutMs` 超时**不**意味着命令没跑：handler 可能合法地跑几分钟，结算仍会从镜像日志回来。所以一次超时之后不要重发同一条命令——去看日志。
 
@@ -178,7 +178,7 @@
 | `maxSnapshotEvents` | `2000`（1–10 000） | 快照请求的硬上限 | 与上面一起上调；单次快照再大也不超过它 |
 | `heartbeatMs` | `15000`（1 000–300 000） | SSE 心跳间隔 | 中间有会掐空闲连接的代理时降低；想减少噪声时提高 |
 
-`defaultSnapshotEvents` 与 `maxSnapshotEvents` 的关系是"默认值"与"天花板"：调用方可以用 `limit` 要更多，但永远拿不到超过上限的量。而它们并不等于 `mirrorMaxEvents`——后者是**本地**新建镜像时请求多少，前者是**远端**在调用方没说要多少时给多少。
+`defaultSnapshotEvents` 与 `maxSnapshotEvents` 的关系是"默认值"与"天花板"：调用方可以用 `limit` 要更多，但永远拿不到超过上限的量。而它们并不等于 `mirrorMaxEvents`——后者是**本地**在 seed、增量轮询与压缩补取时请求的单次页大小，前者是**远端**在调用方没说要多少时给多少。本地请求的一页超过远端天花板时，带 `from` 的增量轮询会在后续页继续读，不会丢掉中间事件。
 
 ### 3.3 人机交互的等待
 
@@ -222,10 +222,10 @@
 
 ## 5. 默认值从哪来
 
-`packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS` 是本地默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它，注释里写明了原因——同一个字面量写在两处是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
+`packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各有一个 `CONFIG_DEFAULTS`，分别是本地与远端默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它。同一个字面量写在两处正是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
 
-远端那 10 个默认值直接写在 `packages/remote-agent/src/config.ts` 的 schema 里，没有等价的 `CONFIG_DEFAULTS`，因为那里没有第二个入口。
+数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
 
-两端都做范围校验：超出范围的数字会被拒绝，而不是被钳制。唯一被钳制而不被拒绝的是终端几何（`cols` 1–240、`rows` 1–80），因为一次 resize 失败不该杀掉一个终端。
+不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
 
 相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)

@@ -77,7 +77,7 @@ import type {
   ForkSessionRequest,
   ForkSessionResult,
   HostInfo,
-  ListArchivedSessionsResult,
+  WorkspaceSessionsResult,
   ListSessionsResult,
   ModelCatalogResult,
   RemoteSessionEvent,
@@ -197,7 +197,7 @@ import {
   isRenameWorkspaceResult,
   isRecord,
   isRemoteWorkspace,
-  isListArchivedSessionsResult,
+  isWorkspaceSessionsResult,
   isRemoteSessionEventPage,
   isSessionSnapshot,
   isSessionStreamFrame,
@@ -325,14 +325,24 @@ export class RemoteAgentClient {
     return this.#request(path, isListSessionsResult)
   }
 
-  /** List the host's archived Sessions by workspace, on demand. */
-  listArchivedSessions(): Promise<ListArchivedSessionsResult> {
-    return this.#request(AGENT_ROUTES.archivedSessions, isListArchivedSessionsResult)
+  /** List every Session in one workspace, active and archived, on demand. */
+  listWorkspaceSessions(workspaceId: string): Promise<WorkspaceSessionsResult> {
+    return this.#request(`${workspaceSessionsPath(workspaceId)}/all`, isWorkspaceSessionsResult)
   }
 
-  /** Read the newest page of a session's event log. */
+  /**
+   * Read a page of a session's event log.
+   *
+   * Without `from` this is the newest window. With `from` it is the first page
+   * starting at that sequence number, which lets a mirror poll only the events
+   * it has not consumed yet.
+   */
   snapshotSession(sessionId: string, options: SessionSnapshotOptions = {}): Promise<SessionSnapshot> {
-    const suffix = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
+    const query: string[] = []
+    if (options.limit !== undefined) query.push(`limit=${encodeURIComponent(String(options.limit))}`)
+    if (options.from !== undefined) query.push(`from=${encodeURIComponent(String(options.from))}`)
+    if (options.includePending === true) query.push('includePending=1')
+    const suffix = query.length === 0 ? '' : `?${query.join('&')}`
     return this.#request(`${sessionPath(sessionId)}${suffix}`, isSessionSnapshot)
   }
 

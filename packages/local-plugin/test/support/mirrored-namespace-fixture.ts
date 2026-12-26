@@ -256,6 +256,8 @@ export async function mirroredNamespaceFixture(
     .find(entry => entry.remoteSessionId === 'child-1')
   assert.ok(childRecord !== undefined, 'the fixture must mirror the subagent child')
   const childSessionId: string = childRecord.localSessionId
+  /** Highest seq pushed through the live follower; `poll` waits for it to land. */
+  let highestPushedSeq = 0
 
   const goalCalls: GoalCall[] = []
   // The fake's stock methods are synchronous on purpose: `@deepseek-ai/dsh-goal`
@@ -602,8 +604,23 @@ export async function mirroredNamespaceFixture(
       f.setLocalAttachment(ref, value)
     },
     setHostPhase(phase) { f.setHostPhase(phase) },
-    pushEvent(event) { f.pushEvent('session-parent', event) },
-    async poll() { await f.poll('session-parent') },
+    pushEvent(event) {
+      highestPushedSeq = Math.max(highestPushedSeq, event.seq)
+      f.pushEvent('session-parent', event)
+    },
+    async poll() {
+      await f.poll('session-parent')
+      // Pushed events arrive through the live follower, not the snapshot. The
+      // early-exit replay path returns sooner than it used to, so wait until the
+      // follower has actually advanced past everything this case pushed.
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline) {
+        const record = f.service.mirrorRecords()
+          .find(candidate => candidate.remoteSessionId === 'session-parent')
+        if ((record?.lastSeq ?? 0) > highestPushedSeq) return
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+    },
     localSession() {
       const session = f.sessions.get(localSessionId)
       assert.ok(session !== undefined, 'the mirror must have created a local Session')

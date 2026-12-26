@@ -22,7 +22,6 @@ import type { CopyKey, Translate } from './locale.ts'
 import { GlobeIcon, PlugIcon, PowerIcon, RestartIcon } from './panel-icons.tsx'
 import { DOT_CLASS, FORWARD_DOT_CLASS, withClass } from './panel-classes.ts'
 import { ModelSection } from './panel-models.tsx'
-import { WorkspaceSection } from './panel-workspaces.tsx'
 
 /**
  * Translation key per host phase, spelled as literals.
@@ -275,7 +274,6 @@ export interface HostCardProps {
   readonly host: HostView
   readonly expanded: boolean
   readonly busy: string | null
-  readonly setBusy: (value: string | null) => void
   readonly pendingModelSource: { readonly hostId: string, readonly source: 'proxy' | 'direct' } | null
   readonly run: (key: string, task: () => Promise<void>) => Promise<void>
   readonly onToggle: (host: HostView) => Promise<void>
@@ -284,7 +282,6 @@ export interface HostCardProps {
   readonly onApplyModelSource: (host: HostView, source: 'proxy' | 'direct') => Promise<void>
   readonly onSwitchAutoProvision: (host: HostView, enabled: boolean) => Promise<void>
   readonly hostActions: (host: HostView) => readonly MenuAction[]
-  readonly onHostChanged: () => Promise<void>
   readonly catalogs: Map<string, import('@dsh-waypoint/protocol').ModelCatalogResult>
   readonly onClearModelSource: () => void
   /** The page's poll tick, for the retry countdown. */
@@ -300,8 +297,8 @@ export interface HostCardProps {
  * @returns the card.
  */
 export function HostCard({
-  api, t, host, expanded, busy, setBusy, pendingModelSource, run, onToggle, onOpenWebUi,
-  onRequestModelSource, onApplyModelSource, onSwitchAutoProvision, hostActions, onHostChanged, catalogs,
+  api, t, host, expanded, busy, pendingModelSource, run, onToggle, onOpenWebUi,
+  onRequestModelSource, onApplyModelSource, onSwitchAutoProvision, hostActions, catalogs,
   onClearModelSource, now, security: securityState = DEFAULT_SECURITY_STATE,
 }: HostCardProps): JSX.Element {
   const connected = host.phase === 'connected'
@@ -645,14 +642,6 @@ export function HostCard({
         </div>
       </section>
 
-                          <WorkspaceSection
-        api={api}
-        t={t}
-        host={host}
-        busy={busy}
-        setBusy={setBusy}
-        onHostChanged={onHostChanged}
-      />
       <ModelSection
         api={api}
         t={t}

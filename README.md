@@ -97,9 +97,9 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 
 | Component | Version |
 |---|---|
-| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) (tested) |
+| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested) |
 | Plugin | [**2.2.3**](https://www.npmjs.com/package/dsh-waypoint) |
-| Remote DSH runtime | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) (tested; new installs follow the local DSH version) |
+| Remote DSH runtime | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version) |
 | Remote Node.js | [**22.19+**](https://nodejs.org/en/download) (one-click nvm + latest LTS install from the host card) |
 | Remote OS | Linux or macOS |
 
@@ -352,10 +352,12 @@ Deleting the workspace registration from the host is different: the local row, i
 and its binding are removed without a tombstone, and registering the same directory again mirrors it
 automatically on the next sync. Archiving a mirrored Session asks the host to archive it and then
 deletes the local shadow; archived remote Sessions stay absent, and unarchiving one in the remote DSH
-UI lets the next sync seed a fresh shadow. Settings also has an **Archived sessions** section under
-each host's workspaces: it reads the host's archive set on demand, shows each remote-archived Session
-by workspace, and offers **Unarchive** per row. That action unarchives on the host first and then
-rebuilds a fresh shadow when the Session is mirrorable; browsing alone creates no local shadow.
+UI lets the next sync seed a fresh shadow. Settings puts workspaces in a top-level **Workspaces** card
+below the Hosts card, grouped by host. Clicking a workspace row expands every Session of that
+workspace: active Sessions are normal, while remote-archived Sessions are gray and tagged
+**Archived**. Active rows offer **Archive** (remote archive, then delete the local shadow); archived
+rows offer **Unarchive** (remote unarchive, then rebuild a shadow when mirrorable). Browsing alone
+creates no local shadow and never writes the local archive set.
 
 The Settings page tells you when a row is in that state: **Settings → Remote development** lists each
 remote registration with a state dot — **Synced**, **Removed here**, or **Pending** — and a `⋯` menu
@@ -561,6 +563,8 @@ page so the repository needs only one place to look.
 
 **`docs/specs/` — approved designs**
 
+- [Mirror pending reads in one snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md) — approved design for merging pending input into the poll snapshot, keeping explicit reads under `PollGate`, and looking hosts up by id
+- [Slower polling while SSE is healthy](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md) — approved design for reconciliation-cadence polling with fast fallback on stream failure, and one shared heartbeat ticker per remote service
 - [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 
 ## Packages

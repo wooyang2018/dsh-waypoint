@@ -71,7 +71,7 @@ import {
   type ForkSessionResult,
   type HostInfo,
   type ListSessionsResult,
-  type ListArchivedSessionsResult,
+  type WorkspaceSessionsResult,
   type ModelCatalogResult,
   type PromptSessionRequest,
   type RemoteModel,
@@ -86,7 +86,7 @@ import {
   type SelectModelRequest,
   type ListWorkspacesResult,
   type RemoteSessionSummary,
-  type RemoteArchivedSession,
+  type RemoteWorkspaceSession,
   type RemoteWorkspace,
   type SessionSnapshot,
   type SessionStreamFrame,
@@ -144,7 +144,6 @@ import {
 } from './forwarded.ts'
 import { scheduleService } from './schedule.ts'
 import {
-  findWorkspaceId,
   projectSession,
   projectWorkspaces,
   toWireEvent,
@@ -163,6 +162,7 @@ import {
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
 import { ApprovalBridge } from './approvals.ts'
+import { HeartbeatTicker } from './heartbeat.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -174,6 +174,44 @@ const COLD_SCAN_PAGE = 500
 
 /** Safety ceiling while scanning a cold log without event-count metadata. */
 const COLD_SCAN_LIMIT = 100_000
+
+/**
+ * Fixed-capacity ring retaining the newest `capacity` items in insertion order.
+ *
+ * The cold-log scan used to spread and reslice its retained tail on every page,
+ * copying up to `maxSnapshotEvents` entries per page. This keeps the same last-N
+ * semantics with O(1) per written event and O(capacity) memory.
+ */
+class TailBuffer<T> {
+  readonly #capacity: number
+  readonly #items: Array<T | undefined>
+  #start = 0
+  #size = 0
+
+  constructor(capacity: number) {
+    this.#capacity = capacity
+    this.#items = new Array<T | undefined>(capacity)
+  }
+
+  push(item: T): void {
+    if (this.#capacity <= 0) return
+    if (this.#size < this.#capacity) {
+      this.#items[(this.#start + this.#size) % this.#capacity] = item
+      this.#size += 1
+      return
+    }
+    this.#items[this.#start] = item
+    this.#start = (this.#start + 1) % this.#capacity
+  }
+
+  toArray(): T[] {
+    const ordered: T[] = []
+    for (let index = 0; index < this.#size; index += 1) {
+      ordered.push(this.#items[(this.#start + index) % this.#capacity] as T)
+    }
+    return ordered
+  }
+}
 
 /**
  * Whether a pid is running, and what the kernel says it is.
@@ -351,6 +389,8 @@ export class RemoteAgentService {
   #state: AgentState | undefined
   /** Identity fields every state write carries; completed by the bound port. */
   readonly #baseState: PendingState
+  /** One interval shared by every Session follower on this service. */
+  readonly #heartbeat: HeartbeatTicker
   /** Pending approvals, attached streams and their race with the remote UI. */
   readonly #approvals: ApprovalBridge
   /**
@@ -379,6 +419,7 @@ export class RemoteAgentService {
     startedAt: string,
     dshVersion: string,
   ) {
+    this.#heartbeat = new HeartbeatTicker(config.heartbeatMs)
     this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
@@ -573,7 +614,7 @@ export class RemoteAgentService {
         'session.archive',
         'session.unarchive',
         'session.archive-list',
-        'session.archived-sessions',
+        'session.workspace-sessions',
         'session.rename',
         'session.preset',
         'approval.follow',
@@ -636,6 +677,11 @@ export class RemoteAgentService {
         // degrades to `{ active: false }` rather than withholding the route, because
         // a mirror without a queue would be worse than a mirror without a plan.
         'session.pending',
+        // Unconditional beside `session.pending`: the snapshot route accepts
+        // `includePending=1` in this build and returns pending input when that
+        // best-effort read succeeds. Absence in a snapshot still means "not read
+        // or unavailable", never an empty queue.
+        'session.snapshot-pending',
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
       modelBaseUrl: process.env.DEEPSEEK_BASE_URL ?? null,
@@ -806,62 +852,53 @@ export class RemoteAgentService {
   }
 
   /**
-   * List archived Sessions by workspace for the Settings browser.
+   * List every Session in one workspace for the Settings browser.
    *
-   * Unlike `listSessions`, this answers from the host's archive set and includes
-   * Sessions that were never mirrored. It is on-demand and read-only: the only
-   * extra work is reading the newest `session/title` from each archived log;
-   * a failed title lookup degrades that row instead of failing the listing.
+   * Membership is the registry account itself, so archived Sessions are
+   * included and tagged instead of filtered out. The call is on-demand and
+   * read-only: the only extra work is reading the newest `session/title` from
+   * each Session log; a failed title lookup degrades that row instead of
+   * failing the listing.
    */
-  async listArchivedSessions(): Promise<ListArchivedSessionsResult> {
-    const archived = this.#archivedSessionIds()
-    const workspaces = this.ctx.workspaceRegistry.list()
-    const persisted = await this.#persistedBySession()
-    const entries: Array<{ workspace: (typeof workspaces)[number]; sessionId: string }> = []
-    for (const workspace of workspaces) {
-      for (const sessionId of workspace.sessionIds.map(String)) {
-        if (archived.has(sessionId)) entries.push({ workspace, sessionId })
-      }
+  async listWorkspaceSessions(workspaceId: string): Promise<WorkspaceSessionsResult> {
+    const workspace = this.ctx.workspaceRegistry.list().find(item => String(item.id) === workspaceId)
+    if (workspace === undefined) {
+      throw new RemoteProtocolError({
+        code: 'workspace/not-found',
+        message: `workspace ${workspaceId} is not registered on this host`,
+        details: { workspaceId },
+      })
     }
-    const titles = await mapWithConcurrency(entries, 4, async entry => {
-      return await this.#archivedSessionTitle(entry.sessionId)
+    const archived = this.#archivedSessionIds()
+    const persisted = await this.#persistedBySession()
+    const sessionIds = [...new Set(workspace.sessionIds.map(String))]
+    const titles = await mapWithConcurrency(sessionIds, 4, async sessionId => {
+      return await this.#sessionTitle(sessionId)
     })
-    const byWorkspace = new Map<string, RemoteArchivedSession[]>()
-    entries.forEach((entry, index) => {
-      const id = String(entry.workspace.id)
-      const sessionId = entry.sessionId
+    const sessions: RemoteWorkspaceSession[] = sessionIds.map((sessionId, index) => {
       const live = this.ctx.sessions.get(sessionId as SessionId)
-      const snapshot = persisted.get(sessionId)
-      const header = live?.header ?? snapshot?.header
+      const header = live?.header ?? persisted.get(sessionId)?.header
       const title = titles[index]
-      const session: RemoteArchivedSession = {
+      return {
         sessionId,
         ...title === undefined ? {} : { title },
         ...header === undefined ? {} : { createdAt: new Date(header.createdAt).toISOString() },
         cwd: header?.cwd ?? null,
         ...header?.origin === undefined ? {} : { origin: header.origin },
         ...header?.parentSession === undefined ? {} : { parentSession: String(header.parentSession) },
+        archived: archived.has(sessionId),
       }
-      const sessions = byWorkspace.get(id)
-      if (sessions === undefined) byWorkspace.set(id, [session])
-      else sessions.push(session)
     })
-    const result = []
-    for (const workspace of workspaces) {
-      const id = String(workspace.id)
-      const sessions = byWorkspace.get(id)
-      if (sessions === undefined || sessions.length === 0) continue
-      sessions.sort((left, right) => {
-        if (left.createdAt !== right.createdAt) {
-          if (left.createdAt === undefined) return 1
-          if (right.createdAt === undefined) return -1
-          return right.createdAt.localeCompare(left.createdAt)
-        }
-        return left.sessionId.localeCompare(right.sessionId)
-      })
-      result.push({ workspaceId: id, path: workspace.path, title: workspace.title, sessions })
-    }
-    return { workspaces: result }
+    sessions.sort((left, right) => {
+      if (left.archived !== right.archived) return left.archived ? 1 : -1
+      if (left.createdAt !== right.createdAt) {
+        if (left.createdAt === undefined) return 1
+        if (right.createdAt === undefined) return -1
+        return right.createdAt.localeCompare(left.createdAt)
+      }
+      return left.sessionId.localeCompare(right.sessionId)
+    })
+    return { workspaceId: String(workspace.id), path: workspace.path, title: workspace.title, sessions }
   }
 
   /**
@@ -871,7 +908,7 @@ export class RemoteAgentService {
    * scanned from the tail in pages so a title near the start is still found
    * without assuming where renames land. Any failure is logged and omitted.
    */
-  async #archivedSessionTitle(sessionId: string): Promise<string | undefined> {
+  async #sessionTitle(sessionId: string): Promise<string | undefined> {
     const newestTitle = (events: readonly SessionEvent[]): string | undefined => {
       for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index] as unknown as { type?: string; data?: { title?: unknown } }
@@ -919,7 +956,7 @@ export class RemoteAgentService {
         await handle.close()
       }
     } catch (error) {
-      this.ctx.logger.warn('dsh-waypoint-agent: could not read title of archived Session %s: %s', sessionId, String(error))
+      this.ctx.logger.warn('dsh-waypoint-agent: could not read title of Session %s: %s', sessionId, String(error))
       return undefined
     }
   }
@@ -2079,7 +2116,7 @@ export class RemoteAgentService {
   // --------------------------------------------------------------------------
 
   /**
-   * Read the newest page of one session's event log.
+   * Read one page of a session's event log.
    *
    * `limit` is how much *history* the caller wants, and this method honours it up
    * to `maxSnapshotEvents`. That ceiling is a bound on one reply rather than on
@@ -2088,27 +2125,92 @@ export class RemoteAgentService {
    * is what `maxSnapshotEvents` protects — a request cannot make this host
    * serialise an unbounded reply — so a larger ask is served by paging the
    * durable log instead of by silently truncating to the ceiling.
+   *
+   * Without `from` the page is the newest window, which is what a seed and a
+   * compatibility caller expect. With `from` the page starts at that sequence
+   * number and moves forward, so a mirror that already holds everything below it
+   * asks for the delta instead of re-reading the same tail. `cursor` remains the
+   * end of the whole log in both modes; `truncated` in forward mode means the
+   * requested start was no longer readable (the next returned event starts later),
+   * not that more events follow this page.
    */
-  async snapshotSession(hostId: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
+  async snapshotSession(
+    hostId: string,
+    sessionId: string,
+    limit?: number,
+    from?: number,
+    includePending = false,
+  ): Promise<SessionSnapshot> {
+    const snapshot = await this.#snapshotSessionPage(hostId, sessionId, limit, from)
+    if (!includePending) return snapshot
+    // Best effort and after the snapshot: a pending failure loses only this
+    // response's freshness, never the snapshot it is travelling beside.
+    try {
+      return { ...snapshot, pending: await this.pendingState(sessionId) }
+    } catch (error) {
+      try {
+        this.ctx.logger.debug(
+          `dsh-waypoint-agent: snapshot pending read failed for ${sessionId}: ${messageOf(error)}`,
+        )
+      } catch {
+        // Logging must not turn the optional half into a snapshot failure.
+      }
+      return snapshot
+    }
+  }
+
+  async #snapshotSessionPage(
+    hostId: string,
+    sessionId: string,
+    limit?: number,
+    from?: number,
+  ): Promise<SessionSnapshot> {
+    if (from !== undefined && (!Number.isSafeInteger(from) || from < 0)) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'from must be a non-negative safe integer',
+        details: { from },
+      })
+    }
     const wanted = Math.max(limit ?? this.config.defaultSnapshotEvents, 1)
     const pageSize = this.config.maxSnapshotEvents
     // A reply never exceeds one page, however much was asked for. Both branches
     // below read at most `pageSize` events, so the body stays bounded whatever
     // `wanted` says — and a caller that needs more asks again from the cursor.
     const bounded = Math.min(wanted, pageSize)
-    const workspaceId = findWorkspaceId(
-      this.ctx.workspaceRegistry.list().map(workspace => ({
-        id: String(workspace.id),
-        sessionIds: workspace.sessionIds.map(String),
-      })),
-      sessionId,
-    )
+    const workspaceId = this.#workspaceIdForSession(sessionId)
 
     const live = this.ctx.sessions.get(sessionId as SessionId)
     if (live !== undefined) {
       const end = live.seq
-      const from = Math.max(0, end - bounded)
-      const events = live.snapshotEvents(from as SessionLogOffset, end as SessionLogOffset).map(toWireEvent)
+      if (from !== undefined) {
+        if (from >= end) {
+          return {
+            hostId,
+            sessionId,
+            cursor: end,
+            live: true,
+            workspaceId,
+            cwd: live.header.cwd ?? null,
+            events: [],
+            truncated: false,
+          }
+        }
+        const to = Math.min(end, from + bounded)
+        const events = live.snapshotEvents(from as SessionLogOffset, to as SessionLogOffset).map(toWireEvent)
+        return {
+          hostId,
+          sessionId,
+          cursor: end,
+          live: true,
+          workspaceId,
+          cwd: live.header.cwd ?? null,
+          events,
+          truncated: events.length > 0 && events[0]!.seq > from,
+        }
+      }
+      const legacyFrom = Math.max(0, end - bounded)
+      const events = live.snapshotEvents(legacyFrom as SessionLogOffset, end as SessionLogOffset).map(toWireEvent)
       return {
         hostId,
         sessionId,
@@ -2117,7 +2219,7 @@ export class RemoteAgentService {
         workspaceId,
         cwd: live.header.cwd ?? null,
         events,
-        truncated: from > 0,
+        truncated: legacyFrom > 0,
       }
     }
 
@@ -2133,6 +2235,34 @@ export class RemoteAgentService {
     const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
     try {
       if (snapshot.eventCount !== undefined) {
+        if (from !== undefined) {
+          const total = snapshot.eventCount
+          if (from >= total) {
+            return {
+              hostId,
+              sessionId,
+              cursor: total,
+              live: false,
+              workspaceId,
+              cwd: snapshot.header.cwd ?? null,
+              events: [],
+              truncated: false,
+            }
+          }
+          const count = Math.min(bounded, total - from)
+          const page = await handle.read(from, count)
+          const events = page.events.map(toWireEvent)
+          return {
+            hostId,
+            sessionId,
+            cursor: total,
+            live: false,
+            workspaceId,
+            cwd: snapshot.header.cwd ?? null,
+            events,
+            truncated: events.length > 0 && events[0]!.seq > from,
+          }
+        }
         const offset = Math.max(0, snapshot.eventCount - bounded)
         const page = await handle.read(offset, bounded)
         const events = page.events.map(toWireEvent)
@@ -2150,14 +2280,20 @@ export class RemoteAgentService {
 
       let offset = 0
       let total = 0
-      let tail: SessionEvent[] = []
+      const tail = new TailBuffer<SessionEvent>(bounded)
+      const forward: SessionEvent[] = []
       for (;;) {
         const page = await handle.read(offset, COLD_SCAN_PAGE)
         if (page.events.length === 0) break
         total += page.events.length
         offset += page.events.length
-        tail = [...tail, ...page.events]
-        if (tail.length > bounded) tail = tail.slice(-bounded)
+        if (from === undefined) {
+          for (const event of page.events) tail.push(event)
+        } else if (forward.length < bounded) {
+          for (const event of page.events) {
+            if (event.seq >= from && forward.length < bounded) forward.push(event)
+          }
+        }
         if (total >= COLD_SCAN_LIMIT) {
           throw new RemoteProtocolError({
             code: 'request/too-large',
@@ -2166,20 +2302,40 @@ export class RemoteAgentService {
           })
         }
       }
-      const events = tail.map(toWireEvent)
+      const selected = from === undefined ? tail.toArray() : forward
+      const events = selected.map(toWireEvent)
       return {
         hostId,
         sessionId,
-        cursor: events.length === 0 ? total : events[events.length - 1]!.seq + 1,
+        cursor: from === undefined
+          ? events.length === 0 ? total : events[events.length - 1]!.seq + 1
+          : total,
         live: false,
         workspaceId,
         cwd: snapshot.header.cwd ?? null,
         events,
-        truncated: total > events.length,
+        truncated: from === undefined
+          ? total > events.length
+          : events.length > 0 && events[0]!.seq > from,
       }
     } finally {
       await handle.close()
     }
+  }
+
+  /**
+   * Resolve the workspace owning one Session without building an intermediate index.
+   *
+   * Always read live from the registry — membership changes have no generic event
+   * to invalidate a cache — but walk the workspace list once with no mapped copies.
+   */
+  #workspaceIdForSession(sessionId: string): string | null {
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      for (const candidate of workspace.sessionIds) {
+        if (String(candidate) === sessionId) return String(workspace.id)
+      }
+    }
+    return null
   }
 
   /**
@@ -2347,7 +2503,7 @@ export class RemoteAgentService {
     const live = await this.assertCanFollow(sessionId, cursor)
     return followLiveSession(this.ctx, live, cursor, {
       hostId,
-      heartbeatMs: this.config.heartbeatMs,
+      heartbeat: this.#heartbeat,
       signal,
     })
   }
@@ -2510,6 +2666,7 @@ export class RemoteAgentService {
    * the host-side probe, not by a note written on the way out.
    */
   async dispose(): Promise<void> {
+    this.#heartbeat.dispose()
     await this.terminals.dispose()
   }
 

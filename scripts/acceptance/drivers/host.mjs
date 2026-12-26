@@ -36,6 +36,7 @@ import { join, resolve } from 'node:path'
 import { electronCliLaunch } from '../../lib/dsh-runtime.mjs'
 import { readManifest, repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
+import { startLocalScriptedModel } from '../local-scripted-model.mjs'
 import { redact } from '../redact.mjs'
 import { connectPage } from './page.mjs'
 
@@ -383,7 +384,43 @@ export function patchYaml(sshConfigPath, extra) {
  * @returns {Record<string, string>}
  */
 export function fixtureModelEnv(fixtureModel) {
-  return fixtureModel ? { DEEPSEEK_API_KEY: 'wp-acceptance-scripted-key' } : {}
+  return fixtureModel
+    ? {
+        DEEPSEEK_API_KEY: 'wp-acceptance-scripted-key',
+        ACCEPTANCE_SCRIPTED_MODEL_KEY: 'wp-acceptance-scripted-key',
+      }
+    : {}
+}
+
+/** Provider id the driver adds for a local scripted-model run. */
+export const LOCAL_SCRIPTED_PROVIDER_ID = 'acceptance-scripted'
+
+/** Model id the driver adds for a local scripted-model run. */
+export const LOCAL_SCRIPTED_MODEL_ID = 'acceptance-scripted'
+
+/** Environment variable naming the placeholder key for the local scripted provider. */
+export const LOCAL_SCRIPTED_KEY_ENV = 'ACCEPTANCE_SCRIPTED_MODEL_KEY'
+
+/**
+ * The provider profile a local scripted-model run adds to the throwaway profile.
+ *
+ * The endpoint is bound to `127.0.0.1` by the driver, so no credential or
+ * network route is involved. `apiKeyEnv` still has to name a variable the Host
+ * can resolve; the child environment carries a non-secret placeholder under it.
+ *
+ * @param {number} port Loopback port the scripted endpoint listens on.
+ * @returns {Record<string, unknown>} One `llm-pi-ai.providers` entry.
+ */
+export function localScriptedProvider(port) {
+  return {
+    [LOCAL_SCRIPTED_PROVIDER_ID]: {
+      displayName: 'Acceptance Scripted',
+      apiKeyEnv: LOCAL_SCRIPTED_KEY_ENV,
+      api: 'anthropic-messages',
+      baseURL: `http://127.0.0.1:${String(port)}`,
+      models: [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }],
+    },
+  }
 }
 
 /**
@@ -402,6 +439,9 @@ export function fixtureModelEnv(fixtureModel) {
  *   client-side throw leaves nothing in the DOM or in either side's log, so a run
  *   that only reads the DOM reports it as silence.
  * @property {ChildProcess} child
+ * @property {import('../local-scripted-model.mjs').LocalScriptedModel | undefined} localModel
+ *   In-process scripted model endpoint for this run, when the scenario declares
+ *   `localScriptedModel: true`. Closed with the host.
  * @property {() => Promise<string>} restart Stop and start the same home again.
  * @property {() => Promise<void>} close Stop everything and remove the home.
  */
@@ -417,6 +457,9 @@ export function fixtureModelEnv(fixtureModel) {
  *   compose into the throwaway local DSH profile's `llm-pi-ai` row. This is
  *   test setup, not plugin config: it gives the proxy path a local catalog that
  *   differs from the remote host's own catalog.
+ * @property {boolean} [localScriptedModel] Start the in-process scripted model
+ *   endpoint, add its provider, and make it the throwaway local Host's default
+ *   model. Used by scenarios that prove a local-Host model tool call.
  * @property {boolean} [fixtureModel] Replace any inherited provider key with a
  *   non-secret placeholder, so `copyModelKey` can only copy the placeholder.
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
@@ -468,13 +511,30 @@ export async function startHost(options) {
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-approval@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
-  const localProviders = options.localModelConfig === undefined
-    ? ''
-    : `- id: llm-pi-ai\n  config:\n    providers: ${JSON.stringify(options.localModelConfig)}\n`
-  writeFileSync(
-    join(home, 'profiles', 'web', 'cordis.patch.yml'),
-    `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n${localProviders}`,
-  )
+  /** @type {import('../local-scripted-model.mjs').LocalScriptedModel | undefined} */
+  let localModel
+  let localProviders = ''
+  try {
+    if (options.localScriptedModel === true) localModel = await startLocalScriptedModel()
+    /** @type {Record<string, unknown> | undefined} */
+    let providers = options.localModelConfig === undefined ? undefined : { ...options.localModelConfig }
+    if (localModel !== undefined) {
+      providers = { ...(providers ?? {}), ...localScriptedProvider(localModel.port) }
+    }
+    if (providers !== undefined) {
+      localProviders = `- id: llm-pi-ai\n  config:\n    providers: ${JSON.stringify(providers)}\n`
+    }
+    if (localModel !== undefined) {
+      localProviders += `- id: agent-default-model\n  config:\n    provider: ${LOCAL_SCRIPTED_PROVIDER_ID}\n    model: ${LOCAL_SCRIPTED_MODEL_ID}\n`
+    }
+    writeFileSync(
+      join(home, 'profiles', 'web', 'cordis.patch.yml'),
+      `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n${localProviders}`,
+    )
+  } catch (error) {
+    await localModel?.close().catch(() => {})
+    throw error
+  }
   mkdirSync(join(home, 'waypoint'), { recursive: true })
 
   const logPath = join(home, 'host.log')
@@ -529,6 +589,7 @@ export async function startHost(options) {
       get consoleMessages() { return attached.consoleMessages ?? [] },
       carrier,
       child,
+      localModel,
       /**
        * Stop and start the same home again, re-attaching a page.
        *
@@ -553,6 +614,7 @@ export async function startHost(options) {
         return next
       },
       async close() {
+        await localModel?.close().catch(() => {})
         await attached.close().catch(() => {})
         stopChild(child)
         await waitForExit(child)
@@ -573,6 +635,7 @@ export async function startHost(options) {
       },
     }
   } catch (error) {
+    await localModel?.close().catch(() => {})
     stopChild(child)
     await waitForExit(child)
     throw new Error(`${String(error)}\n--- ${logPath} ---\n${tail(logPath)}`)

@@ -78,9 +78,9 @@
 
 | 组件 | 版本 |
 |---|---|
-| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)（已测试） |
+| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)（已测试） |
 | 插件 | [**2.2.3**](https://www.npmjs.com/package/dsh-waypoint) |
-| 远端 DSH 运行时 | [**0.3.0-rc.4**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)（已测试；新装默认跟随本地 DSH 版本） |
+| 远端 DSH 运行时 | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)（已测试；新装默认跟随本地 DSH 版本） |
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
 | 远端系统 | Linux 或 macOS |
 
@@ -222,7 +222,7 @@ node scripts/dev/install-local.mjs --profile web
 
 要恢复，用 **设置 → 远程开发 → ⋯ → 恢复镜像**，或用**添加工作区**选择同一个远端设备与目录再加一次。插件清掉墓碑、复用锚点并从远端快照重新构建镜像：本机未发送的草稿与视图状态被丢弃，而远端会话（包括已归档的会话）与运行中的轮次不受影响。**恢复镜像**在已同步的行上也提供，用来丢弃本地投影并重新从远端拉取。从已移除的工作区创建会话必须先恢复；仅在远端 catalog 里发现它不会恢复同步。
 
-在远端删除工作区注册是另一回事：本地行、它的影子会话与绑定都被删除且不写墓碑，之后在同一路径重新注册，下一趟同步会自动重新镜像。归档镜像会话会先请求远端归档，成功后删除本地影子；远端已归档的会话保持不出现，在远端 DSH UI 取消归档后，下一趟同步会新建影子。设置页还在每台主机的工作区下方提供独立的**已归档会话**区域：展开时才读取远端归档集合，按工作区列出会话，并为每行提供**取消归档**按钮。按钮先在远端取消归档，再在可镜像时重新生成影子；只浏览不会在本地创建影子。
+在远端删除工作区注册是另一回事：本地行、它的影子会话与绑定都被删除且不写墓碑，之后在同一路径重新注册，下一趟同步会自动重新镜像。归档镜像会话会先请求远端归档，成功后删除本地影子；远端已归档的会话保持不出现，在远端 DSH UI 取消归档后，下一趟同步会新建影子。设置页把工作区放在主机卡下方的独立顶层**工作区**卡片里，并按主机分段；点击某个工作区行会在该行下方展开这个工作区的全部会话，未归档会话正常显示，远端已归档会话显示为灰色并带「已归档」标记。正常行提供**归档**（远端归档成功后再删除本地影子），已归档行提供**取消归档**（远端取消归档成功后再重建影子）；只展开浏览不会创建影子，也不写本地归档集合。
 
 设置页会说明某行处于什么状态：**设置 → 远程开发**为每个远端注册列一个状态点——**已同步**、**本地已移除**、**待同步**——以及一个 `⋯` 菜单，提供**恢复镜像**、**新建会话**、**重命名**、**复制路径**、**删除**（已移除的行改为提供**恢复镜像**与**复制路径**；对已同步的行点恢复镜像会先弹出内联确认，说明会丢弃本地草稿与视图状态）。手动**同步到本地**会先要求确认，再按远端重建每个未本地移除、未隐藏工作区的镜像（丢弃未发送草稿与本地视图状态），并报告重建数与跳过数（跳过项只有已移除与隐藏工作区）；自动对账仍保持增量。会话数是路径旁的两个图标——本地镜像的数量与远端已归档的数量——从不合并成一个总数。机制见 [docs/internals/workspaces.md](docs/internals/workspaces.md)。
 
@@ -345,6 +345,8 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 **`docs/specs/` 已批准的设计规格**
 
+- [镜像 pending 读取合并进 snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md)——把每轮 poll 的 pending 合并进 snapshot，显式刷新继续经过 `PollGate`，并按 `hostId` 查主机
+- [SSE 健康时轮询降为对账频率](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md)——流健康时降低 poll 频率、流异常立即恢复快轮询，并把每 follower 心跳改为每服务共享 ticker
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 
 ## 包结构

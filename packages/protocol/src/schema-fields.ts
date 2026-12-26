@@ -198,22 +198,15 @@ export const REMOTE_WORKSPACE = {
   updatedAt: isoString(),
 } as const satisfies Shape
 
-/** One archived Session row in the on-demand Settings listing. */
-export const REMOTE_ARCHIVED_SESSION = {
+/** One Session row in the on-demand Settings workspace browser. */
+export const REMOTE_WORKSPACE_SESSION = {
   sessionId: string(),
   title: optional(string()),
   createdAt: optional(isoString()),
   cwd: nullableString(),
   origin: optional(oneOf('subagent', 'side', 'rewind')),
   parentSession: optional(string()),
-} as const satisfies Shape
-
-/** One workspace group in the on-demand Settings listing. */
-export const REMOTE_ARCHIVED_WORKSPACE = {
-  workspaceId: string(),
-  path: string(),
-  title: string(),
-  sessions: { check: { kind: 'objectArray', element: REMOTE_ARCHIVED_SESSION } },
+  archived: boolean(),
 } as const satisfies Shape
 
 export const SHAPES = {
@@ -284,8 +277,11 @@ export const SHAPES = {
     sessions: { check: { kind: 'objectArray', element: REMOTE_SESSION_SUMMARY } },
     archivedSessionIds: stringArray(),
   },
-  /** On-demand archived Sessions, grouped by workspace. */
-  ListArchivedSessionsResult: {
-    workspaces: { check: { kind: 'objectArray', element: REMOTE_ARCHIVED_WORKSPACE } },
+  /** On-demand listing of every Session in one workspace (active + archived). */
+  WorkspaceSessionsResult: {
+    workspaceId: string(),
+    path: string(),
+    title: string(),
+    sessions: { check: { kind: 'objectArray', element: REMOTE_WORKSPACE_SESSION } },
   },
 } as const satisfies Readonly<Record<string, Shape>>

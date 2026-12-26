@@ -153,6 +153,7 @@ describe('Security capabilities settings card', () => {
       node.children.map(child => String(child)).join(''))
     assert.deepEqual(headings, [
       zh['settings.hosts'],
+      zh['settings.workspaces'],
       zh['settings.discovered.title'],
       zh['settings.agentTools.title'],
       zh['settings.security.title'],

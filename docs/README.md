@@ -9,7 +9,7 @@
 | [`usage/`](usage/getting-started.md) | 装、用、配、安全 | 使用者与运维 |
 | [`internals/`](internals/architecture.md) | 机制：一个远端目录怎么变成本地工作区 | 改代码的人 |
 | [`contributing/`](contributing/development.md) | 构建、测试、验收、适配新 DSH 版本 | 贡献者与维护者 |
-| [`specs/`](specs/2026-12-26-agent-discovery-config-cleanup.md) | 已批准的设计规格：背景、边界与验收 | 实施与评审的人 |
+| [`specs/`](specs/2026-12-26-mirror-pending-snapshot.md) | 已批准的设计规格：背景、边界与验收 | 实施与评审的人 |
 
 ## 从这里开始
 
@@ -57,4 +57,6 @@
 
 | 页面 | 回答什么问题 | 写给谁 |
 |---|---|---|
+| [镜像 pending 读取合并进 snapshot](specs/2026-12-26-mirror-pending-snapshot.md) | 如何把每轮 poll 的 pending 读取并入 snapshot、保持显式刷新受 `PollGate` 约束，并按 `hostId` 做 O(1) 主机查找 | 实施与评审的人 |
+| [SSE 健康时轮询降为对账频率](specs/2026-12-26-mirror-stream-poll-reconcile.md) | 流健康时 poll 如何降为兜底对账频率、流异常如何立即恢复快轮询，以及多 follower 如何共享一个心跳 ticker | 实施与评审的人 |
 | [移除停机注记、`ask` 主机密钥选项与 `remoteDshVersion`](specs/2026-12-26-agent-discovery-config-cleanup.md) | 状态文件只写绑定事实、发现返回结构化结果与恢复规则表，以及两项配置删除的范围与验收 | 实施者、审查者 |

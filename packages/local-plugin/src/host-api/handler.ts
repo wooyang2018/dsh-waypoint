@@ -301,14 +301,26 @@ const HANDLERS: EndpointHandlers = {
       optionalStringField(body, 'workspaceId'),
     )
   },
-  'host/sessions/archived': async ({ service, mirrors, payload }) => {
+  'host/workspace/sessions': async ({ service, mirrors, payload }) => {
     const body = requireRecord(payload)
     const hostId = requireStringField(body, 'hostId')
-    const result = await service.archivedSessions(hostId)
-    return {
-      workspaces: result.workspaces.filter(workspace =>
-        mirrors?.isTestHidden(workspace.workspaceId, workspace.path) !== true),
+    const result = await service.workspaceSessions(hostId, requireStringField(body, 'workspaceId'))
+    if (mirrors?.isTestHidden(result.workspaceId, result.path) === true) {
+      throw new LocalError('request/invalid', 'this workspace is hidden from the local settings page', {
+        retryable: false,
+      })
     }
+    return result
+  },
+  'host/session/archive': async ({ mirrors, payload }) => {
+    const body = requireRecord(payload)
+    if (mirrors === undefined) {
+      throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    }
+    return await mirrors.archiveWorkspaceSession(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
+    )
   },
   'host/session/unarchive': async ({ mirrors, payload }) => {
     const body = requireRecord(payload)

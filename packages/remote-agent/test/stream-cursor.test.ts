@@ -77,7 +77,8 @@ async function collect(
   const frames: Array<{ type: string, cursor: number, event?: { seq: number } }> = []
   const iterator = followLiveSession(setup.ctx, setup.session, startCursor, {
     hostId: 'host-1',
-    heartbeatMs: 60_000,
+    // This file is about event cursors; the shared ticker is exercised on its own.
+    heartbeat: { subscribe: () => () => {} },
     signal: controller.signal,
   })
   drive()

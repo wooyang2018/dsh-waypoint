@@ -152,18 +152,60 @@ export const CONFIG_DEFAULTS = {
   mirrorCommandTimeoutMs: 120_000,
 } as const
 
+/** Numeric keys whose values are bounded; one authority for schema and resolveConfig. */
+type NumericConfigKey =
+  | 'probeTimeoutMs'
+  | 'connectTimeoutMs'
+  | 'healthIntervalMs'
+  | 'maxReconnectDelayMs'
+  | 'reconnectWindowMs'
+  | 'provisionTimeoutMs'
+  | 'credentialProxyRemotePort'
+  | 'mirrorPollMs'
+  | 'mirrorMaxEvents'
+  | 'mirrorCommandTimeoutMs'
+
+/** Inclusive numeric ranges shared by the loader schema and `resolveConfig`. */
+export const CONFIG_BOUNDS = {
+  probeTimeoutMs: { min: 1_000, max: 120_000 },
+  connectTimeoutMs: { min: 1_000, max: 120_000 },
+  healthIntervalMs: { min: 2_000, max: 600_000 },
+  maxReconnectDelayMs: { min: 1_000, max: 600_000 },
+  reconnectWindowMs: { min: 0, max: 3_600_000 },
+  provisionTimeoutMs: { min: 60_000, max: 1_800_000 },
+  credentialProxyRemotePort: { min: 1, max: 65_535 },
+  mirrorPollMs: { min: 500, max: 30_000 },
+  mirrorMaxEvents: { min: 100, max: 10_000 },
+  mirrorCommandTimeoutMs: { min: 1_000, max: 1_800_000 },
+} as const satisfies Record<NumericConfigKey, { readonly min: number; readonly max: number }>
+
 /** Loader-validated schema. */
 export const Config: z<Config> = z.object({
   stateDir: z.string().default(''),
   sshBinary: z.string().default(CONFIG_DEFAULTS.sshBinary),
   sshConfigPath: z.string().default(''),
   remoteStateFile: z.string().default(''),
-  probeTimeoutMs: z.number().min(1_000).max(120_000).default(CONFIG_DEFAULTS.probeTimeoutMs),
-  connectTimeoutMs: z.number().min(1_000).max(120_000).default(CONFIG_DEFAULTS.connectTimeoutMs),
-  healthIntervalMs: z.number().min(2_000).max(600_000).default(CONFIG_DEFAULTS.healthIntervalMs),
+  probeTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.probeTimeoutMs.min)
+    .max(CONFIG_BOUNDS.probeTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.probeTimeoutMs),
+  connectTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.connectTimeoutMs.min)
+    .max(CONFIG_BOUNDS.connectTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.connectTimeoutMs),
+  healthIntervalMs: z.number()
+    .min(CONFIG_BOUNDS.healthIntervalMs.min)
+    .max(CONFIG_BOUNDS.healthIntervalMs.max)
+    .default(CONFIG_DEFAULTS.healthIntervalMs),
   reconnect: z.boolean().default(CONFIG_DEFAULTS.reconnect),
-  maxReconnectDelayMs: z.number().min(1_000).max(600_000).default(CONFIG_DEFAULTS.maxReconnectDelayMs),
-  reconnectWindowMs: z.number().min(0).max(3_600_000).default(CONFIG_DEFAULTS.reconnectWindowMs),
+  maxReconnectDelayMs: z.number()
+    .min(CONFIG_BOUNDS.maxReconnectDelayMs.min)
+    .max(CONFIG_BOUNDS.maxReconnectDelayMs.max)
+    .default(CONFIG_DEFAULTS.maxReconnectDelayMs),
+  reconnectWindowMs: z.number()
+    .min(CONFIG_BOUNDS.reconnectWindowMs.min)
+    .max(CONFIG_BOUNDS.reconnectWindowMs.max)
+    .default(CONFIG_DEFAULTS.reconnectWindowMs),
   strictHostKeyChecking: z.string().default(CONFIG_DEFAULTS.strictHostKeyChecking),
   autoProvision: z.boolean().default(CONFIG_DEFAULTS.autoProvision),
   remoteDshHome: z.string().default(CONFIG_DEFAULTS.remoteDshHome),
@@ -172,21 +214,36 @@ export const Config: z<Config> = z.object({
   remoteInstallProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallProxy),
   remoteInstallNoProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallNoProxy),
   remoteStart: z.string().default(CONFIG_DEFAULTS.remoteStart),
-  provisionTimeoutMs: z.number().min(60_000).max(1_800_000).default(CONFIG_DEFAULTS.provisionTimeoutMs),
+  provisionTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.provisionTimeoutMs.min)
+    .max(CONFIG_BOUNDS.provisionTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.provisionTimeoutMs),
   credentialProxy: z.boolean().default(CONFIG_DEFAULTS.credentialProxy),
   copyModelKey: z.boolean().default(CONFIG_DEFAULTS.copyModelKey),
   remoteModelBaseUrl: z.string().default(CONFIG_DEFAULTS.remoteModelBaseUrl),
   credentialProxyUpstream: z.string().default(CONFIG_DEFAULTS.credentialProxyUpstream),
-  credentialProxyRemotePort: z.number().min(1).max(65_535).default(CONFIG_DEFAULTS.credentialProxyRemotePort),
+  credentialProxyRemotePort: z.number()
+    .min(CONFIG_BOUNDS.credentialProxyRemotePort.min)
+    .max(CONFIG_BOUNDS.credentialProxyRemotePort.max)
+    .default(CONFIG_DEFAULTS.credentialProxyRemotePort),
   modelCredentialRef: z.string().default(CONFIG_DEFAULTS.modelCredentialRef),
   mirrorLocalProviders: z.boolean().default(CONFIG_DEFAULTS.mirrorLocalProviders),
   mirrorProviderIds: z.array(z.string()).default([]),
   mirrorRemote: z.boolean().default(CONFIG_DEFAULTS.mirrorRemote),
   portForwarding: z.boolean().default(CONFIG_DEFAULTS.portForwarding),
-  mirrorPollMs: z.number().min(500).max(30_000).default(CONFIG_DEFAULTS.mirrorPollMs),
-  mirrorMaxEvents: z.number().min(100).max(10_000).default(CONFIG_DEFAULTS.mirrorMaxEvents),
+  mirrorPollMs: z.number()
+    .min(CONFIG_BOUNDS.mirrorPollMs.min)
+    .max(CONFIG_BOUNDS.mirrorPollMs.max)
+    .default(CONFIG_DEFAULTS.mirrorPollMs),
+  mirrorMaxEvents: z.number()
+    .min(CONFIG_BOUNDS.mirrorMaxEvents.min)
+    .max(CONFIG_BOUNDS.mirrorMaxEvents.max)
+    .default(CONFIG_DEFAULTS.mirrorMaxEvents),
   mirrorRemoteCatalog: z.boolean().default(CONFIG_DEFAULTS.mirrorRemoteCatalog),
-  mirrorCommandTimeoutMs: z.number().min(1_000).max(1_800_000).default(CONFIG_DEFAULTS.mirrorCommandTimeoutMs),
+  mirrorCommandTimeoutMs: z.number()
+    .min(CONFIG_BOUNDS.mirrorCommandTimeoutMs.min)
+    .max(CONFIG_BOUNDS.mirrorCommandTimeoutMs.max)
+    .default(CONFIG_DEFAULTS.mirrorCommandTimeoutMs),
 })
 
 /** How the remote DSH web host is supervised after provisioning. */
@@ -303,12 +360,16 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     remoteStateFile: configuredStateFile === ''
       ? joinRemotePath(remoteDshHome, 'waypoint-agent/agent.json')
       : configuredStateFile,
-    probeTimeoutMs: config.probeTimeoutMs ?? CONFIG_DEFAULTS.probeTimeoutMs,
-    connectTimeoutMs: config.connectTimeoutMs ?? CONFIG_DEFAULTS.connectTimeoutMs,
-    healthIntervalMs: config.healthIntervalMs ?? CONFIG_DEFAULTS.healthIntervalMs,
+    probeTimeoutMs: boundedNumber('probeTimeoutMs', config.probeTimeoutMs, CONFIG_DEFAULTS.probeTimeoutMs),
+    connectTimeoutMs: boundedNumber('connectTimeoutMs', config.connectTimeoutMs, CONFIG_DEFAULTS.connectTimeoutMs),
+    healthIntervalMs: boundedNumber('healthIntervalMs', config.healthIntervalMs, CONFIG_DEFAULTS.healthIntervalMs),
     reconnect: config.reconnect ?? CONFIG_DEFAULTS.reconnect,
-    maxReconnectDelayMs: config.maxReconnectDelayMs ?? CONFIG_DEFAULTS.maxReconnectDelayMs,
-    reconnectWindowMs: config.reconnectWindowMs ?? CONFIG_DEFAULTS.reconnectWindowMs,
+    maxReconnectDelayMs: boundedNumber(
+      'maxReconnectDelayMs',
+      config.maxReconnectDelayMs,
+      CONFIG_DEFAULTS.maxReconnectDelayMs,
+    ),
+    reconnectWindowMs: boundedNumber('reconnectWindowMs', config.reconnectWindowMs, CONFIG_DEFAULTS.reconnectWindowMs),
     strictHostKeyChecking: strict,
     autoProvision: config.autoProvision ?? CONFIG_DEFAULTS.autoProvision,
     remoteDshHome,
@@ -317,20 +378,42 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     remoteInstallProxy: config.remoteInstallProxy ?? CONFIG_DEFAULTS.remoteInstallProxy,
     remoteInstallNoProxy: config.remoteInstallNoProxy ?? CONFIG_DEFAULTS.remoteInstallNoProxy,
     remoteStart,
-    provisionTimeoutMs: config.provisionTimeoutMs ?? CONFIG_DEFAULTS.provisionTimeoutMs,
+    provisionTimeoutMs: boundedNumber(
+      'provisionTimeoutMs',
+      config.provisionTimeoutMs,
+      CONFIG_DEFAULTS.provisionTimeoutMs,
+    ),
     credentialProxy: config.credentialProxy ?? CONFIG_DEFAULTS.credentialProxy,
     copyModelKey: config.copyModelKey ?? CONFIG_DEFAULTS.copyModelKey,
     remoteModelBaseUrl: config.remoteModelBaseUrl ?? CONFIG_DEFAULTS.remoteModelBaseUrl,
     credentialProxyUpstream: config.credentialProxyUpstream ?? CONFIG_DEFAULTS.credentialProxyUpstream,
-    credentialProxyRemotePort: config.credentialProxyRemotePort ?? CONFIG_DEFAULTS.credentialProxyRemotePort,
+    credentialProxyRemotePort: boundedNumber(
+      'credentialProxyRemotePort',
+      config.credentialProxyRemotePort,
+      CONFIG_DEFAULTS.credentialProxyRemotePort,
+    ),
     modelCredentialRef: config.modelCredentialRef ?? CONFIG_DEFAULTS.modelCredentialRef,
     mirrorLocalProviders: config.mirrorLocalProviders ?? CONFIG_DEFAULTS.mirrorLocalProviders,
     mirrorProviderIds: [...config.mirrorProviderIds ?? []],
     mirrorRemote: config.mirrorRemote ?? CONFIG_DEFAULTS.mirrorRemote,
     portForwarding: config.portForwarding ?? CONFIG_DEFAULTS.portForwarding,
-    mirrorPollMs: config.mirrorPollMs ?? CONFIG_DEFAULTS.mirrorPollMs,
-    mirrorMaxEvents: config.mirrorMaxEvents ?? CONFIG_DEFAULTS.mirrorMaxEvents,
+    mirrorPollMs: boundedNumber('mirrorPollMs', config.mirrorPollMs, CONFIG_DEFAULTS.mirrorPollMs),
+    mirrorMaxEvents: boundedNumber('mirrorMaxEvents', config.mirrorMaxEvents, CONFIG_DEFAULTS.mirrorMaxEvents),
     mirrorRemoteCatalog: config.mirrorRemoteCatalog ?? CONFIG_DEFAULTS.mirrorRemoteCatalog,
-    mirrorCommandTimeoutMs: config.mirrorCommandTimeoutMs ?? CONFIG_DEFAULTS.mirrorCommandTimeoutMs,
+    mirrorCommandTimeoutMs: boundedNumber(
+      'mirrorCommandTimeoutMs',
+      config.mirrorCommandTimeoutMs,
+      CONFIG_DEFAULTS.mirrorCommandTimeoutMs,
+    ),
   }
+}
+
+/** Validate one numeric option against the same bounds its schema entry uses. */
+function boundedNumber(key: NumericConfigKey, value: unknown, fallback: number): number {
+  if (value === undefined || value === null) return fallback
+  const { min, max } = CONFIG_BOUNDS[key]
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`invalid ${key}: ${String(value)} (expected a number between ${min} and ${max})`)
+  }
+  return value
 }

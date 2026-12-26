@@ -179,7 +179,18 @@ export const UI_VERBS = {
           // so "no dialog yet" on the first scan is not the same as "no dialog".
           // Give a late one the same short window a person would wait in before
           // concluding the page is clear.
-          await page.waitForTimeout(600)
+          // A scenario that reaches its first UI step only a moment after boot can
+          // arrive before the notice mounts. `args.waitMs` lets it ask for a longer
+          // settle window without putting a non-dismissal `ui.*` step in front of
+          // this one, which the scenario contract forbids.
+          const lateWaitMs = typeof context.args.waitMs === 'number' && context.args.waitMs > 600
+            ? context.args.waitMs
+            : 600
+          const settleDeadline = Date.now() + lateWaitMs
+          do {
+            await page.waitForTimeout(150)
+            if (await visibleDialogs(page) > 0) break
+          } while (Date.now() < settleDeadline)
           if (await visibleDialogs(page) === 0) break
           dismissed.push('late overlay')
           continue

@@ -182,7 +182,6 @@ export type {
   HostInfo,
   JsonPrimitive,
   JsonValue,
-  ListArchivedSessionsResult,
   ListSessionsResult,
   ListWorkspacesResult,
   ModelCatalogResult,
@@ -205,9 +204,8 @@ export type {
   RemoteFailure,
   RemoteSessionEvent,
   RemoteSessionSummary,
-  RemoteArchivedSession,
-  RemoteArchivedWorkspace,
   RemoteWorkspace,
+  RemoteWorkspaceSession,
   RenameSessionResult,
   RenameWorkspaceRequest,
   RenameWorkspaceResult,
@@ -217,6 +215,7 @@ export type {
   SessionStreamEndReason,
   SessionStreamFrame,
   WebUrlResult,
+  WorkspaceSessionsResult,
 } from './types.ts'
 
 export { DISCOVERY_STATE_VERSION } from './discovery.ts'
@@ -293,7 +292,6 @@ export {
   isRemoteSessionFeedbackResult,
   isDeleteWorkspaceResult,
   isHostInfoValue,
-  isListArchivedSessionsResult,
   isListSessionsResult,
   isListWorkspacesResult,
   isModelCatalogResult,
@@ -312,6 +310,7 @@ export {
   isSessionSnapshot,
   isSessionStreamFrame,
   isWebUrlResult,
+  isWorkspaceSessionsResult,
   isRemoteDirectoryListing,
   isRemoteFileBytes,
   isRemoteFileListing,

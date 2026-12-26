@@ -67,6 +67,9 @@
 | 点转写里的远端 dev-server 链接 | 已覆盖 | `link-forward-click`：真实点击那个 `target="_blank"` 锚点，`ui.popup` 观测到本机 `127.x.y.z:<port>/deep/path` 的窗口与 `WP-LINK-OK` 正文，随后 `state.view` 确认端口已发布；同一链接再点一次，地址与转发数都不变。Web 载体用占位窗口投递 |
 | 在镜像会话里提交会话反馈 | 已覆盖 | `session-feedback-ui`：经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交，等 portal 里的成功 toast，再以 `session.snapshot.types` 从远端的持久日志读到 `feedback/record` |
 | 镜像会话里点输入框的**继续生成**让远端续上 | **已覆盖** | `session-continuation`：远端 loopback 上的脚本化模型端点（`model.start-scripted`）让第一轮以 `STREAM_CLOSED` 结束；场景在真 UI 里等 **继续生成** 按钮出现并真实点击，远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到第二次主请求且两次都带着原始提示（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里 |
+| 模型真的调用 `remote_*` 工具并收到真实结果 | 已覆盖 | `agent-tools-model-tools`：本地脚本化模型链式调用 8 个非主机写工具，8 条真实结果成功回传且工作区新建可见；`agent-tools-host-approval`：模型调用 5 个主机写工具，审批卡逐一出现、允许后执行并核对状态。两条都不花真实模型调用 |
+| 主机写工具的审批卡挡住模型调用 | 已覆盖 | `agent-tools-host-approval`：`remote_host_auto_provision`、`remote_host_add`、`remote_host_connect`、`remote_host_restart`、`remote_host_provision` 每个都在模型 `tool_use` 后停在 `[data-approval-key]`，点「允许一次」才执行；不点卡就不会有工具结果 |
+| 关掉 Agent tools 分组后下一次模型请求里工具真的消失 | 已覆盖 | `agent-tools-model-groups`：同一本地会话里经 `agent-tools` 端点切换三组开关，逐轮断言真实主请求的 `remote_*` 工具表为 13 → 7 → 11 → 8 → 13；设置页点击本身仍由 `settings-agent-tools` 覆盖 |
 
 有一行值得读第二遍，因为它是「只覆盖了一半」的例子：
 
@@ -83,7 +86,7 @@
 
 **为什么自动化不了**：适配器层已经钉住了——`mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件断言 `desktopFiles.open` 与 `desktopFiles.applications` 对宿主路径拒并点名主机、镜像锚点及其下路径同样被拒、本地路径与本地应用透传照旧、歧义主机不猜测、形状变化时不安装、卸载后恢复原方法；`patch-contract-shape.test.ts` 对真实 `DesktopFiles.prototype` 核对签名表。缺的是**入口那一步**：这个动作的触发器在 DSH 客户端里，而 `ui` verb 只认识它自己那套 role/selector；也没有一个可观测的产物能证明「本机的某个应用没有/有被要求打开一个文件」——那正是点转发链接那条已经付过代价的形状。
 
-**现状（pinned 0.3.0-rc.4）**：路径打开由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`）。本插件的 `installMirroredPathOpening` 现在替换的是这两个方法（`index.ts` 的 `inject` 表按服务名 `desktopFiles` 安装），因此这条在实现层已经成立、不再是一个空操作入口；剩下的只是下面的真桌面人工步骤。适配器把 `applications` 对这些路径也做成同一份点名主机的拒绝，而不是 `[]`——空列表会被界面读成「没有关联应用」而非「文件在另一台机器上」。
+**现状（pinned 0.3.0-rc.5）**：路径打开由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`）。本插件的 `installMirroredPathOpening` 现在替换的是这两个方法（`index.ts` 的 `inject` 表按服务名 `desktopFiles` 安装），因此这条在实现层已经成立、不再是一个空操作入口；剩下的只是下面的真桌面人工步骤。适配器把 `applications` 对这些路径也做成同一份点名主机的拒绝，而不是 `[]`——空列表会被界面读成「没有关联应用」而非「文件在另一台机器上」。
 
 试过并失败的路径：
 

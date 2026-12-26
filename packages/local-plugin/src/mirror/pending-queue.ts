@@ -60,7 +60,7 @@ export class PendingQueueBridge {
   async read(localSessionId: string): Promise<RemoteSessionPending | undefined> {
     const mirror = this.#mirrorFor(localSessionId)
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
-    const host = this.#hosts.list().find(item => item.id === mirror.hostId)
+    const host = this.#hosts.hostView(mirror.hostId)
     if (host?.phase !== 'connected') return undefined
     if (!this.#hosts.supportsAgent(mirror.hostId, 'session.pending')) {
       throw outdatedAgent('pending queue read', mirror.hostId, localSessionId)

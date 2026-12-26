@@ -200,7 +200,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -215,7 +215,7 @@
     {
       "verb": "ui.wait",
       "args": {
-        "selector": ".dshwp-workspaces",
+        "selector": ".dshwp-workspaces-card",
         "timeoutMs": 30000
       },
       "expect": {
@@ -226,7 +226,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -258,7 +258,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -300,7 +300,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -316,7 +316,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -362,7 +362,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -404,7 +404,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -443,7 +443,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -473,7 +473,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"
@@ -549,7 +549,7 @@
       "verb": "ui.ensure",
       "args": {
         "target": {
-          "selector": ".dshwp-workspaces"
+          "selector": ".dshwp-workspaces-card"
         },
         "opener": {
           "selector": ".dshwp-host-row"

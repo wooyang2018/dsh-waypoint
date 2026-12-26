@@ -30,7 +30,7 @@ sequenceDiagram
         P->>SSH: ssh stdin 上传 agent tgz → <remoteDshHome>/waypoint-agent/agent-package.tgz
         P->>SSH: bash -s < bootstrap
         SSH->>A: 装 pnpm 与 @deepseek-ai/dsh + dsh plugin add + 启动 dsh web
-        P->>SSH: 等 agent.json 报出一个活着的 pid（≤120s）
+        P->>SSH: 等 agent.json 报出一个活着的 pid（与安装共用 provisionTimeoutMs 预算）
     end
     S->>SSH: ssh -N -L <dedicated 127/8 host>:p:127.0.0.1:remotePort
     S->>A: GET /health（Bearer token）
@@ -38,7 +38,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/restart-timeout`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`ensureInstalled` 全程只有一个截止时刻：`provisionTimeoutMs`（默认 600 000 ms，`packages/local-plugin/src/config.ts`）从进入 `ensureInstalled` 开始计时，基线发现、手装 profile 探测、目录准备、上传、bootstrap 脚本与 `#waitForAgent` 的轮询都取「剩余预算」与各自原有上限的较小值（`remainingBudgetMs` in `packages/local-plugin/src/remote/provisioner.ts`）。installer 不再把调用方传入的超时抬到 600 s 下限，等待超时文案也显示配置的秒数。慢主机需要按 [configuration.md](../usage/configuration.md) 调大这个键。重启路径不受它管辖：重启脚本里另有一个 60 s 的等待，重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/restart-timeout`）——这是**真的第二个等待**，最坏是 150 s，和安装预算是两回事。
 
 ## 2. 发现：状态文件记录最后一次绑定，宿主探测回答是否还在服务
 
@@ -198,6 +198,8 @@ return [
 | 配置项（受 schema 约束） | `mirrorPollMs` / `mirrorMaxEvents` / `healthIntervalMs` / `reconnectWindowMs` / `provisionTimeoutMs` / `maxReconnectDelayMs` | 见 `config.ts` 的 `CONFIG_DEFAULTS` 与 `Config` 的 `min`/`max` | `local-plugin/src/config.ts` | 用户 |
 
 **轮询那两个界是有来历的**：拿掉每主机那个，一台慢主机上挂几十个会话时，另一台正常主机的镜像要排在它们后面，症状是「另一台也变慢」——读起来完全不像并发上限，所以会被误判成隧道问题。只按主机分而不留进程级那个也不行：事件循环与远端的日志读是共享的，无限台主机各自 poll 会压满它。
+
+这两组车道也约束 pending 的独立刷新（挂载、队列变更、实时流 `turn/end`）与旧 agent 的顺序回退读取；SSE 健康时把轮询间隔降为对账频率只改变调度间隔，不放宽这里的并发上限。
 
 核对这两张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts` 重取数值，再逐个确认它属于哪一行；状态表按 `#setRuntime` 的调用点逐个数。
 
