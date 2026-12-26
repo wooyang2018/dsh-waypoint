@@ -42,7 +42,7 @@
 |---|---|---|---|
 | 主机注册表 | 一份 `hosts.json`，记每个 SSH 目的地、连接阶段、远端事实与 bearer token | `RemoteHostsService`，`packages/local-plugin/src/service.ts` | [connection.md](connection.md) |
 | SSH 隧道 | 一条常驻 `ssh -L`（本地端口 → 远端 `dsh web`），代理模式下再加一条 `ssh -R` | `packages/local-plugin/src/ssh/` | [connection.md](connection.md) |
-| 镜像 | 用远端已提交事件 seed 一个本地 `Session`，再按 `mirrorPollMs` 轮询追加 | `RemoteMirrorService`，`packages/local-plugin/src/mirror/service.ts` | [sessions.md](sessions.md)、[session-events.md](session-events.md) |
+| 镜像 | 用远端已提交事件 seed 一个本地 `Session`，再按自适应轮询追加：SSE 健康且无失败时用对账间隔 `max(5s, mirrorPollMs × 4)`，流异常或失败时回到 `mirrorPollMs` 并退避 | `RemoteMirrorService`，`packages/local-plugin/src/mirror/service.ts` | [sessions.md](sessions.md)、[session-events.md](session-events.md) |
 | 门面 Agent | 一个实现 `Agent` 接口的类，让 DSH 把镜像会话当成可寻址的 Agent | `RemoteMirrorAgent`，`packages/local-plugin/src/mirror/agents.ts` | [sessions.md](sessions.md#3-门面-agentremotemirroragent) |
 
 `apply` 按依赖顺序挂载这些：先构造 `RemoteHostsService` 与 `RemoteMirrorService`，再 `mirrors.start()` → `service.start()` → `mirrors.sync()`，最后才注册 `/api` 路由、Host 服务替换与模型工具（`packages/local-plugin/src/index.ts` 的 `apply`）。顺序是刻意的：镜像必须在第一次读主机库或第一次 `await` 连接之前就拥有自己的关系表，否则启动时的重放会把远端会话当成本地会话处理。

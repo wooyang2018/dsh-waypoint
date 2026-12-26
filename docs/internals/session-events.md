@@ -225,7 +225,7 @@ runtime.record.lastSeq = event.seq + 1
 
 | 常量 | 值 | 位置 | 调的代价 |
 |---|---|---|---|
-| `mirrorPollMs` | 1 500 ms（可配 500–30 000） | `packages/local-plugin/src/config.ts` | 调小更快但每个挂载会话多一次快照；`#schedule` 复用同一句柄，所以不会被遗弃的定时器累积 |
+| `mirrorPollMs` | 1 500 ms（可配 500–30 000） | `packages/local-plugin/src/config.ts` | SSE 健康且轮询无失败时降为 `max(5s, mirrorPollMs × 4)` 做对账兜底；流异常或失败时回到该基础间隔并按 `pollDelayMs` 退避（上限 30s）。`#schedule` 复用同一句柄，所以不会被遗弃的定时器累积 |
 | `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `packages/local-plugin/src/mirror/poll-gate.ts` | `PollGatePool` 的每主机车道；防止一台慢主机上的几十个镜像占满进程级 4 道、饿死别的主机 |

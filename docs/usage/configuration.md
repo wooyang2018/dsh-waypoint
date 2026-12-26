@@ -11,7 +11,7 @@
 | 你要做的事 | 节 |
 |---|---|
 | 先搞清楚一个键到底该写在哪一层 | [§1](#1-配置为什么有两个层级) |
-| 查本地插件的键 | [§2](#2-本地插件)——按路径 / 连接 / 部署 / 凭据 / 镜像 / 转发分组 |
+| 查本地插件的键 | [§2](#2-本地插件)——按路径 / 连接 / 部署 / 凭据 / 镜像 / 转发 / 偏好分组 |
 | 查远端 agent 的键 | [§3](#3-远端-agent) |
 | 想知道**哪些键真的会被改** | [§4](#4-常改与不该改)——按被改到的频率排，先看这张 |
 | 默认值从哪来、为什么是这个数 | [§5](#5-默认值从哪来) |
@@ -49,7 +49,7 @@
 
 远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键。
 
-一个 `~` 开头的路径在这里的展开规则值得注意：`stateDir` 这类本地路径按 **`DSH_HOME`** 展开，不是按操作系统 home。所以要指到真正的家目录要用绝对路径；`~/.dsh/remote` 会变成 `<DSH_HOME>/.dsh/remote`。远端路径（`remoteDshHome`）不做本地展开——它原样送到远端 shell，由那边展开。
+一个 `~` 开头的路径在这里的展开规则值得注意：`stateDir` 的前导 `~` 与相对路径按 **`DSH_HOME`** 展开，不是按操作系统 home，所以 `~/.dsh/remote` 会变成 `<DSH_HOME>/.dsh/remote`，要指到真正的家目录得用绝对路径。`sshConfigPath` 的 `~` 按操作系统 home 展开，相对路径则钉在 `<DSH_HOME>`；`remoteStateFile` 与 `remoteDshHome` 是远端表达式，不做本地展开——原样送到远端 shell，由那边展开。
 
 ## 2. 本地插件
 
@@ -80,7 +80,7 @@
 
 窗口用尽**不等于放弃**：主机进 `waiting`（不是 `error`），插件此后只按 `maxReconnectDelayMs` 低频探测一次 discovery，主机一回来就自动接上。点 **Connect** 仍然立即尝试。
 
-`agent.json` 只在远端 agent 绑定监听端口后写一次，记录那个进程的 pid、端口与版本；进程退出或被杀不会改写它。连接时由宿主机探针回答 pid 是否存活、命令是否像 `node`/`dsh`、记录的端口能否连上：探针报告 `not-running` 时，`autoProvision` 打开且 `remoteStart` 不是 `none` 就**重启**远端，而不是把它当成「这台主机没装过」而跑一次完整的 `npm install`；状态文件缺失（`absent`）才安装。
+状态文件只在远端 agent 绑定监听端口后写一次：记录 pid、端口与版本，进程退出或被杀都不会改写它。连接时由宿主机探针回答 pid 是否存活、命令是否像 `node`/`dsh`、记录的端口能否连上。探针报告 `not-running`（pid 已死、命令不匹配或端口连不上）时，`autoProvision` 为真且 `remoteStart` 不是 `none` 就**重启**远端；`autoProvision` 为假或 `remoteStart: none` 时只把错误报出来并安排重连。状态文件缺失（`absent`）且 `autoProvision` 为真时才安装。任何情况下都不会把「已安装但未运行」当成「这台主机没装过」而跑一次完整的 `npm install`。
 
 `strictHostKeyChecking` 不再接受 `ask`：连接在后台起，没有人会回答那个交互式提示，它只会表现为挂住；写入 `ask` 会被配置校验拒绝。
 
@@ -88,7 +88,7 @@
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `autoProvision` | `true` | 发现不到 agent 时，是否自己装 DSH 与 agent | 一台必须人工维护的主机：关掉它，插件就只连不管。这是"人工维护"的受支持做法，比反复重装靠谱 |
+| `autoProvision` | `true` | 发现不到 agent 时是否自己装 DSH 与 agent；发现已安装但未运行时是否自动重启 | 一台必须人工维护的主机：关掉它，插件只连不管（不装也不重启）。这是“人工维护”的受支持做法，比反复重装靠谱 |
 | `remoteDshHome` | `~/.dsh` | 远端 DSH home | 远端用独立的 home（测试环境、多账户）时 |
 | `remoteGlobalPrefix` | `''` → `npm prefix -g` | 拥有 `dsh` 与 `pnpm` 的 npm 全局前缀 | npm 写不了默认前缀时，设为你拥有的目录（如 `~/npm-global`）。**没有回退位置** |
 | `remotePnpmVersion` | `11.21.0` | 装到远端的 pnpm 版本 | pnpm 上游有影响你工作流的变更时；一般不必动 |
@@ -105,36 +105,38 @@
 
 安装与重启都选定一次部署方式，并把请求模式与实际模式记录在 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。**Restart remote DSH** 按记录（或旧安装的活跃单元/`web.pid`）重启，不重新探测；请求从 `systemd` 改为 `nohup`（或反向）时，重启会先停止原路径并确认它停下，停不下就失败，不会同时起两个 `dsh web`。`none` 下没有可重启的进程——那种部署由别的机制监督，安装/重启都不等待状态文件；若记录显示主机本来由 systemd 或 nohup 监督而后改为 `none`，会先停掉它再报告未启动。
 
-`autoProvision: false` 的语义常被读反：它不是"不装任何东西"，而是"发现不到就不管"。一次已经成功的安装仍然会被 **Reinstall remote agent** 替换——那个按钮是显式的。
+`autoProvision: false` 的语义常被读反：它不是“不装任何东西”，而是“发现不到或发现未运行时都不自动安装/重启”。一次已经成功的安装仍然会被手动 **Reinstall remote agent** 替换——那个按钮是显式的。
 
 ### 2.4 模型凭据
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
 | `credentialProxy` | `false` | **profile 级种子**：从未选过来源的主机默认走代理 | 你的全部主机都该走代理时，省得逐台设 |
-| `copyModelKey` | `true` | 直连模式下把解析出的本地 key 拷进远端服务环境 | 与 `credentialProxy` 一起决定种子；一般成对改 |
+| `copyModelKey` | `true` | 直连模式下把解析出的本地 key 拷进远端服务环境（经 `remoteModelBaseUrl`） | 不想把本地 key 写进远端直连环境时关掉；它只约束直连路径，不是模型来源的种子，而且设置页无法绕过它 |
 | `remoteModelBaseUrl` | `https://api.deepseek.com/anthropic` | 直连模式写给远端的 provider 基址 | 用自建网关或兼容端点时 |
-| `credentialProxyUpstream` | `https://api.deepseek.com/anthropic` | 代理模式下本地代理转发的上游 | 同上；`404` 时先查它 |
+| `credentialProxyUpstream` | `https://api.deepseek.com/anthropic` | 代理模式下默认（无 provider 前缀）路由转发的上游；启用 `mirrorLocalProviders` 时其余本地 provider 各走自己的上游 | 同上；`404` 时先查它 |
 | `credentialProxyRemotePort` | `47821`（1–65 535） | 远端接收反向转发的 loopback 端口 | 与远端已有服务撞端口时 |
 | `modelCredentialRef` | `DEEPSEEK_API_KEY` | 在本地 DSH 凭据存储里解析的引用名 | 用别的环境变量名存放 key 时 |
 | `mirrorLocalProviders` | `true` | 代理模式下把本机 provider 列表投影到远端 | 想让远端保留它自己配的 provider 时关掉 |
-| `mirrorProviderIds` | `[]` | 只发布这些 provider id；空表示全部可用的 | 本地 provider 很多、只想给远端几个时 |
+| `mirrorProviderIds` | `[]` | 只发布这些 provider id；空表示全部可用的。仅代理模式且 `mirrorLocalProviders` 为真时生效；解析不出凭据的 provider 会被跳过并记诊断 | 本地 provider 很多、只想给远端几个时 |
 
-前四个键的关系值得一次说清。`credentialProxy` 与 `copyModelKey` 是**种子**，不是开关：它们只对**从未在设置里选过**的主机生效，一旦某台主机在卡片上选了来源，那个选择就盖过种子。所以"我改了 `credentialProxy` 但某台主机没变"是正确行为，不是 bug——那台主机早就选过了。
+`credentialProxy` 是 profile 级的**种子**，不是每台主机的开关：它只决定**从未在设置里选过来源**的主机默认走代理（`true`）还是直连（`false`）；某台主机一旦在卡片上选了来源，那个选择就盖过种子。所以“我改了 `credentialProxy` 但某台主机没变”是正确行为，不是 bug——那台主机早就选过了。
 
-`mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`。详见 [operations.md](operations.md#7-模型的凭据落点)。
+`copyModelKey` 不是种子：它只约束**直连**路径是否把本地解析出的 key 写进远端服务环境。设为 `false` 时直连主机不写本地 key，改用远端自有凭据；即使安全能力里的 `allowLocalModelCredentials` 仍为真，配置层的 `copyModelKey: false` 也不能被设置页重新打开。
+
+`mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`（只对代理模式生效）。详见 [operations.md](operations.md#7-模型的凭据落点)。
 
 ### 2.5 镜像
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
 | `mirrorRemote` | `true` | 是否镜像远端工作区**与**会话进本地侧栏。关掉时连定时对账与手动同步都不跑 | 只想让侧栏完全看不到这台远端的任何行时关掉。**它没有「只要工作区行、不要会话」的粒度**——那是两个需求，而代码只有一个开关。配置旧的 `mirrorSessions` 名称会报错并提示改用 `mirrorRemote` |
-| `mirrorPollMs` | `1500`（500–30 000） | 镜像事件日志的轮询间隔 | 想更实时（降低，代价是更多往返）或更省（提高）。对账频率是 `max(5s, mirrorPollMs × 4)`，但那个定时器只在 `mirrorRemote` 为真时存在 |
-| `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像的历史窗口，也是增量轮询的单页上限与压缩补取预算 | 长会话的 seed 历史落在窗口外，或突发追赶时希望每页取更多时上调。稳态轮询只读 `lastSeq` 之后的增量，追平时不返回事件。**上限是 10 000，不是无限** |
+| `mirrorPollMs` | `1500`（500–30 000） | 镜像事件日志的轮询基础间隔。SSE 健康且没有失败时降为对账频率 `max(5s, mirrorPollMs × 4)`（默认 6s）；流结束、报错、gap 或某次 poll 失败时回到 `mirrorPollMs`，连续失败逐次翻倍、上限 30s。目录对账定时器也用 `max(5s, mirrorPollMs × 4)` | 想让断流/失败时更快重试就降低（稳态下限仍是 5s）；想减轻主机负担就上调，对账和失败重试都会变慢。这些定时器只在 `mirrorRemote` 为真时存在 |
+| `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像的历史窗口，也是增量轮询的单页上限与压缩补取预算 | 长会话的 seed 历史落在窗口外，或突发追赶时希望每页取更多时上调。该值会原样作为 `limit` 发给远端快照路由，所以不要超过远端的 `maxSnapshotEvents`（默认 2000）；两端要一起上调。稳态轮询只读 `lastSeq` 之后的增量，追平时不返回事件。**上限是 10 000，不是无限** |
 | `mirrorRemoteCatalog` | `true` | 镜像会话的 `/` 菜单与命令执行由远端作答 | 想对比原生行为，或某台主机不该收到命令流量时关掉 |
 | `mirrorCommandTimeoutMs` | `120000`（1 000–1 800 000） | 单条转发命令的请求超时 | 有长跑命令（构建、测试套件）时上调 |
 
-`mirrorMaxEvents` 同时决定三件事：新建镜像时从远端重放多少历史、增量轮询每页最多请求多少条事件、压缩区间补取的预算。作为历史窗口时它不是本地日志的截断值：超过窗口的远端会话仍从可用尾部里第一个完整轮开始镜像，更早的历史留在远端，所以提高这个键是往更早处镜像的唯一办法。作为轮询页大小时，本地请求会带 `from=lastSeq`，远端只返回尚未消费的增量；一次突发超过该页时由后续轮询接着取，不会因为长会话或调大上限而每轮重传整段历史。上限 10 000 意味着首次 seed 能看到的远端尾巴有限，更早的历史仍留在远端。
+`mirrorMaxEvents` 同时决定三件事：新建镜像时从远端重放多少历史、增量轮询每页最多请求多少条事件、压缩区间补取的预算。作为历史窗口时它不是本地日志的截断值：超过窗口的远端会话仍从可用尾部里第一个完整轮开始镜像，更早的历史留在远端，所以提高这个键是往更早处镜像的唯一办法。作为轮询页大小时，本地请求会带 `from=lastSeq`，远端只返回尚未消费的增量；一次突发超过该页时由后续轮询接着取，不会因为长会话或调大上限而每轮重传整段历史。**远端有独立的天花板**：快照请求的 `limit` 超过远端 `maxSnapshotEvents` 会被远端以 `request/invalid` 拒绝，所以调大 `mirrorMaxEvents` 时要同步调大远端的 `maxSnapshotEvents`，或保持前者不大于后者。上限 10 000 意味着首次 seed 能看到的远端尾巴有限，更早的历史仍留在远端。
 
 `mirrorCommandTimeoutMs` 超时**不**意味着命令没跑：handler 可能合法地跑几分钟，结算仍会从镜像日志回来。所以一次超时之后不要重发同一条命令——去看日志。
 
@@ -142,19 +144,29 @@
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `portForwarding` | `true` | 点击转发 dev server 端口的总开关 | 完全不想要这个功能时关掉；它同时是唯一能整体禁用的方式（没有对应的 agent 工具） |
+| `portForwarding` | `true` | 端口转发的 profile 配置层硬开关；必须与设置页安全能力偏好 `allowPortForwarding` 同时为真才生效 | 完全不想要这个功能时关掉。设置页无法覆盖它；profile 里为真时，设置页的 `allowPortForwarding` 还能在不改 profile 的情况下单独关掉。没有对应的 agent 工具 |
 
 ### 2.7 安全能力偏好
 
-以下三个开关不在 profile YAML 里，而是由设置页“远程开发 → 安全能力”写入 `$DSH_HOME/waypoint/preferences.json`，保存后立即生效。它们默认都为 `true`，保持原有行为；关闭只约束本机插件通过远端 Agent 的行为，不代表移除了远端能力。
+以下三个开关不在 profile YAML 里，而是由设置页“远程开发 → 安全能力”写入 `$DSH_HOME/waypoint/preferences.json` 的 `security` 段，保存后立即生效。它们默认都为 `true`，保持原有行为；关闭只约束本机插件通过远端 Agent 的行为，不代表移除了远端能力。
 
-| 偏好键 | 默认值 | 作用 | 何时改 |
+| 偏好键（`security.*`） | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
 | `allowPortForwarding` | `true` | 是否允许发布远端 loopback 端口以打开 dev server 或远端 Web UI | 不需要逐端口转发时关闭；必须与 `portForwarding` 同时为真才生效 |
 | `allowRemoteTerminal` | `true` | 是否允许在镜像会话中创建、输入和 attach 远端 PTY | 不需要远端交互式终端时关闭；会关闭已跟踪的远端终端 |
 | `allowLocalModelCredentials` | `true` | 是否允许把本地模型 key 写入远端或运行本地模型代理 | 不希望本地模型凭据进入远端时关闭；关闭后会停止本地代理、断开代理主机，并重写已连接直连主机的远端环境以移除插件写入的 key |
 
 `portForwarding: false` 与 `copyModelKey: false` 是配置层的硬约束，设置页无法绕过它们。`allowLocalModelCredentials: false` 时，主机即使之前选过 Local proxy 或 Remote direct，也会改用远端自身凭据；远端没有自有凭据时模型调用会失败。
+
+### 2.8 Agent 工具开关
+
+以下三个开关同样不在 profile YAML 里，由设置页“远程开发 → Agent tools”写入 `$DSH_HOME/waypoint/preferences.json` 的 `agentTools` 段，默认都为 `true`，保存后在下一次模型请求生效。它们决定是否向模型注册该组 `remote_*` 工具；关闭只影响模型可见的工具面，不修改主机、工作区或会话。工具名单以 `packages/local-plugin/src/agent-tools.ts` 的 `AGENT_TOOL_GROUPS` 为准。
+
+| 偏好键（`agentTools.*`） | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `hosts` | `true` | 主机工具组：列出、添加、连接、部署、自动部署与重启主机 | 不想让模型管理主机时关闭 |
+| `workspaces` | `true` | 工作区工具组：列出与添加远端工作区 | 不想让模型枚举或创建远端工作区时关闭 |
+| `sessions` | `true` | 会话工具组：列出、快照、创建、发送提示与取消远端会话 | 不想让模型读取或操作远端会话时关闭 |
 
 ## 3. 远端 agent
 
@@ -176,22 +188,22 @@
 |---|---|---|---|
 | `defaultSnapshotEvents` | `500`（1–10 000） | 调用方不指定大小时的快照事件数 | 想默认看得更远时上调，代价是每次快照更大 |
 | `maxSnapshotEvents` | `2000`（1–10 000） | 快照请求的硬上限 | 与上面一起上调；单次快照再大也不超过它 |
-| `heartbeatMs` | `15000`（1 000–300 000） | SSE 心跳间隔 | 中间有会掐空闲连接的代理时降低；想减少噪声时提高 |
+| `heartbeatMs` | `15000`（1 000–300 000） | SSE 心跳/保活间隔；会话跟随流由进程内共享的 `HeartbeatTicker` 驱动（同一 agent 进程的多个 follower 共用一个 interval），其余 SSE 的保活计时器也读同一个配置值 | 中间有会掐空闲连接的代理时降低；想减少噪声时提高 |
 
-`defaultSnapshotEvents` 与 `maxSnapshotEvents` 的关系是"默认值"与"天花板"：调用方可以用 `limit` 要更多，但永远拿不到超过上限的量。而它们并不等于 `mirrorMaxEvents`——后者是**本地**在 seed、增量轮询与压缩补取时请求的单次页大小，前者是**远端**在调用方没说要多少时给多少。本地请求的一页超过远端天花板时，带 `from` 的增量轮询会在后续页继续读，不会丢掉中间事件。
+`defaultSnapshotEvents` 是 HTTP 调用方省略 `limit` 时的默认页大小；`maxSnapshotEvents` 是一次回复的硬上限，也是 `eventPage` 显式取页的单页上限。HTTP 快照路由只接受 `1..maxSnapshotEvents` 的 `limit`，超过会以 `request/invalid` 拒绝；直接调用服务层的 `snapshotSession` 则把更大的 `limit` 钳到 `maxSnapshotEvents`。它们并不等于 `mirrorMaxEvents`——后者是**本地**在 seed、增量轮询与压缩补取时请求的单次页大小，前者是**远端**在调用方没说要多少时给多少；所以本地的 `mirrorMaxEvents` 不能超过远端的 `maxSnapshotEvents`（见 §2.5）。只要不超过这个天花板，突发超过单页时后续轮询会从新的 `from` 接着取，seed/压缩补取则交给 `eventPage` 分页，不会丢掉中间事件。
 
 ### 3.3 人机交互的等待
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `questionTimeoutMs` | `0`（0–86 400 000） | 桥接的 `ask_user_question` 等本地界面多久；`0` 表示无限等 | 需要一个"没人回答就别等了"的护栏时。超时后工具以 `ASK_UNANSWERED` 失败，与"用户收回问题"是不同的码 |
+| `questionTimeoutMs` | `0`（0–86 400 000） | 桥接的 `ask_user_question` 等本地界面多久；`0` 表示无限等 | 需要一个“没人回答就别等了”的护栏时。这个部署级超时会让阻塞式提问以 `ASK_CANCELLED` 失败（它没有迟到回复路径）；DSH 自己的定时等待仍以 `ASK_TIMED_OUT` 关闭，两者都不会伪造一个用户答案 |
 | `approvalTimeoutMs` | `0`（0–86 400 000） | 桥接的审批等多久才答 `unavailable`；`0` 表示无限等 | 同上的护栏 |
 
 审批与提问**始终**两侧显示、先答者胜：镜像的本地卡片和远端 Web UI 的卡片都描述同一次待确认的决定，这里不判断用户此刻在看哪一个窗口。没有浏览器连着时请求仍然交给远端瀑布并由 Gateway 留待新的 owner Client 重放，本地卡片照常可以先答。
 
-两个默认值都是 0，也就是**无限等**，理由不是懒：DSH 自己就是这么做的。阻塞的 `ask_user_question` 是对 answerer 瀑布的一个 `await`，`dsh-user-questions` 里没有任何计时器，`dsh-user-approval` 里也没有。加一个时钟会让这个桥成为全系统唯一一个替人决定"你等太久了"的地方，而它此时给出的答案根本不是一个答案。
+两个默认值都是 0，也就是**无限等**：阻塞的 `ask_user_question` 是对 answerer 瀑布的一个 `await`，默认不替人决定“你等太久了”。DSH 自己在带 `wait` 的定时询问上以 `ASK_TIMED_OUT` 撤销，桥会原样保留这个码（调用仍可作为迟到回复作答），并把过期记录退役为有界 tombstone，避免重连后留下一张无法交付答案的卡片。
 
-要设就设，只是要知道后果：`approvalTimeoutMs` 超时会答 `unavailable`，而 `unavailable` 在 DSH 里的含义是"没有可达的回答者"——那是一个与"还没人回答"不同的事实。
+要设就设，只是要知道后果：`approvalTimeoutMs` 超时会答 `unavailable`，而 `unavailable` 在 DSH 里的含义是“没有可达的回答者”——那是一个与“还没人回答”不同的事实；`questionTimeoutMs` 超时则让这个部署限住的阻塞式提问以 `ASK_CANCELLED` 失败（它没有迟到回复路径），与 DSH 自己的 `ASK_TIMED_OUT` 区分开。
 
 ### 3.4 终端与 Git
 
@@ -209,9 +221,9 @@
 | 场景 | 键 | 备注 |
 |---|---|---|
 | 一台主机反复断连 | `reconnectWindowMs`、`maxReconnectDelayMs` | 见 §2.2 |
-| 想在镜像里看得更远 | `mirrorMaxEvents` | 上限 10 000；更早的历史只能去远端看 |
-| 镜像更新太慢 | `mirrorPollMs` | 对账频率跟着变（`max(5s, ×4)`） |
-| 镜像更新太费 | `mirrorPollMs`（上调） | 一场很长的对话会让轮询次数线性增长 |
+| 想在镜像里看得更远 | `mirrorMaxEvents` | 上限 10 000，且不要超过远端 `maxSnapshotEvents`（两端一起上调）；更早的历史只能去远端看 |
+| 镜像更新太慢 | `mirrorPollMs`（降低） | 只在断流/轮询失败时回到这个基础间隔；SSE 健康时的对账下限是 5s（`max(5s, ×4)`） |
+| 镜像更新太费 | `mirrorPollMs`（上调） | 对账间隔与断流后的基础重试都会变慢；失败退避上限固定 30s |
 | npm 前缀写不进去 | `remoteGlobalPrefix` | 没有回退位置 |
 | 远端没有 systemd | `remoteStart: nohup` | 默认 `systemd` 在安装开始时也会选 `nohup` 并记录；重启按记录走，只是没有 systemd 的日志与自动拉起 |
 | key 不想上远端 | `credentialProxy: true` | 只是种子；已选过来源的主机不受影响 |
@@ -226,6 +238,6 @@
 
 数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
 
-不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
+数字不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
 
 相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)
