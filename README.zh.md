@@ -288,7 +288,7 @@ node scripts/dev/install-local.mjs --profile web
 | 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
 | 远端重启后主机不再重连 | 一段故障持续超过 `reconnectWindowMs`（默认两分钟，按一次重启加冷启动来定）后自动重连停止。此时卡片显示**等待主机**，低频探测仍在盯着它，主机回来自动接上；点**连接**则立刻再试一次，重启更慢的主机把 `reconnectWindowMs` 调大（`0` = 永不放弃） |
 | 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
-| 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。清理顺序见 [docs/usage/operations.md](docs/usage/operations.md)，按它做不会把主机卡住 |
+| 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。见 [docs/usage/operations.md](docs/usage/operations.md) 的故障排查表 |
 | 装完后自己的 shell 里找不到 `dsh` | 安装日志打印了要加进 shell 启动文件的 `export PATH=…`。安装器不会自己改那些文件 |
 
 远端日志：`journalctl --user -u dsh-waypoint-agent -f` 或 `$DSH_HOME/waypoint-agent/web.log`。完整症状表——npm 前缀、profile 锁、运行时缺失、Node.js 安装、端口转发、问题桥——见 [docs/usage/operations.md](docs/usage/operations.md)。
@@ -314,7 +314,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 **`docs/usage/` 上手与运维**
 
 - [快速上手](docs/usage/getting-started.md)——装插件、加主机、建工作区、发第一条提示
-- [运维指南](docs/usage/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程，以及故障排查表
+- [运维指南](docs/usage/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新，以及故障排查表
 - [配置参考](docs/usage/configuration.md)——本地插件与远端 agent 的每一个键，含默认值、作用与何时改
 - [安全](docs/usage/security.md)——威胁模型、凭据落点、主机密钥与加固清单
 
