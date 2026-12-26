@@ -1329,8 +1329,10 @@ export class RemoteHostsService {
     const target = parseSshTarget(record.sshTarget)
     this.#manualDisconnect.delete(id)
     this.#clearReconnect(id)
-    await this.#stopTransport(id)
-    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    // Leave the connected phase before anything awaits teardown: a poll that
+    // lands while the old tunnel is closing would otherwise observe a stale
+    // `connected` host, and a request already in flight on that tunnel could
+    // write its failure onto a row the next connect is about to replace.
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       phase: 'connecting',
@@ -1340,11 +1342,17 @@ export class RemoteHostsService {
       connectedAt: null,
       error: null,
       errorCode: null,
-      modelProxy: proxy !== undefined,
-      modelDirect: direct !== undefined,
+      errorUi: null,
       detail: 'restarting',
       dshUpdate: null,
       retry: null,
+    })
+    await this.#stopTransport(id)
+    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    this.#setRuntime(id, {
+      ...this.#runtimeFor(id),
+      modelProxy: proxy !== undefined,
+      modelDirect: direct !== undefined,
     })
     try {
       await this.#provisioner.restartRemote(target, {

@@ -72,5 +72,7 @@ describe('refusing to be the second dsh web on one DSH_HOME', () => {
 
   it('treats a node process as a witness, since dsh runs under node', () => {
     assert.match(describeLiveSquatter(state(4242), table({ 4242: 'node' })) ?? '', /already running/iu)
+    // Linux may expose Node's main thread name as the process comm.
+    assert.match(describeLiveSquatter(state(4242), table({ 4242: 'node-MainThread' })) ?? '', /already running/iu)
   })
 })

@@ -212,6 +212,6 @@ export function describeLiveSquatter(
   // Anything that is not node/dsh is a recycled pid, not a squatter: killing or
   // refusing because a number now belongs to `nginx` turns a guard into a hazard
   // on a shared host.
-  if (!/(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(command)) return undefined
+  if (!/(^|\/)(node|dsh)(?:-MainThread)?(?:\s|$)|dsh-waypoint/u.test(command)) return undefined
   return `another DSH web is already running for this DSH_HOME: pid ${String(state.pid)} (${command})`
 }

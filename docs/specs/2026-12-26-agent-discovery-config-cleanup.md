@@ -1,7 +1,7 @@
 # 规格：移除停机注记、`ask` 主机密钥选项与 `remoteDshVersion`
 
 日期：2026-12-26
-状态：已实施（包内单测/集成与根 `pnpm install` / `pnpm build` / `pnpm typecheck` / `pnpm test` 通过；真实主机 acceptance 尚未执行）
+状态：已实施并验证（包内单测/集成与根 `pnpm install` / `pnpm build` / `pnpm typecheck` / `pnpm test` 通过；真实主机 `native3` 上 `host-restart-graceful` / `host-restart-nohup` / `host-restart-recovery` 3/3 PASS）
 深度：Deep（跨 `protocol`、`remote-agent`、`local-plugin`、`installer`、`scripts`，且需要真实主机验收）
 
 ## 1. 背景与目标
@@ -159,7 +159,7 @@ type DiscoveryResult =
 - `absent`：文档为空。
 - `unreadable`：JSON 解析失败或 `isAgentDiscoveryState` 不通过。
 - `not-running`：文档合法但 pid 不存活（`pid-dead`）、`COMM` 明确是其他程序（`command-mismatch`）、或 `PORT_OPEN=0`（`port-closed`）。`COMM` 为空（宿主机没有 `ps` 或读不到）不单独导致 `not-running`。
-- `live`：其余情况（含 `PORT_OPEN=unknown`）。
+- `live`：其余情况（含 `PORT_OPEN=unknown`）。`COMM` 匹配同时接受 `node` / `dsh` 及其 Linux `node-MainThread` / `dsh-MainThread` 形式。
 - `execFileAsync` 失败/超时仍抛 `LocalError('ssh/probe-failed', ...)`，不进入上述结果。
 
 调用方调整：

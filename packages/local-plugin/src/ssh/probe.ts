@@ -134,7 +134,7 @@ export function discoveryProbeCommand(remoteStateFile: string): string {
 export function agentCommandKind(command: string): boolean | undefined {
   const trimmed = command.trim()
   if (trimmed === '') return undefined
-  return /(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(trimmed)
+  return /(^|\/)(node|dsh)(?:-MainThread)?(?:\s|$)|dsh-waypoint/u.test(trimmed)
 }
 
 /**

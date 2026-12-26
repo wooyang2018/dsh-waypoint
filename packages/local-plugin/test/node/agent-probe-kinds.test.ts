@@ -89,6 +89,9 @@ describe('host probe command', () => {
   it('treats an empty or non-agent command name as unknown/mismatch correctly', () => {
     assert.equal(agentCommandKind(''), undefined)
     assert.equal(agentCommandKind('node'), true)
+    // Some Linux hosts report Node's main thread name as the process comm.
+    assert.equal(agentCommandKind('node-MainThread'), true)
+    assert.equal(agentCommandKind('dsh-MainThread'), true)
     assert.equal(agentCommandKind('/usr/bin/dsh'), true)
     assert.equal(agentCommandKind('nginx'), false)
   })

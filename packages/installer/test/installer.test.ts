@@ -91,6 +91,7 @@ describe('installer discover liveness facts', () => {
     assert.equal(probeOutputIsLive(output(1, 'nginx', '1')), false)
     assert.equal(probeOutputIsLive(output(1, 'node', '0')), false)
     assert.equal(probeOutputIsLive(output(1, 'node', '1')), true)
+    assert.equal(probeOutputIsLive(output(1, 'node-MainThread', '1')), true)
     assert.equal(probeOutputIsLive(output(1, 'node', 'unknown')), true)
     assert.equal(probeOutputIsLive(output(1, '', '1')), true)
   })

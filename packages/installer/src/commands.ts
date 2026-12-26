@@ -314,7 +314,7 @@ export function probeOutputIsLive(stdout: string): boolean {
   const facts = parseAgentProbeOutput(stdout)
   if (!facts.alive) return false
   if (facts.portOpen === '0') return false
-  if (facts.command !== '' && !/(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(facts.command)) return false
+  if (facts.command !== '' && !/(^|\/)(node|dsh)(?:-MainThread)?(?:\s|$)|dsh-waypoint/u.test(facts.command)) return false
   return true
 }
 
