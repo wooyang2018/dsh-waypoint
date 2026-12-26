@@ -4,10 +4,10 @@
  * The native DSH terminal controller on the remote Host owns every PTY, screen
  * buffer, acknowledgement, quota and retention timer. This module only maps a
  * local Session to `{ hostId, remoteSessionId }` through `mirrorFor`, forwards
- * each operation to that host's agent, and keeps two pieces of local state: a
- * short-lived environment cache (the stock `environment()` method is
- * synchronous) and the ids this process created (so the security switch can
- * close exactly what this plugin opened).
+ * each operation to that host's agent, and keeps a short-lived environment cache
+ * (the stock `environment()` method is synchronous) plus the persistent set of
+ * terminals this plugin created, so the security switch can close them even
+ * after the local Host restarts.
  *
  * @module dsh-waypoint/remote/terminal
  */
@@ -35,6 +35,7 @@ import {
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort, SessionRoutingPort } from '../mirror/contracts.ts'
+import { OwnedTerminalStore, ownedTerminalKey, type OwnedTerminal } from './owned-terminals.ts'
 
 /** Native limits cached per host; the cwd inside an environment entry is per Session. */
 type NativeLimits = Pick<RemoteTerminalEnvironment, 'maxInputBytes' | 'maxBufferedBytes' | 'maxCols' | 'maxRows' | 'scrollback'>
@@ -62,15 +63,25 @@ export class RemoteTerminals {
   readonly #knownLimits = new Map<string, NativeLimits>()
   /** Environment refreshes already in flight, per local Session. */
   readonly #refreshing = new Set<string>()
-  /** Terminal keys this process created through `create`, for the security switch. */
-  readonly #owned = new Set<string>()
+  /** Native terminals this plugin created, persisted so the security switch survives a local restart. */
+  readonly #owned = new Map<string, OwnedTerminal>()
+  readonly #ownedStore: OwnedTerminalStore
   /** Active proxy streams/holds this process opened, aborted by closeOwned/dispose. */
   readonly #active = new Set<AbortController>()
 
-  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: TerminalMirrors) {
+  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: TerminalMirrors, stateDir: string) {
     this.#ctx = ctx
     this.#hosts = hosts
     this.#mirrors = mirrors
+    this.#ownedStore = new OwnedTerminalStore(stateDir, message => {
+      this.#ctx.logger.warn('dsh-waypoint: %s', message)
+    })
+  }
+
+  /** Load persisted ownership and reconcile a policy that starts disabled. */
+  async start(): Promise<void> {
+    await this.#ensureOwnedLoaded()
+    if (!this.#allowed()) await this.closeOwned()
   }
 
   /** Whether this Session is a mirrored one (a draft mirror still counts). */
@@ -166,7 +177,8 @@ export class RemoteTerminals {
       rows: request.rows as number,
       ...request.shellPath === undefined ? {} : { shellPath: request.shellPath },
     }))
-    this.#owned.add(ownedKey(mirror.hostId, mirror.remoteSessionId, id))
+    await this.#ensureOwnedLoaded()
+    this.#recordOwned({ hostId: mirror.hostId, remoteSessionId: mirror.remoteSessionId, terminalId: id })
     return created as unknown as WebTerminalInfo
   }
 
@@ -197,7 +209,8 @@ export class RemoteTerminals {
   async close(localSessionId: string, id: string): Promise<void> {
     const mirror = this.#route(localSessionId)
     await this.#remote(mirror, client => client.closeTerminal(mirror.remoteSessionId, id))
-    this.#owned.delete(ownedKey(mirror.hostId, mirror.remoteSessionId, id))
+    await this.#ensureOwnedLoaded()
+    this.#forgetOwned({ hostId: mirror.hostId, remoteSessionId: mirror.remoteSessionId, terminalId: id })
   }
 
   /** Hold a native terminal for one window until the signal is cancelled. */
@@ -278,27 +291,59 @@ export class RemoteTerminals {
 
   /**
    * Security switch turned off: abort every proxy stream and close only the
-   * native terminals this plugin process created. Terminals opened by the
-   * remote DSH itself (including its Agent) are not ours to kill.
+   * native terminals this plugin created (including those recorded before a
+   * local Host restart). Terminals opened by the remote DSH itself (including
+   * its Agent) are not ours to kill. Entries that already disappeared are
+   * forgotten; entries whose host is unreachable stay recorded for a later retry.
    */
   async closeOwned(): Promise<void> {
-    const owned = [...this.#owned]
-    this.#owned.clear()
+    await this.#ensureOwnedLoaded()
     this.abortActive()
-    await Promise.allSettled(owned.map(async key => {
-      const [hostId, remoteSessionId, id] = key.split('\u0000')
-      if (hostId === undefined || remoteSessionId === undefined || id === undefined) return
-      await this.#hosts.agentFor(hostId).closeTerminal(remoteSessionId, id)
-    }))
+    for (const entry of [...this.#owned.values()]) {
+      try {
+        await this.#hosts.agentFor(entry.hostId).closeTerminal(entry.remoteSessionId, entry.terminalId)
+        this.#forgetOwned(entry)
+      } catch (error) {
+        if (errorCode(error) === 'terminal/unavailable') {
+          this.#forgetOwned(entry)
+          continue
+        }
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not close owned remote terminal %s on host %s: %s',
+          entry.terminalId,
+          entry.hostId,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+    await this.#ownedStore.flush()
   }
 
-  /** Plugin unload: drop proxy streams and caches; native terminals keep their own lifetime. */
-  dispose(): void {
+  /** Plugin unload: drop proxy streams and caches; persisted ownership and native terminals remain. */
+  async dispose(): Promise<void> {
     this.abortActive()
-    this.#owned.clear()
     this.#environments.clear()
     this.#knownLimits.clear()
     this.#refreshing.clear()
+    await this.#ownedStore.flush()
+  }
+
+  async #ensureOwnedLoaded(): Promise<void> {
+    await this.#ownedStore.load()
+    for (const entry of this.#ownedStore.entries()) {
+      const key = ownedTerminalKey(entry)
+      if (!this.#owned.has(key)) this.#owned.set(key, entry)
+    }
+  }
+
+  #recordOwned(entry: OwnedTerminal): void {
+    this.#owned.set(ownedTerminalKey(entry), entry)
+    this.#ownedStore.record(entry)
+  }
+
+  #forgetOwned(entry: OwnedTerminal): void {
+    if (!this.#owned.delete(ownedTerminalKey(entry))) return
+    this.#ownedStore.forget(entry)
   }
 
   private abortActive(): void {
@@ -343,13 +388,10 @@ export class RemoteTerminals {
 
   #client(hostId: string): RemoteAgentClient {
     if (!this.#hosts.supportsAgent(hostId, 'terminal.native')) {
-      const knowsCapabilities = this.#hosts.supportsAgent(hostId, 'host.info')
       throw new LocalError(
         'agent/unavailable',
-        knowsCapabilities
-          ? `remote agent for ${hostId} does not offer the native terminal bridge; update/reinstall it, or enable the terminal controller on that host`
-          : 'remote agent does not advertise terminal.native; reinstall it',
-        { retryable: false, ui: { key: knowsCapabilities ? 'error.remoteTerminalUnavailable' : 'error.agentOutdated' } },
+        `remote host ${hostId} does not offer native terminals; its DSH terminal controller is unavailable`,
+        { retryable: false, ui: { key: 'error.remoteTerminalUnavailable' } },
       )
     }
     return this.#hosts.agentFor(hostId)
@@ -398,8 +440,10 @@ function pickLimits(environment: NativeLimits): NativeLimits {
   }
 }
 
-function ownedKey(hostId: string, remoteSessionId: string, id: string): string {
-  return `${hostId}\u0000${remoteSessionId}\u0000${id}`
+function errorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined
 }
 
 /**
@@ -408,9 +452,7 @@ function ownedKey(hostId: string, remoteSessionId: string, id: string): string {
  */
 function translateError(error: unknown): unknown {
   if (error instanceof LocalError) return error
-  const code = typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: string }).code
-    : undefined
+  const code = errorCode(error)
   const message = error instanceof Error ? error.message : String(error)
   if (code === 'terminal/unavailable') {
     return new LocalError('terminal/unavailable', message, { retryable: false, cause: error })

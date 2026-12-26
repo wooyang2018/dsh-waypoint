@@ -137,16 +137,16 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 终端沿用文件那一套分流机制：原生的 `terminal-controller` 提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。本地会话仍走 stock 实现；镜像会话交给 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）。Host 的 Typert Gateway 每次调用解析一次 Remote 方法，所以这次赋值到达浏览器、Agent 和工具，不需要任何客户端代理。
 
-**镜像终端不再是 waypoint 自己维护的一套 PTY。** 真正的终端控制器在远端 DSH 进程里：它持有 PTY、headless xterm 屏幕、输出缓冲、配额、`retain` 窗口保持与空闲回收，原样产生 `snapshot.screen`、`output`、`state`、`ack`（可带 `read-only`/`not-running` refusal）以及 snapshot 上的 `inputWindow`。waypoint agent 的 `NativeTerminalBridge`（`packages/remote-agent/src/terminal.ts`）只做代理：
+**镜像终端由远端 DSH 原生的 `terminalController` 提供。** 它在远端 DSH 进程里持有 PTY、headless xterm 屏幕、输出缓冲、配额、`retain` 窗口保持与空闲回收，原样产生 `snapshot.screen`、`output`、`state`、`ack`（可带 `read-only`/`not-running` refusal）以及 snapshot 上的 `inputWindow`。waypoint agent 的 `NativeTerminalBridge`（`packages/remote-agent/src/terminal.ts`）只做代理：
 
 - Remote 导出的普通方法与流经进程内 `typertGateway.invoke` / `stream` 调用，`connection.browserPeer` 作为 owner peer；`watch`、`retain`、`attach` 是流，`list`/`shells`/`environment`/`create`/`rename`/`close` 是普通方法。
 - `readScreen`、`inspectActivity`、`handBack` 不是 `@Remote` 导出方法，先解析远端 live Agent 再直接调 `terminalController` 上的公开方法（经 `gateway.invoke` 会得到 `gateway/invocation-unavailable`）。
-- 能力名是 **`terminal.native`**，仅当 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时广告；旧的 `terminal` 能力与自研 `RemoteTerminalManager`、`pty.ts`、`@lydell/node-pty` 依赖一起移除，agent 不再自己 fork shell，也不再保存输出历史或做空闲清扫。
-- 远端 terminal 的保留、输入限额、列宽/scrollback、空闲回收改由远端 DSH 自己的终端配置（`unattendedTimeoutMs`、`maxTerminals`、`maxAgentTerminals` 等）决定；插件不再提供 `terminalIdleTimeoutMs` 键。
+- 能力名是 **`terminal.native`**，仅当 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时广告。PTY、屏幕、历史、配额、保留与空闲回收全部归远端原生控制器所有，agent 不保存终端历史或输出缓冲。
+- 远端终端的保留、输入限额、列宽/scrollback、空闲回收由远端 DSH 自己的终端配置（`unattendedTimeoutMs`、`maxTerminals`、`maxAgentTerminals` 等）决定；插件不提供终端专用配置键。
 
 ### 4.1 会话映射与 attachment
 
-本地 `RemoteTerminals` 不再持有终端登记表。每个方法先用 `mirrors.mirrorFor(localSessionId)` 得到 `{ hostId, remoteSessionId }`；草稿镜像（`remoteSessionId === ''`）以 `terminal/unavailable` 拒绝，**绝不退回本地终端**。原生名单是唯一事实源，因此本地 Host 重启后按会话现场查询即可，不存在自研实现的“孤儿收养”。
+本地 `RemoteTerminals` 只做路由，不持有终端登记表。每个方法先用 `mirrors.mirrorFor(localSessionId)` 得到 `{ hostId, remoteSessionId }`；草稿镜像（`remoteSessionId === ''`）以 `terminal/unavailable` 拒绝，**绝不退回本地终端**。原生名单是唯一事实源，本地 Host 重启后按会话现场查询即可。
 
 远端 terminal id 是 Session 作用域内的，所有终端路由都带 `sessionId`（远端会话 id）查询参数；attach 与 input 还带本地生成的 `attachment` 标识。浏览器每次 attach 对应一个原生 attachment：本地控制器 patch 生成 UUID，启动输入泵读浏览器 uplink，命令**原样**携带 `sequence`/`typed` 发给 `POST /terminals/:id/input?sessionId=&attachment=`；远端 bridge 把它压入只属于该 attachment 的有界有序队列，作为原生 `attach` 的 `uplink`。原生的 `ack`/refusal 帧从同一条 attachment 的 SSE 流返回浏览器，从而释放 DSH 客户端的输入预算；snapshot 的 `inputWindow` 取本地 Gateway 的 `invocation.uplinkWindow`（经 attach 查询参数传入）。
 
@@ -157,15 +157,15 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 ### 4.2 本地 Host 剩下的职责
 
 - **`environment` 保持同步**：stock 签名是同步返回，而原生 controller 在隧道另一端。本地返回每会话缓存的原生 `TerminalEnvironment`；无缓存时合成——cwd 取会话投影的远端当前目录（若它指回本地锚点则用镜像 `remoteRoot`），limits 取每 host 已缓存的原生值，否则 DSH rc.5 默认值（64 KiB / 2 MiB / 500 / 200 / 1000）。每次调用后台触发一次 `GET /terminals/environment` 刷新缓存；创建终端本身由原生按远端 Session 当前目录完成，不依赖这份缓存。
-- **`openForAgent` 对镜像会话保持拒绝**：本地发起、面向镜像会话的 Agent 终端契约包含会话沙箱约束、读屏、前台探测和输入控制权移交，代理层不假装具备其中任何一项，因此返回 `terminal/unavailable`（`details.reason = "remote-agent-terminal-unavailable"`）。远端 Agent 自己在远端原生控制器上开的终端不经过这里，仍会出现在 `list` 名单中，可被本地界面接管、读屏、`handBack` 交回。
-- **安全开关与卸载分开了**：`allowRemoteTerminal` 关闭时调用 `closeOwned()` —— abort 所有本地代理流，并只关闭**本进程经手创建**的远端原生终端（`#owned` 记录）；远端 DSH 自己开的终端不受影响。插件卸载时只 `dispose()` 代理流与缓存，不关闭远端原生终端（它们按原生保留策略存活）。已知边界：本地 Host 重启后 `#owned` 丢失，安全开关不会主动关闭重启前本机创建、此刻仍存活的远端终端；这些操作被禁止，终端由远端保留策略回收。
-- 能力检查：`#client` 要求 `terminal.native`；缺少时明确报告“远端 agent 过旧或远端未启用原生终端控制器”，不调用旧路由形状。
+- **`openForAgent`：远端 Agent 使用远端原生路径，本地 Host 对镜像会话拒绝误路由**。镜像会话的 Agent 终端由远端 `dsh-terminal-panel` 的 `terminal_open` 调远端 `terminalController.openForAgent()` 创建（需要远端 DSH 组合了 terminal-panel），不经过本地适配器；这些终端出现在原生 roster 中，本地界面可以列出、attach、读屏并通过 `handBack` 交回给 Agent。只有到达本地 Host 的镜像 `openForAgent` 调用会被拒绝为 `terminal/unavailable`（`details.reason = "remote-agent-terminal-unavailable"`）：`AgentTerminal` 的沙箱、同步读屏与控制权移交属于持有 PTY 的远端进程，本地不把自己变成第二个执行环境。
+- **安全开关与卸载分开了**：`allowRemoteTerminal` 关闭时调用 `closeOwned()` —— abort 所有本地代理流，并关闭本插件创建的原生终端；归属集合持久化在 `stateDir/owned-terminals.json`，跨本地 Host 重启仍能清理。远端已不存在的条目会被移除，主机暂时不可达的条目保留以便后续重试；远端 DSH 自己开的终端不属于本插件，不受影响。插件卸载时 `dispose()` 只 abort 代理流、清缓存并 flush 持久化队列，不关闭原生终端。
+- 能力检查只要求 `terminal.native`；缺少时明确报告远端没有原生终端服务，不回退本地或别的路由。
 
 ### 4.3 验证与兼容
 
 进程内探针已在隔离的真实 DSH 0.3.0-rc.5 Web Host 上跑通 20 项检查（`connection.browserPeer.principal.kind === 'owner'`；`gateway.invoke` 创建/读取环境/shells/rename/close；`gateway.stream` 的 attach 收到真实序列化 snapshot、写入后收到 `ack`、resize 生效；第二 attach 使旧流 `writable:false`、旧流写入得到 `read-only` refusal 且不触达 PTY；`readScreen` 直调成功；`retain`/`watch` 可用）。单测与真机验收分别见 §5。
 
-`PROTOCOL_VERSION` 仍为 1，但终端线上形状是破坏性变更并由新能力 `terminal.native` 把关：新客户端对只广告旧 `terminal` 的 agent 明确拒绝；旧客户端对新 agent 看不到终端（能力列表忽略未知名，其他能力不受影响）。这是已接受的混合版本降级；正常路径是自动 provision 让两端同步。Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收兜底。
+**协议版本为 `PROTOCOL_VERSION = 2`，两端只接受修订版 2**；版本不一致在握手阶段就返回 `protocol/version-mismatch`。终端能力仍由 `terminal.native` 标明远端是否组合了所需的三项原生服务。Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收覆盖（§5）。
 
 ## 5. 这一层怎么被验证
 

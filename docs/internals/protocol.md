@@ -2,7 +2,7 @@
 
 这页写给要改协议、写新路由或审计信任边界的人，回答三个问题：线上到底传什么、每个错误码意味着调用方下一步该做什么、以及 `@dsh-waypoint/protocol` 的哪些导出是跨包契约。要动手操作请读 [operations.md](../usage/operations.md)；要知道哪个包负责什么请读 [architecture.md](architecture.md)。
 
-- **状态**：v1，由 `dsh-waypoint-agent` 与 `@dsh-waypoint/protocol` 实现
+- **状态**：协议修订版 2，由 `dsh-waypoint-agent` 与 `@dsh-waypoint/protocol` 实现
 - **传输**：HTTP/1.1 走一条 SSH 本地转发；流式帧用 Server-Sent Events
 - **编码**：JSON 信封；UTF-8
 - **范围**：主机、工作区、会话的投影，一小块会话与工作区的写面，一个只读的远端文件系统（文本按行窗口、二进制按 base64 字节窗口），以及 PTY 终端。文件系统面**按设计**返回文件内容，终端面会把任意命令敲进远端的登录 shell。两者对任何持有 bearer token 的人都可达，所以这个 token 等价于远端主机上的 shell 访问：信任边界是 token 加 loopback 绑定，**不是**命令白名单。
@@ -66,7 +66,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 
 ### 版本规则
 
-- `PROTOCOL_VERSION = 1` 是唯一受支持的修订版。
+- `PROTOCOL_VERSION = 2` 是唯一受支持的修订版。
 - 不匹配是硬失败。没有静默降级。
 - 客户端必须先调 `health` 并校验修订版，才能展示远端状态。
 - agent 版本与 DSH 版本只是信息性的；兼容性闸门是协议修订版。
@@ -78,7 +78,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 ```json
 {
   "ok": true,
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "serverTime": "2026-10-18T08:23:39.352Z",
   "data": {}
 }
@@ -89,7 +89,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 ```json
 {
   "ok": false,
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "serverTime": "2026-10-18T08:23:39.352Z",
   "error": {
     "code": "auth/invalid",
@@ -263,7 +263,7 @@ HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名
 
 `POST /terminals?sessionId=` 只接受原生 `TerminalCreateRequest` 的字段 `{id, cols, rows, shellPath?}`：`id` 必须匹配 `[A-Za-z0-9_-]{1,128}`，`cols`/`rows` 为整数，`shellPath` 必须来自该会话 `shells` 所发现的集合（原生控制器再次校验，拒绝为 `request/invalid` 或原生错误码）。`GET /terminals/environment` 返回当前远端目录与原生限制（`maxInputBytes`、`maxBufferedBytes`、`maxCols`、`maxRows`、`scrollback`）；`GET /terminals/watch` 与 `GET /terminals/:id/retain` 是原生流。`GET /terminals/:id/attach` 的首个 `next()` 在写响应头前完成，因此未知/已关闭终端仍以 JSON `terminal/unavailable` 报告，而不是 200 加一个非法帧；随后流内错误以关闭载体表达。
 
-终端能力名是 **`terminal.native`**（三项原生服务 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时才广告）；旧的 `terminal` 能力随自研 `RemoteTerminalManager` 一起退场，新 agent 不再广告它，新客户端在缺少 `terminal.native` 时明确拒绝而不是回退旧路由或本地终端。
+终端能力名是 **`terminal.native`**，仅当三项原生服务 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时才广告；客户端只在看到它时使用镜像终端路由，缺少时以本地化错误明确拒绝，不回退本地终端。
 
 `/files/stat` 回答一个路径**是**什么：`type` 是 `file`、`directory` 或 `other`，`version` 是每种类型的鲜度令牌，`bytes` 只在普通文件上出现——这里不为目录定义大小，为目录报 `st_size` 会诱使调用方去分页读它。`type` 在线上是必需字段；缺少它的响应被协议校验拒绝，适配器不会探测目录或把它读成 `file`。`read` 与 `bytes` 仍以 `workspace-file/not-regular-file` 拒绝非普通文件，因为读器确实读不了目录。
 
@@ -575,7 +575,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - 状态文件以 `0600` 原子写入。
 - 协议从不携带模型凭据。
 - agent 的写面是会话/工作区创建、工作区注册的重命名与移除、提示、取消、归档、取消归档、重命名、goal 与 Team 模式变更、模型选择与权限预设（后者走 `/commands/execute` 转发 `/permission <preset>`）、子会话的续写提示与中断、消息/会话反馈写入、审批答复、转发提示的附件准入，以及终端创建/输入批次/重命名/关闭/屏幕读取/活动观察/hand-back。原生界面的文件树、预览、文件监视、工作区搜索与终端由同一套 HTTP 协议经既有 SSH 隧道服务（`/files/*`、`/files/watch`、`/files/search`、`/terminals/*`）；本地插件从不新开单次操作的 SSH 连接。`file.search` 加入能力集也是同理：早于它的 agent 必须被重装，而不是悄悄从错的轴回答面板的搜索。
-- 增加一个变更动词需要在能力集里声明，并重新审视这条边界。`session.unarchive` 就是这么加的：它作为自己的能力广告，而不是折进 `session.archive`，这样客户端可以在远端归档之前先要求这一对，而 `PROTOCOL_VERSION` 停在 `1`——客户端检查的一项能力才是保护老 agent 的东西，而版本号上升反而会拒绝发往落后一个版本的 agent 的每一次调用。
+- 增加一个变更动词需要在能力集里声明，并重新审视这条边界。能力名用于存在性可选的功能（例如 `session.unarchive` 作为自己的能力广告，客户端可以在远端归档之前先要求这一对）；`PROTOCOL_VERSION` 只在线上形状发生不兼容变更时递增，两端修订版必须相等。
 
 ### 附件传输：两项能力，各有各的理由
 

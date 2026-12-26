@@ -135,7 +135,7 @@ return [
 
 三条降级边界值得单独记住：
 
-- **协议版本是硬门**：`PROTOCOL_VERSION = 1`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
+- **协议版本是硬门**：`PROTOCOL_VERSION = 2`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
 - **agent 版本是「不同就换」**，见 §4。**DSH 运行时版本只告警**：远端更旧时主机卡片提供 **update remote DSH**（更新远端 DSH），由用户决定（`dshUpdateFor` in `packages/local-plugin/src/version.ts`）。
 - **镜像的内存记录会被清理**：本地 mirror Session 已不在 `ctx.sessions` 里时，同步对它调 `#deleteShadow` 清掉影子与内存映射。会话映射不落盘，也没有持久会话存档可查；进程重启后从远端快照重新 seed（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
 

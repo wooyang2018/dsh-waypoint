@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { RemoteTerminals } from '../../src/remote/terminal.ts'
@@ -69,7 +72,7 @@ describe('remote-terminal security switch', () => {
       supportsAgent: () => true,
       agentFor: () => { throw new Error('security refusal must happen before contacting the agent') },
     }
-    const terminals = new RemoteTerminals({} as never, hosts as never, {} as never)
+    const terminals = new RemoteTerminals({} as never, hosts as never, {} as never, mkdtempSync(join(tmpdir(), 'dsh-waypoint-terminal-state-')))
     assert.deepEqual(await terminals.shells('session-1'), [])
     assert.deepEqual(await terminals.list('session-1'), [])
     await assert.rejects(

@@ -212,7 +212,7 @@ profile 配置里没有“默认来源”键：旧的 `credentialProxy`、`copyM
 
 ### 3.4 终端与 Git
 
-镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供（waypoint agent 只做代理），因此插件不再提供 `terminalIdleTimeoutMs`：终端保留、窗口 hold（`retain`）、空闲回收与配额由远端 DSH 的终端配置决定（0.3.0-rc.5 默认 `unattendedTimeoutMs` 2 小时、`maxTerminals` 8/会话、`maxAgentTerminals` 4/会话）。旧配置里遗留的 `terminalIdleTimeoutMs` 被当作未知键忽略，不再生效。
+镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供（waypoint agent 只做代理）。终端保留、窗口 hold（`retain`）、空闲回收与配额由远端 DSH 的终端配置决定（0.3.0-rc.5 默认 `unattendedTimeoutMs` 2 小时、`maxTerminals` 8/会话、`maxAgentTerminals` 4/会话）；插件没有终端专用配置键。
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|

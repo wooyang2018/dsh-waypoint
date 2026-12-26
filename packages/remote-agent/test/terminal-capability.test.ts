@@ -53,23 +53,21 @@ async function agent(withNative: boolean): Promise<RemoteAgentService> {
 }
 
 describe('the terminal capability follows the native terminal services', () => {
-  it('advertises terminal.native (and not the retired terminal) when all three native services exist', async () => {
+  it('advertises terminal.native when all three native services exist', async () => {
     const service = await agent(true)
     try {
       const capabilities = service.hostInfo('h').capabilities
       assert.ok(capabilities.includes('terminal.native'), 'native terminal services must be advertised')
-      assert.equal(capabilities.includes('terminal'), false, 'the self-managed terminal surface is retired')
     } finally {
       await service.dispose()
     }
   })
 
-  it('withholds both terminal capabilities when the native services are absent', async () => {
+  it('withholds terminal.native when the native services are absent', async () => {
     const service = await agent(false)
     try {
       const capabilities = service.hostInfo('h').capabilities
       assert.equal(capabilities.includes('terminal.native'), false)
-      assert.equal(capabilities.includes('terminal'), false)
     } finally {
       await service.dispose()
     }

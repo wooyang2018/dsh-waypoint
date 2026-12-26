@@ -367,7 +367,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -422,7 +422,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ policy: 'sometimes' }),
@@ -454,7 +454,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionSubagentDisposePath('s1', 's1-child')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -471,7 +471,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({
@@ -492,7 +492,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ atSeq: 1.5 }),
@@ -508,7 +508,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${sessionForkPath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -524,7 +524,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
         },
         body: '{}',
@@ -711,7 +711,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ id: 'q-4', outcome: { kind: 'answer', answers: [] } }),
@@ -723,7 +723,7 @@ describe('agent HTTP file and terminal surface', () => {
     const response = await fetch(`${baseUrl}${AGENT_ROUTES.questionAnswer}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -744,7 +744,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ title: '   ' }),
@@ -756,7 +756,7 @@ describe('agent HTTP file and terminal surface', () => {
   it('rejects GET on the unarchive route', async () => {    const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
       },
     })
     assert.equal(response.status, 405)
@@ -806,7 +806,7 @@ describe('agent HTTP file and terminal surface', () => {
       const response = await fetch(`${baseUrl}${path}`, {
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
         },
         signal: AbortSignal.timeout(5_000),
       })
@@ -818,7 +818,7 @@ describe('agent HTTP file and terminal surface', () => {
 
   it('requires sessionId on terminal routes and scopes rosters by Session', async () => {
     const missing = await fetch(`${baseUrl}${AGENT_ROUTES.terminals}`, {
-      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '1' },
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '2' },
     })
     assert.equal(missing.status, 400)
     const body = await missing.json() as { error?: { code?: string, message?: string } }
@@ -864,7 +864,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'text/plain',
       },
       body: JSON.stringify({ stopActivity: true }),
@@ -885,7 +885,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'text/plain',
           'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
         },
@@ -910,7 +910,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json; charset=utf-8',
       },
       body: JSON.stringify({ stopActivity: true }),
@@ -928,7 +928,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
         },
@@ -961,7 +961,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'transfer-encoding': 'chunked',
         },
@@ -995,7 +995,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: exact,
@@ -1007,7 +1007,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: `${exact} `,
@@ -1021,7 +1021,7 @@ describe('agent HTTP file and terminal surface', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
-        'x-dsh-waypoint-protocol': '1',
+        'x-dsh-waypoint-protocol': '2',
         'content-type': 'application/json',
       },
       body: promptBody,
@@ -1040,7 +1040,7 @@ describe('agent HTTP file and terminal surface', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
           'content-length': String(AGENT_PROMPT_BODY_BYTES + 1),
         },
@@ -1067,7 +1067,7 @@ describe('agent HTTP file and terminal surface', () => {
     // that required the header would break two routes that never needed it.
     const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '1' },
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '2' },
     })
     assert.equal(response.status, 200)
   })
@@ -1449,7 +1449,7 @@ describe('every agent route answers its own method', () => {
     const base = `http://127.0.0.1:${(failing.address() as AddressInfo).port}`
     try {
       const response = await fetch(`${base}${sessionEventsPath('s1')}`, {
-        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '1' },
+        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '2' },
       })
       const text = await response.text()
       const endFrame = text.split('\n\n')
@@ -1515,7 +1515,7 @@ describe('every agent route answers its own method', () => {
           method: probe.method,
           headers: {
             authorization: `Bearer ${probeToken}`,
-            'x-dsh-waypoint-protocol': '1',
+            'x-dsh-waypoint-protocol': '2',
             'content-type': 'application/json',
             // Attribution: an unknown workspace id is a 404 answer, not a route
             // miss, which keeps a read probe from succeeding for the wrong reason.

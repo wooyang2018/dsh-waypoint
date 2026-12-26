@@ -101,9 +101,9 @@ This plugin targets the official **DSH Desktop** application. Supported versions
 - Remote DSH [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
 - Mirrored terminals are forwarded to the remote DSH instance's native `terminal-controller`
-  (`terminal.native`). The waypoint agent no longer ships `@lydell/node-pty`; PTY availability,
-  shells, quotas and retention are the remote DSH terminal stack's own. A remote without the native
-  terminal services advertises no mirror terminal capability and refuses terminal operations clearly.
+  (`terminal.native`). PTY availability, shells, quotas and retention are the remote DSH terminal
+  stack's own. A remote without the native terminal services advertises no mirror terminal capability
+  and refuses terminal operations clearly.
 
 Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
 supports the DSH 0.3 line (`0.3.0-rc.5` tested, range `>=0.3.0-rc.1 <0.4.0-0`); new remote installs

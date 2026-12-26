@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { describe, it } from 'node:test'
@@ -324,6 +325,8 @@ const shellInfo = {
   origin: 'user' as const, control: 'user' as const,
 }
 
+const freshStateDir = (): string => mkdtempSync(join(tmpdir(), 'dsh-waypoint-terminal-state-'))
+
 function terminalHarness() {
   const calls: string[] = []
   const client = {
@@ -372,7 +375,7 @@ function terminalHarness() {
   const ctx = { get: (name: string) => name === 'workingDirectory' ? workingDirectory : undefined, logger: { debug() {} } }
   return {
     calls,
-    terminals: new RemoteTerminals(ctx as never, hosts as never, mirrors as never),
+    terminals: new RemoteTerminals(ctx as never, hosts as never, mirrors as never, freshStateDir()),
     hosts,
     mirrors,
   }
@@ -441,13 +444,13 @@ describe('remote terminal over the agent', () => {
     // A draft mirror has a host but no remote Session yet.
     const mirrors = { mirrorFor: () => ({ hostId: 'h', remoteSessionId: '' }), remoteFileContext: () => undefined }
     const ctx = { get: () => undefined, logger: { debug() {} } }
-    const draftTerminals = new RemoteTerminals(ctx as never, { supportsAgent: () => true } as never, mirrors as never)
+    const draftTerminals = new RemoteTerminals(ctx as never, { supportsAgent: () => true } as never, mirrors as never, freshStateDir())
     await assert.rejects(() => draftTerminals.list('draft'), (error: any) => error.code === 'terminal/unavailable')
     const oldCtx = { get: () => undefined, logger: { debug() {} } }
     const oldMirrors = { mirrorFor: () => ({ hostId: 'h', remoteSessionId: 'rs' }), remoteFileContext: () => undefined }
     const oldHosts = { securityState: () => ({ effective: { allowRemoteTerminal: true } }), supportsAgent: (_h: string, cap: string) => cap === 'host.info' }
-    const oldTerminals = new RemoteTerminals(oldCtx as never, oldHosts as never, oldMirrors as never)
-    await assert.rejects(() => oldTerminals.list('s1'), (error: any) => error.code === 'agent/unavailable' && /native terminal bridge/u.test(error.message))
+    const oldTerminals = new RemoteTerminals(oldCtx as never, oldHosts as never, oldMirrors as never, freshStateDir())
+    await assert.rejects(() => oldTerminals.list('s1'), (error: any) => error.code === 'agent/unavailable' && /does not offer native terminals/u.test(error.message))
   })
 
   it('closes only the terminals this process created when the security switch turns off', async () => {
@@ -456,7 +459,27 @@ describe('remote terminal over the agent', () => {
     await terminals.closeOwned()
     assert.deepEqual(calls.filter(call => call.startsWith('close:')), ['close:remote-s1:owned'])
     calls.length = 0
-    terminals.dispose()
+    await terminals.dispose()
     assert.deepEqual(calls, [], 'plugin unload must not close native terminals')
+  })
+
+  it('passes remote Agent-owned native terminals through the roster unchanged', async () => {
+    const agentTerminal = {
+      ...shellInfo, id: 'agent-t1', origin: 'agent' as const, control: 'agent' as const, sandboxMode: 'workspace-write' as const,
+    }
+    const client = { async listTerminals() { return [agentTerminal] } }
+    const hosts = {
+      securityState: () => ({ effective: { allowRemoteTerminal: true } }),
+      supportsAgent: (_hostId: string, capability: string) => capability === 'terminal.native',
+      agentFor: () => client,
+    }
+    const mirrors = {
+      mirrorFor: () => ({ hostId: 'h', remoteSessionId: 'remote-s1' }),
+      remoteFileContext: () => undefined,
+    }
+    const ctx = { get: () => undefined, logger: { warn() {}, debug() {} } }
+    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never, freshStateDir())
+    const listed = await terminals.list('s1')
+    assert.deepEqual(listed, [agentTerminal], 'origin/control/sandboxMode must survive so the UI can offer takeover and hand-back')
   })
 })

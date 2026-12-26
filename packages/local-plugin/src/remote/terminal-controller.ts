@@ -152,12 +152,12 @@ export function installRemoteTerminalController(
     },
     openForAgent: function (this: TerminalController, agent: Agent, request: AgentTerminalRequest, signal: AbortSignal): Promise<AgentTerminal> {
       if (!isMirror(agent)) return delegate(this, original.openForAgent, [agent, request, signal])
-      // DSH's Agent terminal contract includes session-sandbox confinement,
-      // screen reads, foreground inspection and input-control hand-back. This
-      // bridge has none of those for a locally-initiated Agent terminal, so it
-      // refuses instead of handing out an unconfined shell or a half-working
-      // handle. The remote Agent's own terminals live on the remote DSH natively
-      // and still appear in the roster/list above.
+      // The real Agent for a mirrored Session runs on the remote DSH; its
+      // terminal_open calls the remote native openForAgent directly. A call
+      // arriving at this local Host for a mirrored Session is a local-scope
+      // misroute: the native AgentTerminal contract (sandbox, synchronous
+      // screen reads, input-control hand-back) belongs to the remote process
+      // that owns the PTY, so refuse instead of substituting a local shell.
       return Promise.reject(remoteAgentTerminalUnavailable())
     },
     readScreen: function (this: TerminalController, agent: Agent, id: WebTerminalId, request: TerminalScreenRequest): Promise<TerminalScreenPage> {
@@ -201,7 +201,7 @@ export const PATCHED_TERMINAL_METHODS = [
 /** The refusal a mirrored Session's locally-initiated Agent terminal receives. */
 function remoteAgentTerminalUnavailable(): Error {
   return Object.assign(
-    new Error('mirrored Sessions do not open Agent terminals through this Host; the remote Agent opens native terminals on the remote side'),
+    new Error('Agent terminals for mirrored Sessions are created by the remote DSH terminal controller, not by this local Host'),
     {
       code: 'terminal/unavailable',
       details: { reason: 'remote-agent-terminal-unavailable' },

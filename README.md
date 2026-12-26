@@ -151,7 +151,7 @@ plugin to do it, the host's `⋯` menu offers **Install remote Node.js**: one cl
 first, installs nvm and the latest LTS (`nvm install --lts`) only if it is needed, never touches a shell
 startup file, and reports the outcome as a line on the card. Windows remotes are not supported.
 
-Mirrored terminals are served by the remote DSH instance's own native `terminal-controller`; the waypoint agent only proxies it (the `terminal.native` capability). The agent no longer ships `@lydell/node-pty` or manages PTYs itself. PTY availability, shell discovery, screen buffers, quotas, `retain` holds and idle reclamation belong to the remote DSH terminal configuration; a terminal opens in the remote Session's current directory. A remote that lacks the native terminal services (or an older agent) simply advertises no mirror terminal capability and refuses terminal operations clearly instead of falling back to a local shell.
+Mirrored terminals are served by the remote DSH instance's own native `terminal-controller`; the waypoint agent is a thin proxy (`terminal.native`). PTY availability, shell discovery, screen buffers, quotas, `retain` holds and idle reclamation belong to the remote DSH terminal configuration; a terminal opens in the remote Session's current directory. A remote without the native terminal services advertises no mirror terminal capability and refuses terminal operations clearly instead of falling back to a local shell.
 
 `pnpm` and `@deepseek-ai/dsh` are installed **globally**, into the prefix `npm prefix -g` reports, so the
 `dsh` the plugin starts and the `dsh` you type yourself are the same file and the same version. Override

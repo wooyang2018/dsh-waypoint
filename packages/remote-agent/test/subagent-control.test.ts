@@ -361,7 +361,7 @@ describe('subagent control routes', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${service.token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ ...REQUEST, signal: undefined }),
@@ -386,7 +386,7 @@ describe('subagent control routes', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${service.token}`,
-          'x-dsh-waypoint-protocol': '1',
+          'x-dsh-waypoint-protocol': '2',
           'content-type': 'application/json',
         },
         body: '{}',

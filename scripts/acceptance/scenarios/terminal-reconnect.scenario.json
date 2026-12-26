@@ -1,0 +1,261 @@
+{
+  "id": "terminal-reconnect",
+  "title": "Reloading the page reattaches to the remote native terminal and restores its rendered screen from the native snapshot",
+  "requires": {
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message"
+        ],
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "打开右侧边栏",
+          "Open right sidebar"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建终端",
+          "New terminal"
+        ],
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建终端",
+          "New terminal"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "remote-prompt"
+      }
+    },
+    {
+      "verb": "ui.keyboard",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "text": "pwd",
+        "enter": true
+      },
+      "expect": {
+        "typed": true,
+        "entered": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "/tmp/dsh-waypoint-sessions",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.keyboard",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "text": "echo WP-$((6*7))",
+        "enter": true
+      },
+      "expect": {
+        "typed": true,
+        "entered": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "WP-42"
+        ],
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-echo"
+      }
+    },
+    {
+      "verb": "ui.press",
+      "args": {
+        "key": "F5"
+      },
+      "expect": {
+        "pressed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "WP-42",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-reload"
+      }
+    }
+  ]
+}

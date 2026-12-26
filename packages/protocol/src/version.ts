@@ -10,13 +10,13 @@
  */
 
 /** The protocol revision implemented by this package. */
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /** Oldest protocol revision this client/agent can speak. */
-export const MIN_SUPPORTED_PROTOCOL_VERSION = 1
+export const MIN_SUPPORTED_PROTOCOL_VERSION = 2
 
 /** Newest protocol revision this client/agent can speak. */
-export const MAX_SUPPORTED_PROTOCOL_VERSION = 1
+export const MAX_SUPPORTED_PROTOCOL_VERSION = 2
 
 /** Base path of the API served by `dsh-waypoint-agent` on the remote DSH host. */
 export const AGENT_API_PREFIX = '/dsh-waypoint-agent/api/v1'

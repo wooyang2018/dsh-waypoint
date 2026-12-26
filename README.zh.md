@@ -116,7 +116,7 @@
 
 **远端：** 带 SSH 服务的 Linux 或 macOS。[Node.js 22.19+](https://nodejs.org/en/download) 通过该账号自己的 shell 发现，因此 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 都能答上。部署**不会**自己安装运行时：选版本是你的决定，机器上第二个运行时常是两条命令打架的起点。缺 Node.js 或版本过低会中止安装，并说明它查到的东西。想交给插件做时，主机 `⋯` 菜单提供**安装远端 Node.js**：一次点击，先探测，只在需要时装 nvm 与最新 LTS（`nvm install --lts`），绝不改 shell 启动文件，并把结果作为卡片上的一行报告出来。不支持 Windows 远端。
 
-镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供，waypoint agent 只做代理（能力名 `terminal.native`），不再随包携带 `@lydell/node-pty`，也不自己管理 PTY。PTY 可用性、shell 发现、屏幕缓冲、配额、`retain` 窗口保持与空闲回收都属于远端 DSH 的终端配置；新终端开在远端 Session 的当前工作目录。远端没有原生终端服务（或 agent 过旧）时，不广告镜像终端能力并明确拒绝相关操作，绝不退回本地 shell。
+镜像会话的终端由**远端 DSH 自己的原生 `terminal-controller`** 提供，waypoint agent 只做代理（能力名 `terminal.native`）。PTY 可用性、shell 发现、屏幕缓冲、配额、`retain` 窗口保持与空闲回收都属于远端 DSH 的终端配置；新终端开在远端 Session 的当前工作目录。远端没有原生终端服务时，不广告镜像终端能力并明确拒绝相关操作，绝不退回本地 shell。
 
 `pnpm` 与 `@deepseek-ai/dsh` 安装到 **全局**，也就是 `npm prefix -g` 报告的前缀，因此插件启动的 `dsh` 和你自己敲的 `dsh` 是同一个文件、同一个版本。当 npm 的答案不是你要的，用 `remoteGlobalPrefix` 覆盖；不存在备用位置，因为被静默挪走的 `dsh` 恰好就是这里要消除的分歧。若该前缀不在登录 shell 的 `PATH` 里，安装日志会打印唯一那条要加的 `export PATH=…`——安装器从不改你的 shell 启动文件。npm 写不进去的前缀会让安装以 npm 自己的错误失败，而不是装到别处；注意 npm 写的是 `<prefix>/lib/node_modules` 与 `<prefix>/bin`，一台机器可能一个可写一个不可写，这正是安装器的 `doctor` 子命令要回答的（`node packages/installer/lib/cli.js doctor --target <host>`）。
 
