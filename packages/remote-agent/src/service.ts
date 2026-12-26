@@ -164,6 +164,7 @@ import {
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
 import { ApprovalBridge } from './approvals.ts'
+import { HeartbeatTicker } from './heartbeat.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -350,6 +351,8 @@ export class RemoteAgentService {
   readonly catalog: RemoteCatalogService
 
   #state: AgentState
+  /** One interval shared by every Session follower on this service. */
+  readonly #heartbeat: HeartbeatTicker
   /** Pending approvals, attached streams and their race with the remote UI. */
   readonly #approvals: ApprovalBridge
   /**
@@ -372,6 +375,7 @@ export class RemoteAgentService {
   readonly #subagentReceipts = new SubagentReceipts()
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
+    this.#heartbeat = new HeartbeatTicker(config.heartbeatMs)
     this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
       log: (message, ...args) => {
         this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
@@ -621,6 +625,11 @@ export class RemoteAgentService {
         // degrades to `{ active: false }` rather than withholding the route, because
         // a mirror without a queue would be worse than a mirror without a plan.
         'session.pending',
+        // Unconditional beside `session.pending`: the snapshot route accepts
+        // `includePending=1` in this build and returns pending input when that
+        // best-effort read succeeds. Absence in a snapshot still means "not read
+        // or unavailable", never an empty queue.
+        'session.snapshot-pending',
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
       modelBaseUrl: process.env.DEEPSEEK_BASE_URL ?? null,
@@ -2074,7 +2083,12 @@ export class RemoteAgentService {
    * serialise an unbounded reply — so a larger ask is served by paging the
    * durable log instead of by silently truncating to the ceiling.
    */
-  async snapshotSession(hostId: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
+  async snapshotSession(
+    hostId: string,
+    sessionId: string,
+    limit?: number,
+    includePending = false,
+  ): Promise<SessionSnapshot> {
     const wanted = Math.max(limit ?? this.config.defaultSnapshotEvents, 1)
     const pageSize = this.config.maxSnapshotEvents
     // A reply never exceeds one page, however much was asked for. Both branches
@@ -2089,12 +2103,13 @@ export class RemoteAgentService {
       sessionId,
     )
 
+    let snapshot: SessionSnapshot
     const live = this.ctx.sessions.get(sessionId as SessionId)
     if (live !== undefined) {
       const end = live.seq
       const from = Math.max(0, end - bounded)
       const events = live.snapshotEvents(from as SessionLogOffset, end as SessionLogOffset).map(toWireEvent)
-      return {
+      snapshot = {
         hostId,
         sessionId,
         cursor: end,
@@ -2104,67 +2119,85 @@ export class RemoteAgentService {
         events,
         truncated: from > 0,
       }
+    } else {
+      const persisted = await this.ctx.sessionPersistence.stat(sessionId as SessionId)
+      if (persisted === undefined) {
+        throw new RemoteProtocolError({
+          code: 'session/not-found',
+          message: `session ${sessionId} is not known on this host`,
+          details: { sessionId },
+        })
+      }
+
+      const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
+      try {
+        if (persisted.eventCount !== undefined) {
+          const offset = Math.max(0, persisted.eventCount - bounded)
+          const page = await handle.read(offset, bounded)
+          const events = page.events.map(toWireEvent)
+          snapshot = {
+            hostId,
+            sessionId,
+            cursor: events.length === 0 ? persisted.eventCount : events[events.length - 1]!.seq + 1,
+            live: false,
+            workspaceId,
+            cwd: persisted.header.cwd ?? null,
+            events,
+            truncated: offset > 0,
+          }
+        } else {
+          let offset = 0
+          let total = 0
+          let tail: SessionEvent[] = []
+          for (;;) {
+            const page = await handle.read(offset, COLD_SCAN_PAGE)
+            if (page.events.length === 0) break
+            total += page.events.length
+            offset += page.events.length
+            tail = [...tail, ...page.events]
+            if (tail.length > bounded) tail = tail.slice(-bounded)
+            if (total >= COLD_SCAN_LIMIT) {
+              throw new RemoteProtocolError({
+                code: 'request/too-large',
+                message: `session ${sessionId} exceeds the no-metadata scan ceiling; use a persistence backend that reports eventCount`,
+                details: { sessionId, scanned: total },
+              })
+            }
+          }
+          const events = tail.map(toWireEvent)
+          snapshot = {
+            hostId,
+            sessionId,
+            cursor: events.length === 0 ? total : events[events.length - 1]!.seq + 1,
+            live: false,
+            workspaceId,
+            cwd: persisted.header.cwd ?? null,
+            events,
+            truncated: total > events.length,
+          }
+        }
+      } finally {
+        await handle.close()
+      }
     }
 
-    const snapshot = await this.ctx.sessionPersistence.stat(sessionId as SessionId)
-    if (snapshot === undefined) {
-      throw new RemoteProtocolError({
-        code: 'session/not-found',
-        message: `session ${sessionId} is not known on this host`,
-        details: { sessionId },
-      })
-    }
-
-    const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
-    try {
-      if (snapshot.eventCount !== undefined) {
-        const offset = Math.max(0, snapshot.eventCount - bounded)
-        const page = await handle.read(offset, bounded)
-        const events = page.events.map(toWireEvent)
-        return {
-          hostId,
-          sessionId,
-          cursor: events.length === 0 ? snapshot.eventCount : events[events.length - 1]!.seq + 1,
-          live: false,
-          workspaceId,
-          cwd: snapshot.header.cwd ?? null,
-          events,
-          truncated: offset > 0,
+    if (includePending) {
+      // Best effort and after the snapshot: a pending failure loses only this
+      // response's freshness, never the snapshot it is travelling beside.
+      try {
+        const pending = await this.pendingState(sessionId)
+        return { ...snapshot, pending }
+      } catch (error) {
+        try {
+          this.ctx.logger.debug(
+            `dsh-waypoint-agent: snapshot pending read failed for ${sessionId}: ${messageOf(error)}`,
+          )
+        } catch {
+          // Logging must not turn the optional half into a snapshot failure.
         }
       }
-
-      let offset = 0
-      let total = 0
-      let tail: SessionEvent[] = []
-      for (;;) {
-        const page = await handle.read(offset, COLD_SCAN_PAGE)
-        if (page.events.length === 0) break
-        total += page.events.length
-        offset += page.events.length
-        tail = [...tail, ...page.events]
-        if (tail.length > bounded) tail = tail.slice(-bounded)
-        if (total >= COLD_SCAN_LIMIT) {
-          throw new RemoteProtocolError({
-            code: 'request/too-large',
-            message: `session ${sessionId} exceeds the no-metadata scan ceiling; use a persistence backend that reports eventCount`,
-            details: { sessionId, scanned: total },
-          })
-        }
-      }
-      const events = tail.map(toWireEvent)
-      return {
-        hostId,
-        sessionId,
-        cursor: events.length === 0 ? total : events[events.length - 1]!.seq + 1,
-        live: false,
-        workspaceId,
-        cwd: snapshot.header.cwd ?? null,
-        events,
-        truncated: total > events.length,
-      }
-    } finally {
-      await handle.close()
     }
+    return snapshot
   }
 
   /**
@@ -2332,7 +2365,7 @@ export class RemoteAgentService {
     const live = await this.assertCanFollow(sessionId, cursor)
     return followLiveSession(this.ctx, live, cursor, {
       hostId,
-      heartbeatMs: this.config.heartbeatMs,
+      heartbeat: this.#heartbeat,
       signal,
     })
   }
@@ -2489,6 +2522,7 @@ export class RemoteAgentService {
 
   /** Publish the final state and wait for it to reach disk. */
   async dispose(): Promise<void> {
+    this.#heartbeat.dispose()
     await this.terminals.dispose()
     try {
       // A second process that already exited wrote its own final state over ours

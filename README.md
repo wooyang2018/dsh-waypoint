@@ -565,7 +565,6 @@ page so the repository needs only one place to look.
 
 - [Mirror pending reads in one snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md) — approved design for merging pending input into the poll snapshot, keeping explicit reads under `PollGate`, and looking hosts up by id
 - [Slower polling while SSE is healthy](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md) — approved design for reconciliation-cadence polling with fast fallback on stream failure, and one shared heartbeat ticker per remote service
-- [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 
 ## Packages
 

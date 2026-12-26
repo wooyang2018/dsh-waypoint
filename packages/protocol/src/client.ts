@@ -332,7 +332,10 @@ export class RemoteAgentClient {
 
   /** Read the newest page of a session's event log. */
   snapshotSession(sessionId: string, options: SessionSnapshotOptions = {}): Promise<SessionSnapshot> {
-    const suffix = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
+    const query: string[] = []
+    if (options.limit !== undefined) query.push(`limit=${encodeURIComponent(String(options.limit))}`)
+    if (options.includePending === true) query.push('includePending=1')
+    const suffix = query.length === 0 ? '' : `?${query.join('&')}`
     return this.#request(`${sessionPath(sessionId)}${suffix}`, isSessionSnapshot)
   }
 

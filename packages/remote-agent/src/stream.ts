@@ -16,11 +16,13 @@ import {
 } from '@dsh-waypoint/protocol'
 import { toWireEvent } from './projection.ts'
 import { AsyncQueue } from './queue.ts'
+import type { HeartbeatSource } from './heartbeat.ts'
 
 /** Options for one live follower. */
 export interface FollowOptions {
   readonly hostId: string
-  readonly heartbeatMs: number
+  /** Shared per-service ticker; the follower never arms a timer of its own. */
+  readonly heartbeat: HeartbeatSource
   readonly signal: AbortSignal
 }
 
@@ -72,10 +74,9 @@ export async function* followLiveSession(
     ctx.on('session/disposed', onDisposed),
   ]
 
-  const heartbeat = setInterval(() => {
+  const unsubscribeHeartbeat = options.heartbeat.subscribe(() => {
     queue.push({ type: 'heartbeat', cursor: cursor.next, time: Date.now() })
-  }, options.heartbeatMs)
-  heartbeat.unref?.()
+  })
 
   const onAbort = (): void => {
     queue.push({ type: 'end', cursor: cursor.next, reason: 'client-abort' })
@@ -125,7 +126,7 @@ export async function* followLiveSession(
       if (frame.type === 'end') return
     }
   } finally {
-    clearInterval(heartbeat)
+    unsubscribeHeartbeat()
     options.signal.removeEventListener('abort', onAbort)
     for (const dispose of disposers) dispose()
     queue.close()

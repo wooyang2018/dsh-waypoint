@@ -6,6 +6,8 @@
  * @module @dsh-waypoint/protocol/types
  */
 
+import type { RemoteSessionPending } from './session-state.ts'
+
 /** JSON primitive. */
 export type JsonPrimitive = string | number | boolean | null
 
@@ -158,6 +160,16 @@ export type AgentCapability =
    */
   | 'session.prompt-identity'
   | 'session.cancel'
+  /**
+   * The agent's snapshot route accepts `includePending=1` and returns the
+   * Session's pending input beside the event page when that best-effort read
+   * succeeds.
+   *
+   * Advertised with `session.pending`: an agent that predates the honoured
+   * query parameter ignores it and returns a snapshot without `pending`, so a
+   * client must not treat its omission as an empty queue.
+   */
+  | 'session.snapshot-pending'
   | 'session.archive'
   | 'session.unarchive'
   /**
@@ -632,6 +644,14 @@ export interface SessionSnapshot {
   readonly events: readonly RemoteSessionEvent[]
   /** True when older events were omitted to respect the request limit. */
   readonly truncated: boolean
+  /**
+   * The Session's pending input when the caller asked for it and the host's
+   * best-effort read succeeded.
+   *
+   * Absence means "not requested or unavailable", not an empty queue. An empty
+   * queue is a present `RemoteSessionPending` with empty arrays.
+   */
+  readonly pending?: RemoteSessionPending
 }
 
 /** Reason a session stream ended. */
@@ -1235,6 +1255,13 @@ export interface RenameSessionResult {
 export interface SessionSnapshotOptions {
   /** Number of most-recent events to include. Defaults to 500; capped by the agent. */
   readonly limit?: number
+  /**
+   * Ask the agent to also read the Session's pending input in this round trip.
+   *
+   * Only agents advertising `session.snapshot-pending` honour this; the response
+   * then carries `pending` when that read succeeds and omits it otherwise.
+   */
+  readonly includePending?: boolean
 }
 
 /**

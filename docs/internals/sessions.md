@@ -68,8 +68,8 @@
 | `send` / `followup` | 一律以 `mode: 'queue'` 转发；正在运行时由远端的 `followup` 入队，空闲时由远端立刻起一个轮次。本地不排队 |
 | 提示的身份 | 消息带着的 `source.rpcId` 原样转发给宿主机（`session.prompt-identity`），于是它写下的那条持久消息带着**客户端自己铸的那个 id** 回来——客户端靠它结算回声气泡、回收绑定的那次上传。本地不追加任何节点 |
 | `steer` | 立即以 `mode: 'steer'` 发送，不排队 |
-| `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending。条目 id 是远端铸的，所以远端能找到它 |
-| `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（`GET /sessions/:id/pending`，每次 poll 与每次变更后刷新），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
+| `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending，刷新经过 `PollGate`。条目 id 是远端铸的，所以远端能找到它 |
+| `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（支持 `session.snapshot-pending` 时随每轮 `GET /sessions/:id?includePending=1` 的 snapshot 合并返回；否则在轮询车道内顺序读 `GET /sessions/:id/pending`），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
 | `model.current()` | 故意返回 `undefined`（见 §7） |
 | `model.select()` | 转给 `installSelection`：已物化的镜像只**转发**给主机，草稿才记在自己的日志里（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)） |
 
@@ -89,10 +89,10 @@
 
 | 操作 | 实际发生什么 |
 |---|---|
-| 读 `nextTurn` | 先读 `runtime.pending.queue`（宿主机的 pending 应答），没有再读 `inbox` 投影对重放 splice 的折叠 |
+| 读 `nextTurn` | 先读 `runtime.pending.queue`（宿主机最近一次合并或受门控刷新的 pending 应答，只有当前 `pendingReadGeneration` 的读取可覆盖它），没有再读 `inbox` 投影对重放 splice 的折叠 |
 | 入队 | `prompt(…, 'queue')` 转发；宿主机自己的 `followup` 决定是排队还是立刻起轮次 |
 | 编辑 / 删除 / 改成 steer | `PendingQueueBridge.mutate` 转发到宿主机的 `updateQueue`；本地只做两项前置校验（只收文本块、不接受未定义的动作种类） |
-| 刷新 | 每次 poll、每次变更后、每次 `turn/end` 后读一次 pending |
+| 刷新 | 每轮 poll（合并在 snapshot 或旧 agent 同车道顺序读）、挂载、每次变更后、实时流 `turn/end` 后；都经过 `PollGate`。快照重放中的 `turn/end` 与冷会话结算不额外读取 |
 
 `createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）因此退化成一个**只读视图**：所有 mutator 都答 `false` / 空数组，`clear()` 是空操作。它们存在只是因为 DSH 的 `Agent` 契约要求这几个方法，而每一个都必须拒绝——写下去就是伪造一份远端没收到过的队列。`clear()` 尤其重要：DSH 的 `agent.cancel` 会清空收件箱，而远端自己的 cancel 保留它，本地照做就会删掉"用户已经写好但还没发"的唯一可见副本。
 
@@ -101,9 +101,9 @@
 代价要如实写下来，因为它就是这条设计的账单：
 
 - **断连时看到的是上一次重放的队列**，没有就是空。它在联网时也成立，只是迟一个 poll。
-- **入队多一次往返**。`#sendPrompt` 会等 `promptSession` 回来才继续，而队列的可见性靠随后的 pending 读，所以感知延迟是一次 RTT，不是 `mirrorPollMs`（默认 1.5 s）。
+- **入队多一次往返**。`#sendPrompt` 会等 `promptSession` 回来才继续，而队列的可见性靠随后受门控的 pending 刷新，所以感知延迟是一次 RTT，不是 `mirrorPollMs`。空闲状态下远端 Web UI 的队列或 plan 变化在下一轮 poll 可见：SSE 健康时默认对账间隔约 6 秒，否则约 1.5 秒（见[SSE 健康时轮询降为对账频率](../specs/2026-12-26-mirror-stream-poll-reconcile.md)）。
 - **远端 Web UI 与本机的队列是同一份数据**，所以在远端改一条、本机一个 poll 内跟着变；反过来也一样。只有一台客户端时，两份队列也永远同步。
-- **连接中的 agent 没有 `session.pending` / `session.queue`**：读在能力缺失时明确拒绝并提示重装 agent；断连时仍回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
+- **连接中的 agent 没有 `session.pending` / `session.queue`**：读在能力缺失时明确拒绝并提示重装 agent；缺少 `session.snapshot-pending` 的旧 agent 仍走同车道顺序回退。合并读取失败或响应缺 `pending` 时只记 debug、保留上一份值，不把 poll 判失败；断连时仍回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
 
 ### 队列上的两条陷阱
 

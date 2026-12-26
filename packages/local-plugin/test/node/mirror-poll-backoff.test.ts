@@ -13,7 +13,7 @@ import { describe, it } from 'node:test'
 
 import { LocalError } from '../../src/errors.ts'
 import { MAX_CONCURRENT_POLLS_PER_HOST } from '../../src/mirror/poll-gate.ts'
-import { pollDelayMs } from '../../src/mirror/service.ts'
+import { mirrorPollDelayMs, pollDelayMs } from '../../src/mirror/service.ts'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
 async function mounted() {
@@ -38,6 +38,15 @@ describe('mirror poll backoff', () => {
     ])
     assert.equal(pollDelayMs(1, 100), 500, 'a healthy host keeps the configured floor')
     assert.equal(pollDelayMs(0, 60_000), 60_000, 'a mirror that has not failed polls at its interval')
+  })
+
+  it('uses the reconciliation cadence only while SSE is healthy and polls succeed', () => {
+    assert.equal(mirrorPollDelayMs(true, 0, 1_500), 6_000)
+    assert.equal(mirrorPollDelayMs(true, 0, 500), 5_000, 'the reconciliation interval keeps a five-second floor')
+    assert.equal(mirrorPollDelayMs(true, 0, 30_000), 120_000)
+    assert.equal(mirrorPollDelayMs(false, 0, 1_500), 1_500, 'an unhealthy stream keeps fast polling')
+    assert.equal(mirrorPollDelayMs(true, 1, 1_500), 1_500, 'a failed poll falls back to the fast failure ladder')
+    assert.equal(mirrorPollDelayMs(false, 2, 1_500), 3_000)
   })
 
   it('counts failures and reports the same one only once', async () => {

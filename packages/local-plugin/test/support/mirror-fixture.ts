@@ -270,7 +270,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // The queue is remote state now, so both halves are part of the shipped set: a
   // fixture that answered `false` would silently exercise the offline fallback
   // instead of the forwarding every queue case is about.
-  'session.pending', 'session.queue',
+  'session.pending', 'session.snapshot-pending', 'session.queue',
   // The host records a prompt's caller-supplied identity as the durable message's
   // `source.rpcId`. A fixture that answered `false` would make every prompt with
   // an id refuse, which is what the capability's own case asserts — a case that
@@ -981,6 +981,10 @@ export function harness(
 
   const hosts = {
     list: (): HostView[] => (catalogExtra.hosts ?? [host]).map(hostView),
+    hostView: (id: string): HostView | undefined => {
+      const choice = (catalogExtra.hosts ?? [host]).find(item => item.id === id)
+      return choice === undefined ? undefined : hostView(choice)
+    },
     workspaces: async (hostId: string): Promise<readonly RemoteWorkspace[]> => {
       const scoped = catalogExtra.perHost?.[hostId]
       if (scoped !== undefined) return scoped.map(workspaceRecord)
@@ -993,16 +997,27 @@ export function harness(
       sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
       archivedSessionIds: [],
     }),
-    snapshot: async (_hostId: string, sessionId: string): Promise<SessionSnapshot> => {
+    snapshot: async (
+      _hostId: string,
+      sessionId: string,
+      _limit?: number,
+      includePending = false,
+    ): Promise<SessionSnapshot> => {
       if (failSnapshot !== undefined) throw failSnapshot
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)
-      return {
+      const base: SessionSnapshot = {
         hostId: host.id,
         sessionId,
         workspaceId: null,
         cwd: '/srv/project',
         ...snapshot,
+      }
+      if (!includePending) return base
+      return {
+        ...base,
+        pending: pendingBySession.get(sessionId)
+          ?? { queue: { 'next-turn': [], 'next-step': [] }, plan: { active: false } },
       }
     },
     async *followApprovals() {},
