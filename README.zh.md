@@ -309,7 +309,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 ## 文档
 
-`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），并按读者分成四个目录。下面这份列表逐一列出所有页面。
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），按读者分成 `usage/`、`internals/`、`contributing/` 三个目录，另设 `specs/` 存放已批准的设计规格。下面这份列表逐一列出所有页面。
 
 **`docs/usage/` 上手与运维**
 
@@ -343,6 +343,12 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [参与贡献](CONTRIBUTING.md)
 - [变更记录](CHANGELOG.md)
 - [第三方声明](THIRD_PARTY_NOTICES.md)
+
+**`docs/specs/` 已批准的设计规格**
+
+- [镜像 pending 读取合并进 snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md)——把每轮 poll 的 pending 合并进 snapshot，显式刷新继续经过 `PollGate`，并按 `hostId` 查主机
+- [SSE 健康时轮询降为对账频率](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md)——流健康时降低 poll 频率、流异常立即恢复快轮询，并把每 follower 心跳改为每服务共享 ticker
+- [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 
 ## 包结构
 
