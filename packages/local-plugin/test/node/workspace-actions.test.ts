@@ -29,10 +29,6 @@ import { LocalError } from '../../src/errors.ts'
 import { removalFixture } from '../support/workspace-removal-fixture.ts'
 
 /** One user message in the shape the façade's `send` receives. */
-function userMessage(text: string) {
-  return { role: 'user' as const, content: [{ type: 'text' as const, text }] }
-}
-
 function summary(sessionId: string, workspaceId: string, cwd: string): RemoteSessionSummary {
   return {
     sessionId,
@@ -58,10 +54,6 @@ function snapshotFor(hostId: string, sessionId: string, workspaceId: string, cwd
 }
 
 /** Let the queued prompt rejection settle its notice. */
-async function settle(): Promise<void> {
-  await new Promise(done => setImmediate(done))
-}
-
 describe('manual reconciliation', () => {
   it('reports what the pass added and what the user already removed', async () => {
     const f = await removalFixture()
@@ -143,7 +135,7 @@ describe('mirror state and restore', () => {
 })
 
 describe('remote removal of a workspace registration', () => {
-  it('keeps the Sessions in an ungrouped home and reuses them when the workspace returns', async () => {
+  it('deletes its local row and shadows, and re-seeds fresh when the workspace returns', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     try {
@@ -152,28 +144,26 @@ describe('remote removal of a workspace registration', () => {
       const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')!
       await f.service.remoteWorkspaceGone(f.host.id, f.workspace.workspaceId)
       assert.equal(f.registry.get(localWorkspaceId), undefined, 'the local row is removed')
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localSessionId)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
       assert.equal(f.archivedSessionIds.includes(localSessionId), false)
-      assert.equal(f.sessions.has(localSessionId), true)
-      const moved = (await f.state()).sessions[`${f.host.id}:remote-session`]
-      assert.ok(moved !== undefined)
+      assert.equal(f.sessions.has(localSessionId), false)
       const state = await f.state()
-      assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`].removed, true)
-      assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'removed')
-      assert.ok(Object.values(state.workspaces).some(record => (record as { kind?: string; anchor?: string }).kind === 'ungrouped' && (record as { anchor?: string }).anchor === moved.anchor))
-      assert.equal(f.rows.size, 0, 'the ungrouped home owns no local workspace row')
+      assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`], undefined)
+      assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'unmirrored')
+      assert.equal(f.rows.size, 0)
 
-      // An explicit add puts the same Sessions back under the restored row.
-      await f.add()
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localSessionId)
-      assert.equal(f.archivedSessionIds.includes(localSessionId), false)
+      // The host registers the directory again: the mirror is rebuilt fresh.
+      await f.service.syncHostNow(f.host.id)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, localSessionId)
       assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'active')
     } finally { await f.close() }
   })
 })
 
 describe('an unattributed remote Session', () => {
-  it('is mirrored under its host ungrouped home, with no local workspace row', async () => {
+  it('is not mirrored at all', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     f.setWorkspaces([])
@@ -189,10 +179,11 @@ describe('an unattributed remote Session', () => {
     try {
       await f.service.start()
       const localId = await f.service.ensureRemoteSession(f.host.id, 'ungrouped-session')
-      assert.ok(localId !== undefined)
+      assert.equal(localId, undefined)
       assert.equal(f.rows.size, 0, 'an ungrouped home creates no local workspace')
       const state = await f.state()
-      assert.ok(Object.values(state.workspaces).some(record => (record as { kind?: string }).kind === 'ungrouped'))
+      assert.deepEqual(Object.keys(state.workspaces), [])
+      assert.equal(f.service.mirrorRecords().length, 0)
     } finally { await f.close() }
   })
 })
@@ -208,6 +199,7 @@ describe('a title the host accepted', () => {
       assert.equal(f.rows.get(localId)?.title, `${f.host.label} · renamed`)
       const state = await f.state()
       const record = state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`]
+      assert.ok(record !== undefined)
       assert.equal(record.title, `${f.host.label} · renamed`)
       assert.equal(record.remoteTitle, 'renamed')
     } finally { await f.close() }
@@ -215,7 +207,7 @@ describe('a title the host accepted', () => {
 })
 
 describe('a Session the host archived', () => {
-  it('is flagged, warned about on open, and refused before anything is forwarded', async () => {
+  it('is deleted locally, and a remote unarchive re-seeds a fresh shadow', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     try {
@@ -223,29 +215,18 @@ describe('a Session the host archived', () => {
       const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setRemoteArchivedSessionIds(['remote-session'])
       await f.service.syncHostNow(f.host.id)
-      assert.equal((await f.state()).sessions[`${f.host.id}:remote-session`].remoteArchived, true)
-
-      // Opening it says so, once per window rather than on every heartbeat.
-      f.service.reportVisibleSession(localSessionId)
-      const notices = f.service.takeNotices()
-      assert.deepEqual(notices.map(notice => notice.kind), ['remoteArchived'])
-      f.service.reportVisibleSession(localSessionId)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.sessions.has(localSessionId), false)
+      assert.equal(f.archivedSessionIds.includes(localSessionId), false)
       assert.deepEqual(f.service.takeNotices(), [])
 
-      // A prompt is refused locally, with the reason the user can act on, and it
-      // never reaches the host — whose gate would reject it anyway, later and less
-      // helpfully.
-      f.agents.get(localSessionId)!.send(userMessage('hello'))
-      await settle()
-      assert.equal(f.effects.prompts, 0)
-      const failure = f.service.takeNotices().find(notice => notice.kind === 'mirrorPromptFailed')
-      assert.ok(failure !== undefined)
-      assert.equal(failure.ui.key, 'error.remoteSessionArchived')
-
-      // Unarchiving on the host clears the flag on the next pass.
+      // Unarchiving on the host brings the Session back as a fresh projection.
       f.setRemoteArchivedSessionIds([])
       await f.service.syncHostNow(f.host.id)
-      assert.equal((await f.state()).sessions[`${f.host.id}:remote-session`].remoteArchived, undefined)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, localSessionId)
+      assert.equal(f.sessions.has(fresh), true)
     } finally { await f.close() }
   })
 })
@@ -462,6 +443,7 @@ describe('restoring a registration the host re-created at the same path', () => 
 
       // What the host answers after re-registering the same directory.
       const replacement = { ...f.workspace, workspaceId: 'replacement-at-the-same-path' }
+      f.setWorkspaces([replacement])
       await f.add(f.host.id, replacement)
 
       assert.equal(
@@ -469,11 +451,11 @@ describe('restoring a registration the host re-created at the same path', () => 
         'active',
         'a re-registered directory must not stay removed because its id changed',
       )
-      // The old key must not linger as a second row for one directory.
+      // The old id is no longer the host's registration; only the current id
+      // owns the mirror.
       assert.equal(
         f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path),
-        'active',
-        'and the path still answers for the old id, since the mirror is one directory',
+        'unmirrored',
       )
     } finally { await f.close() }
   })

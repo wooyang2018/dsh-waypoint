@@ -96,15 +96,6 @@ export interface MirrorRecord {
   readonly anchor: string
   /** Local parent Session id when this record mirrors a remote subagent child. */
   readonly parentSessionId?: string
-  /**
-   * Whether the owning host reports this Session as archived.
-   *
-   * The remote keeps the log and drops the Session from every grouping surface,
-   * so the local mirror keeps its history but the host will refuse its next
-   * prompt. Persisted so the flag survives a restart, and refreshed by every sync
-   * pass that can read the host's archive set.
-   */
-  remoteArchived?: boolean
   lastSeq: number
   /**
    * The local log's length at the moment `lastSeq` last advanced.
@@ -125,7 +116,6 @@ export interface MirrorRecord {
 /** The whole `mirrors.json` document, as the service keeps it and the store writes it. */
 export interface MirrorState {
   readonly version: number
-  sessions: Record<string, MirrorRecord>
   workspaces: Record<string, WorkspaceRecord>
   /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
   testHidden: string[]
@@ -549,7 +539,7 @@ export interface PendingBlankSession {
    *
    * Set before the entry leaves `#pendingBlanks`, and read after every await in
    * `#materializeBlankOnce`: the materialization holds this object by reference,
-   * so the marker survives the map removal that `#abandonBlank` performs.
+   * so the marker survives the map removal that `#deleteShadow` performs.
    */
   abandoned?: boolean
 }

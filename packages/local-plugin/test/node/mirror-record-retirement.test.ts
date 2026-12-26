@@ -55,20 +55,13 @@ describe('retiring projections of a discarded record', () => {
 
       await test.service.start()
       try {
-        const state = JSON.parse(await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-          version: number
-          sessions: Record<string, { localSessionId: string }>
-        }
-        assert.equal(state.version, 2)
-        const fresh = state.sessions[`host-test:${parent.sessionId}`]
+        const state = JSON.parse(await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')) as Record<string, unknown>
+        assert.equal(state.version, 3)
+        assert.equal('sessions' in state, false)
+        const fresh = test.service.mirrorRecords().find(record => record.remoteSessionId === parent.sessionId)
         assert.ok(fresh !== undefined)
         assert.equal(test.service.mirrorFor('session-old-ws'), undefined)
-        assert.ok(test.archivedSessionIds.includes('session-old-ws'))
-        assert.ok(test.archivedSessionIds.includes('session-old-from-list'))
-        assert.ok(test.archivedSessionIds.includes('session-old-ungrouped'))
-        assert.equal(test.archivedSessionIds.includes('session-twin'), false, 'a sibling directory sharing the prefix is native')
-        assert.equal(test.archivedSessionIds.includes('session-native'), false, 'a real local workspace is never archived')
-        assert.equal(test.archivedSessionIds.includes('session-anchor-itself'), false, 'the anchors root itself is not a projection')
+        assert.deepEqual(test.archivedSessionIds, [], 'old shadows are deleted, never locally archived')
         assert.equal(test.registry.get('owned-row' as never), undefined, 'the old plugin workspace row is removed')
         assert.ok(test.registry.get('native-row' as never), 'the native local row stays')
         assert.ok(test.registry.get('twin-row' as never), 'the sibling row stays')
@@ -91,12 +84,9 @@ describe('retiring projections of a discarded record', () => {
           test.warnings.some(line => /workspace registry cannot be listed/u.test(line)),
           `missing listing is reported: ${test.warnings.join(' | ')}`,
         )
-        const state = JSON.parse(await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-          version: number
-          sessions: Record<string, { localSessionId: string }>
-        }
-        assert.equal(state.version, 2)
-        assert.ok(state.sessions[`host-test:${parent.sessionId}`] !== undefined, 'the new mapping is built regardless')
+        const state = JSON.parse(await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')) as Record<string, unknown>
+        assert.equal(state.version, 3)
+        assert.ok(test.service.mirrorRecords().some(record => record.remoteSessionId === parent.sessionId), 'the new shadow is built regardless')
       } finally {
         await test.service.dispose()
       }

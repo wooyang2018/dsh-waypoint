@@ -105,7 +105,7 @@ async function harness(options: {
       if (options.holdSync === true) await syncGate
       return {
         workspaces: 2, addedWorkspaces: 0, sessions: 3, addedSessions: 1,
-        skipped: { removedWorkspaces: 1, archivedSessions: 0, hiddenWorkspaces: 0 },
+        skipped: { removedWorkspaces: 1, hiddenWorkspaces: 0 },
       }
     },
     renameWorkspace: async (hostId: string, workspaceId: string, title: string) => {
@@ -115,6 +115,13 @@ async function harness(options: {
     deleteWorkspace: async (hostId: string, workspaceId: string) => {
       actions.push(`delete:${hostId}:${workspaceId}`)
       return { deleted: true }
+    },
+    restoreMirror: async (hostId: string, workspaceId: string) => {
+      actions.push(`restore:${hostId}:${workspaceId}`)
+      return {
+        workspaces: 1, addedWorkspaces: 0, sessions: 1, addedSessions: 1,
+        skipped: { removedWorkspaces: 0, hiddenWorkspaces: 0 },
+      }
     },
     startBlankSession: async (hostId: string, input: { workspaceId?: string }) => {
       actions.push(`session:${hostId}:${input.workspaceId ?? ''}`)
@@ -364,7 +371,7 @@ describe('workspace rows in the real React panel', () => {
       await test.openWorkspaceMenu()
       assert.equal(test.rendered().includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
       await test.click('settings.workspaceRestore')
-      assert.deepEqual(test.actions, ['create:fixture-host:/srv/project'])
+      assert.deepEqual(test.actions, ['restore:fixture-host:w1'])
     } finally { await test.dispose() }
   })
 
@@ -378,6 +385,22 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.rendered().includes('dshwp-confirm'), false, 'no second prompt appears elsewhere')
       await test.click('settings.removeConfirm')
       assert.deepEqual(test.actions, ['remove:fixture-host'])
+    } finally { await test.dispose() }
+  })
+
+  it('offers restore mirror for an active row and confirms before discarding local shadows', async () => {
+    const test = await harness({
+      workspaces: [row({ mirror: 'active', localWorkspaceId: 'local-w1' })],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.openWorkspaceMenu()
+      await test.click('settings.workspaceRestore')
+      assert.deepEqual(test.actions, [], 'an active row asks before rebuilding')
+      assert.ok(test.rendered().includes('settings.confirmWorkspaceRestore'))
+      await test.click('settings.workspaceRestore')
+      assert.deepEqual(test.actions, ['restore:fixture-host:w1'])
     } finally { await test.dispose() }
   })
 

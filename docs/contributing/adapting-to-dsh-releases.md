@@ -81,7 +81,7 @@ node scripts/release/adapt/adapt-dsh.mjs check <new-version>
 
 **`search` 是当前支持线的必需方法。** 0.3.0-rc.1 与 rc.2 的 `WorkspaceFiles` 都暴露 `search(scope, request, signal)`，所以它列在 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 里；缺少它的 Host 会在启动契约检查里被报成 bypassed，而不是被补一个合成方法。
 
-所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档/取消归档往返，而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
+所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档往返（远端归档成功后本地影子被删除，在远端 DSH 取消归档后下一趟同步重建影子），而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
 
 ### 3.1 文案补丁：四条字面量必须人工核对
 

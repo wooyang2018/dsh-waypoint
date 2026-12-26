@@ -8,7 +8,7 @@
 
 - **远端日志**是权威事实，序号连续，但可能被截断、压缩、重启或由新版本 DSH 写出。
 - **本地 DSH Session** 是只能追加的投影。它会被丢弃远端注入上下文、追加标题 pin、问题锚点、缺口记录和合成的压缩结束事件，因此本地序号与远端序号不相等。
-- **`mirrors.json` 与 `mirror-windows.json`** 保存处理进度与已验证的序号表。它们和 DSH 自己的会话日志分开写，崩溃时可能一个已经落盘、另一个还没保存。
+- **`mirrors.json` 只保存工作区绑定与测试可见性**（`version`、`workspaces`、`testHidden`）；会话的 `lastSeq`、序号映射与已验证窗口只活在内存的已挂载运行时里。影子被删除或进程崩溃后，本地投影与内存表一起消失，下一次启动从远端快照重新 seed 一个新本地 id 的影子和一张新表，不存在需要对齐的磁盘进度。
 
 所以重放的核心不是“抄事件”，而是维持一个不变量：**本地效果、记录水位、内存表格最终收敛到同一份可解释的历史，且任何异常都留下可观察证据。**
 
@@ -27,7 +27,7 @@
 重放代码分成两层：
 
 - **纯状态机层**：`ReplayState`（`mirror/replay/state.ts`）持有映射表、已验证窗口、backfilled 区间、跳过集、待翻译 assistant end 和压缩台账；`ReplayEngine`（`mirror/replay/engine.ts`）回答 `duplicate` / `past-gap` / `next`、映射记录、推进、跳过、采纳快照位置等决定。它不 import DSH Session、Cordis、文件系统或网络。
-- **副作用编排层**：`RemoteMirrorService` 保留 `ProjectionLock`、poll/SSE 调度、附件与 workspace-changes 预取、DSH `Session.append`、持久化、通知和生命周期。它执行状态机得出的决定，再把真实结果（实际本地 seq、追加失败、抓取结果）交回状态机。
+- **副作用编排层**：`RemoteMirrorService` 保留 `ProjectionLock`、poll/SSE 调度、附件与 workspace-changes 预取、DSH `Session.append`、记录文件保存、通知和生命周期。它执行状态机得出的决定，再把真实结果（实际本地 seq、追加失败、抓取结果）交回状态机。
 
 这条边界让异常决策可以脱离 Cordis 单测，也避免两套 arrival path（快照轮询和实时流）各自实现一遍判断。
 
@@ -58,11 +58,11 @@ DSH 只审计明确列出的字段是当前日志引用；turn 数、token 数�
 
 ## 新增本地状态或事件的检查表
 
-- 这个状态是持久的、可从本地日志重建的，还是会话级临时态？持久状态放 `MirrorRecord`，可重建的放账本/reducer，临时态不能参与恢复判断。
+- 这个状态是工作区级本地配置、可从远端快照重建的会话投影，还是纯会话级临时态？只有工作区绑定与测试可见性进 `mirrors.json`；会话记录、`lastSeq`、序号映射与重放表只在内存，随影子重建从远端快照重新推导（`MirrorRecord` 不是持久文档的一部分）；可重建的折叠放账本/reducer，临时态不能参与恢复判断。
 - 本机是否会 append 这个事件类型？若是，登记到 `LOCAL_WRITE_REGISTRY`，说明恢复依据和与远端重叠的代价，并让 `MIRROR_LOCAL_APPENDS` 从注册表派生。
 - 它是否携带同日志序号？若是，更新 `replay-references.ts` 的 handler 表与契约用例，不用启发式扫描全部数字。
 - 它是否影响压缩生命周期？若是，通过 `CompactionLedger` 或同一个事件 reducer 表达，不在 service 里新增平行的 `active/suppressed` 字段。
-- 本地效果与记录水位之间崩溃会怎样？补一个故障注入用例，证明重挂载不会重复、遗漏或把本机写入当远端内容。
+- 本地效果与内存水位之间崩溃或重建会怎样？补一个故障注入用例，证明同一进程内的重放/重挂载不会重复、遗漏或把本机写入当远端内容；跨进程重启的正确性由重新 seed 新影子保证（不恢复旧本地身份或重放表）。
 
 ## 相关页
 

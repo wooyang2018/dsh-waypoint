@@ -100,7 +100,7 @@ node scripts/dev/install-local.mjs
 
 失败了看哪页：
 
-- 提示被拒绝、说远端会话已归档 → 那是远端把它归档了，本侧保留行与历史；在远端 DSH 里取消归档再发，下一轮同步会清掉提示（[operations.md](operations.md) 的故障排查表）。
+- 镜像会话的行在远端归档后消失了 → 这是预期行为：远端归档集合是权威，同步会删除本地影子；要恢复对话，在远端 DSH 里取消归档，下一轮同步会从快照新建影子（[operations.md](operations.md) 的故障排查表）。
 - 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，取值说明见 [operations.md](operations.md#7-模型的凭据落点)。
 - 附件发不出去 → 通常是远端 agent 太旧；故障表那行写着先点 **Reinstall remote agent**。
 

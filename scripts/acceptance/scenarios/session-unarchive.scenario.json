@@ -1,6 +1,6 @@
 {
   "id": "session-unarchive",
-  "title": "Archiving then unarchiving a mirrored Session moves it out of and back into the host's list",
+  "title": "A shadow archived locally is deleted; unarchiving on the remote re-seeds a fresh mirror",
   "requires": {
     "agent": true,
     "driver": "ui",
@@ -159,135 +159,38 @@
       }
     },
     {
-      "verb": "ui.dismiss-overlays"
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "button",
-        "name": [
-          "视图选项",
-          "View options"
-        ]
-      },
-      "expect": {
-        "clicked": true
-      }
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "role": "menuitem",
-        "name": [
-          "全部对话（显示已归档）",
-          "All conversations (show archived)"
-        ],
-        "timeoutMs": 20000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
-      "verb": "ui.screenshot",
-      "args": {
-        "name": "view-options-menu"
-      }
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "menuitem",
-        "name": [
-          "全部对话（显示已归档）",
-          "All conversations (show archived)"
-        ]
-      },
-      "expect": {
-        "clicked": true
-      }
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "row": "created",
-        "timeoutMs": 60000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
-      "verb": "ui.hover",
-      "args": {
-        "row": "created"
-      },
-      "expect": {
-        "hovered": true
-      }
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "row": "created",
-        "button": "right"
-      },
-      "expect": {
-        "clicked": true
-      }
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "role": "menuitem",
-        "name": [
-          "取消归档",
-          "Unarchive session"
-        ],
-        "timeoutMs": 20000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
-      "verb": "ui.screenshot",
-      "args": {
-        "name": "archived-row-menu"
-      }
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "menuitem",
-        "name": [
-          "取消归档",
-          "Unarchive session"
-        ]
-      },
-      "expect": {
-        "clicked": true
-      }
+      "args": {},
+      "verb": "session.remote-unarchive"
     },
     {
       "verb": "session.list",
-      "expect": {
-        "contains": true,
-        "archivedWanted": false
-      },
       "args": {
+        "timeoutMs": 60000,
         "until": {
           "contains": true,
           "archivedWanted": false
-        },
-        "timeoutMs": 60000
+        }
+      },
+      "expect": {
+        "contains": true,
+        "archivedWanted": false
       }
     },
     {
-      "verb": "ui.screenshot",
+      "verb": "ui.wait",
       "args": {
-        "name": "after-unarchive"
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
       }
+    },
+    {
+      "args": {
+        "name": "after-remote-unarchive"
+      },
+      "verb": "ui.screenshot"
     }
   ]
 }

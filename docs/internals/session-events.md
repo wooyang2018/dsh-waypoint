@@ -1,6 +1,6 @@
 # 上行事件流与压缩卡片
 
-这页写给要改镜像读取路径的人：本地镜像怎么从远端把事件拉过来、序号怎么对齐、一个洞为什么必须写下来而不是跳过、序号映射表为什么必须持久化，以及一次 `/compact` 的卡片怎么从重放证据里重建。背后的三方状态原则、崩溃窗口和版本契约先看 [分布式日志投影协议](replay-protocol.md)。
+这页写给要改镜像读取路径的人：本地镜像怎么从远端把事件拉过来、序号怎么对齐、一个洞为什么必须写下来而不是跳过、序号映射表为什么只活在挂载运行时里，以及一次 `/compact` 的卡片怎么从重放证据里重建。背后的三方状态原则、崩溃窗口和版本契约先看 [分布式日志投影协议](replay-protocol.md)。
 
 ## 本页导航
 
@@ -11,7 +11,7 @@
 | 先看两条流与一个 poll 的分工 | [§2](#2-前置两条流加一个-poll) |
 | 改 token 流 | [§3](#3-token-流要自己的状态机) |
 | 判断一次跟随贵不贵 | [§4](#4-一次跟随的成本) → [§7](#7-数值边界这条路径的成本上限) |
-| 改序号映射 | [§5](#5-上行事件流与序号映射) → [§6](#6-序号映射表要留着不要重建) |
+| 改序号映射 | [§5](#5-上行事件流与序号映射) → [§6](#6-序号映射表只属挂载运行时) |
 | 查一次轮询在某个状态下走哪支 | [§8](#8-一次轮询的完整分支) |
 | 改压缩卡片 | [§9](#9-压缩卡片的重建) |
 
@@ -21,7 +21,7 @@
 
 - 两条流 + 一个 poll 各自管什么（为什么不能只留一条）；
 - 游标推进的规则，以及"空洞"的五种状态（只有一种是静默的）；
-- 远端 seq ↔ 本地 seq 的映射表为什么要落到磁盘（`mirror-windows.json`），以及它为什么按 `MIRROR_REPLAY_WINDOW` 截断；
+- 远端 seq ↔ 本地 seq 的映射表为什么只属内存里的挂载运行时、不落盘也没有边车；
 - 压缩（`/compact`）的卡片为什么必须由重放证据重建，且替换区间只能取交集。
 
 一条贯穿全页的原则先说在前面：**远端是权威，但"权威"不能意味着在不告诉用户的情况下替换掉他已经读过的对话**。本页的多数取舍都是这条原则的推论。第二条原则同样重要：**这条路径上不存在"什么都没发生"**——要么有一条事件，要么有一条解释这件事缺失的记录。
@@ -88,9 +88,9 @@ runtime.record.lastSeq = event.seq + 1
 
 `PollGate.dispose()` 的语义也值得记住：一个已经在跑的任务被留着跑完（它持有真实 I/O，结果仍然有用），而一个还在排队的任务永不启动，其 promise settle 为 `undefined`。那个 `undefined` 正是 promise 类型是可选的原因：调用方是 `void` 定时器回调，在拆卸路径上凭空造一个 rejection 会变成未处理的 rejection，而在 `--unhandled-rejections=throw` 下它会在进程本该干净退出时结束它。
 
-**内存**：一次轮询的快照是最多 `mirrorMaxEvents`（默认 2 000）的一页，而重放表——记录里唯一会增长的部分——不存在 `mirrors.json` 里。它写进 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），每个会话最多 `MIRROR_REPLAY_WINDOW`（512）对。陈旧的边车由构造保证安全：它只会缩小 `#restoredMapping` 能证明的区间，而它证明不了的范围会以"打开会话再试一次"被拒绝，而不是猜一个。`lastSeq` 留在 `mirrors.json` 里，与推进它的那条事件一起写，所以镜像走到哪儿从**不**依赖边车。
+**内存**：一次轮询的快照是最多 `mirrorMaxEvents`（默认 2 000）的一页。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
 
-为什么映射表必须搬出 `mirrors.json`：那份文件每次远端事件都要重写一次（`#saveAdvisory` 跑在 `#followStream` 里，而 `lastSeq` 必须与推进它的那条事件一起落盘），把最多 512 对的重放表留在里面，等于把每一次事件都变成一次多 MB 文件的 stringify、临时写和 rename。而在日志所在的那块盘上每秒做几次这件事，正是把"便宜"变成"贵"的方式。
+因此不存在"每条远端事件都要重写一份含映射的文件"的成本：映射只随本次挂载消费过的事件在内存里增长，并随影子删除释放；`mirrors.json` 不在事件路径上承载会话进度。
 
 ## 5. 上行事件流与序号映射
 
@@ -147,7 +147,7 @@ runtime.record.lastSeq = event.seq + 1
 
 它丢掉本地日志无法背书的映射条目，并且**只在本地日志为空这一种情况下**把 `lastSeq` 归零；其余任何时候都不下调。`lastSeq` 是重放地板，降低它就等于追加一段对话已经持有的历史，而追加是唯一无法回退的操作。
 
-那个例外不是疏漏，而是唯一安全的方向：本地日志里一个节点都没有时，重放整个窗口不会重复任何东西，反而正是要补上的历史——这时归零比留着一个证明不了任何节点的地板更诚实。触发它的路径只有一条：`#reattachExisting` 复用一个**空**的本地会话。正常 seed 路径上 `#createSeeded` 先追加再 mount，本地日志必然非空，走不到这个分支。
+那个例外不是疏漏，而是唯一安全的方向：本地日志里一个节点都没有时，重放整个窗口不会重复任何东西，反而正是要补上的历史——这时归零比留着一个证明不了任何节点的地板更诚实。触发它的路径只有一条：`#teardownStalled` 把仍然存活的 Session 交给 `#reattachExisting`，而那份本地日志为空。正常 seed 路径上 `#createSeeded` 先追加再 mount，本地日志必然非空，走不到这个分支。
 
 所以下面这段的"绝不"是有条件的：**在本地日志非空的前提下**绝不。
 
@@ -185,7 +185,7 @@ runtime.record.lastSeq = event.seq + 1
 - **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择（走 `session.model`，不走提示）、权限预设（走 `/permission <preset>` 命令，而不是本地写三个键）——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 拒绝冷会话的代价是镜像权限芯片切不动预设，而症状读作"命令看起来执行了但没有效果"。
 - **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** 冷会话不可能在运行，而镜像的 `running` 只由重放出来的 `turn/start` / `turn/end` 驱动，所以 `#settleColdRemote` 读本地 `turnBoundary` 投影：投影说没有开着的轮次时，把 `running` 置否并停止跟随；投影说轮次还开着时保持 running，并记下"远端没有活日志"。**两种情况都不写任何事件**——轮次是远端的，一个冷远端的 `turn/end` 早就在这份投影里。
 
-「提示被接受但远端从未开始」会让 `running` 永远为真，但解法不是合成一个 `turn/end`——那会让本地日志成为第二个写入者：合成事件与真实事件同形，`#restoredMapping` 的成对检查认不出它，之后没有任何一致性检查能发现它；而远端真正的 `turn/end` 回来时，还得靠一张表把它滤掉，免得同一轮被关两次。留下的只有"不再报告 running"这个**报告**动作（`#settleColdRemote`），它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。
+「提示被接受但远端从未开始」会让 `running` 永远为真，但解法不是合成一个 `turn/end`——那会让本地日志成为第二个写入者：合成事件与真实事件同形，之后没有任何一致性检查能发现它；而远端真正的 `turn/end` 回来时，还得靠一张表把它滤掉，免得同一轮被关两次。留下的只有"不再报告 running"这个**报告**动作（`#settleColdRemote`），它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。
 
 轮询的失败处理也遵循同一套"什么算终于"的判断：只有 `session/not-found` 会结束跟随（而且连续两次，因为刚重启的宿主机或与写竞争的日志读会报一次然后恢复），认证与协议失败会退避后重试，因为它们是在宿主机上被修复的（重装、换 token），修好之后镜像必须自己接上。**唯一**该永久放弃的失败是"这个会话在宿主机上不存在了"。同一条失败也遵守"每种失败只报一次"：`runtime.lastError` 记着上一轮的消息，重复的降为 debug——否则一次持续故障会在每个 tick 上写一行 warn，把真正的告警埋掉。
 
@@ -193,31 +193,29 @@ runtime.record.lastSeq = event.seq + 1
 
 队列条目可以活得比创建它的进程更久，而它被排队时所属的那个轮次可能是远端放弃的、变冷的、或者在这边关着的时候结束的——这三种情况都**没有** `turn/end` 可等。所以挂载时先对账恢复出来的队列（丢掉日志说已经投递过的行）再冲刷，而一次冷的、完全追平的轮询在停止跟随之前也会冲刷一次。少了第二个调用者，那一行就停在用户看到的样子：排着、只能通过一次拒绝来删除、永远不发。这个 bug 的形状特别隐蔽——UI 上一切正常，行就在那里，只是永远不会动。
 
-队列本身从会话的 `inbox` 投影读出，从不来自这个进程自己持有的数组。这正是输入框底座与冲刷在重启后仍能一致的原因：投影由持久化的 splice 事件折叠而出，是唯一活过进程的副本。日志拒绝了一次 splice 变更，就把拒绝报给客户端，而不是报告"已应用"——否则屏幕上会留一行背后空无一物的条目。
+队列本身从会话的 `inbox` 投影读出，从不来自这个进程自己持有的数组。这正是输入框底座与冲刷在重启后仍能一致的原因：投影由远端日志里持久化的 splice 事件折叠而出，新影子重新 seed 时又能读到它。日志拒绝了一次 splice 变更，就把拒绝报给客户端，而不是报告"已应用"——否则屏幕上会留一行背后空无一物的条目。
 
-## 6. 序号映射表要留着，不要重建
+## 6. 序号映射表只属挂载运行时
 
-有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。一次重新挂载没有运行时，所以这张表不能按位置重建——`local[i] ↔ remote[i]` 只有在两份日志长度与顺序都相同时才对，而镜像故意丢事件、故意注入事件，因此它们从不相同。
+有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。它属于 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）：seed 时由 `#buildSeedWindow` 的 `seqMap` 建立初始映射，随后每次重放由 `ReplayEngine.recordProjected` / `advance` / `skip` 推进，`replayWindow` 记录本次挂载已证明的连续范围。它随影子存活，随影子删除或进程重启一起消失。
 
-所以内存里保留它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项），每次保存由 `MirrorReplayWindows.write` 从已挂载运行时刷新其内存表（`packages/local-plugin/src/mirror/replay-windows.ts`）。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。未挂载记录保留装载时的表，剪枝与丢弃由同一所有者处理；`#load` 与 `#saveCritical`/`#saveAdvisory` 仍由服务决定接受、拒绝与持久化失败的策略。
+**它不落盘，也不跨重启。** `mirrors.json`（`MIRROR_VERSION=3`）只存 `version`、`workspaces`、`testHidden`；会话 id 映射、`lastSeq`、`replayWindow` 都不在其中。没有重放表的边车文件，也没有持久窗口上限。进程重启、Restore mirror、远端归档后再取消归档、测试隐藏后再显示，都会在下一趟同步里为远端会话新建本地 id、从远端快照重新 seed 影子——旧本地日志和旧映射不再被复用，所以没有从持久记录恢复映射的机制。`#reattachExisting` 仍存在，但它服务的是存活的草稿物化，或运行时已停止而 Session 仍在 `#sessions` 里的镜像在现有 Session 上重挂：它只重放快照后缀，不从磁盘恢复任何重放表。
 
-它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `WindowsStore.request()` 写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
+表只在**已挂载运行时**内被用，并且只在它证明得了的范围里作答：
 
-为什么是 512 而不是更多：表只服务两个决策问题（fork 边界、压缩区间），而它们命名的都是用户正在看的事件，实践上远在最后几百条之内。512 覆盖这些还有富余，同时把表保持在每会话几 KB 而不是几十 KB。它**不是**正确性边界：表够不到的范围由既有的"打开会话再试一次"路径拒绝（`#restoredMapping`、`forwardFork`），绝不猜，所以更小的窗口只换来更短的可证明区间，别的什么也不变。
+- **fork**：`#remoteBoundaryFor` 从 `runtime.replay.remoteToLocalSeq` 找精确落点或"最近可见"的远端 seq；`replayWindow` 有值时只看窗口内的条目。镜像没挂载（运行时不存在或已停止）或请求点之下没有任何映射时，直接以 `mirror/unsupported` 拒绝——打开会话再试一次，而不是猜一个远端编号（`forwardFork`）。
+- **压缩**：`#spanInsideWindow` 用 `runtime.replay.replayWindow`（以及补取过的 `backfilledSpans`）判断替换区间是否被本次挂载证明；窗口之外的替换被丢弃，而不是只替换本地持有的一小段（见 §9）。
+- **发散的快照重对齐**：`adoptSnapshotSequence` 丢掉落在空洞之后的映射条目并重置 `replayWindow`，随后由快照重放重建，见 §5。
 
-逐对校验由纯函数 `restoreReplayMapping`（`packages/local-plugin/src/mirror/replay-restore.ts`）完成：它只在把每一对都与**两份**日志核对之后才接受它——那个远端 seq 上的远端事件类型、以及它声称的本地 seq 上的本地事件类型——并把它缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表。整张丢而不是丢那一对，是因为一处错误意味着序列假设本身错了，而不是某一行脏了；留一张部分可信的表，等于把"猜测"包装成"证据"。服务的 `#restoredMapping`（`packages/local-plugin/src/mirror/service.ts`）只从快照和本地 Session 收集两份事件类型、向重放表所有者取已装载的 pairs，再转调这个纯函数。
+### 为什么是内存表而不是每次轮询重建
 
-一张恢复出来的表覆盖一段区间，而不是整份日志，每个消费方都尊重这一点：`runtime.replayWindow` 让 `#spanInsideWindow`（`packages/local-plugin/src/mirror/service.ts`）丢掉替换区间伸到窗口之外的替换（否则交集规则只会替换一段压缩区间的一部分，把消息留在它的摘要旁边），而 `#remoteBoundaryFor` 拒绝在窗口之下切一刀而不是近似一个。丢掉一个检查点与拒绝一次 fork 都比工作更差，而两者都远好于静默改写错误的消息。
-
-### 为什么不在每次轮询时重建
-
-一个明显的替代方案是：既然每次轮询都拿到一份快照，那就每次都用它重建映射，不必持久化。这个方案的失败点在于**两次轮询之间发生的事**：一次 `/compact` 或一次 fork 可能落在两次快照之间，而那时重建出来的表只覆盖刚刚那份快照，于是它证明不了那个区间——而拒绝一个区间的代价是一次丢失的压缩卡片或一次被拒的 fork，都是用户可见的失败。持久化的表覆盖的是"镜像真正见过的事件"，那比"最近一次快照"更接近这两类决策真正需要的范围。
+每次轮询都顺手用最新快照重建映射看起来更省事，但**两次轮询之间发生的事**——一次 `/compact` 或一次 fork——会落在最新快照之外；表覆盖的是本次挂载真正消费过的事件，所以它在挂载期间保留并随重放增长。它不必跨重启，因为重启后的本地日志本身也不存在：影子是内存投影，新启动会从远端快照 seed 一个全新本地 id 的新影子和一张与它配套的新表。没有持久边车，也就没有"边车落后于日志"这种状态。
 
 按位置重建（`local[i] ↔ remote[i]`）是同一族的另一个错法：两份日志的长度与顺序从不相同，一张位置表翻译不出真实映射。
 
 ### 为什么窗口是"连续尾部"而不是"最近 N 条"
 
-表以远端 seq 为键，所以它有意义的唯一形式是"从这个 seq 到那个 seq 之间每一条都在"。一个中间有洞的表会把一段间距翻译成另一段间距——例如远端在第 40 与第 41 条之间没有事件，而本地在第 12 与第 13 条之间也没有，于是某次 fork 边界翻译会落在一个**看起来**对应、实际不对的位置。所以记录的窗口只取以最新条目结尾的那段连续运行；有洞就干脆不带窗口，让消费方走"打不开就要求打开会话"的既有路径。
+表以远端 seq 为键，所以它有意义的唯一形式是"从这个 seq 到那个 seq 之间每一条都在"。一个中间有洞的表会把一段间距翻译成另一段间距——例如远端在第 40 与第 41 条之间没有事件，而本地在第 12 与第 13 条之间也没有，于是某次 fork 边界翻译会落在一个**看起来**对应、实际不对的位置。所以运行时的窗口只取以最新条目结尾的那段连续运行；有洞或快照跳跃之后由 `adoptSnapshotSequence` 清掉并重新证明，消费方走"打不开就要求打开会话"的既有路径。
 
 ## 7. 数值边界：这条路径的成本上限
 
@@ -229,7 +227,6 @@ runtime.record.lastSeq = event.seq + 1
 | `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `packages/local-plugin/src/mirror/poll-gate.ts` | `PollGatePool` 的每主机车道；防止一台慢主机上的几十个镜像占满进程级 4 道、饿死别的主机 |
-| `MIRROR_REPLAY_WINDOW` | 512 | `packages/local-plugin/src/mirror/replay-windows.ts` | 只影响"可证明的区间长度"，不影响正确性——够不到的范围被拒绝而不是近似 |
 | `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定一次快照与一次 seed 的窗口；调大换更长历史，代价是每次轮询的载荷与内存 |
 
 注意 `MAX_CONCURRENT_POLLS` 是 `PollGatePool` 的**每进程**上限（4），而先于它的 `MAX_CONCURRENT_POLLS_PER_HOST`（2）是**每主机**车道：一台主机再多会话也只占两条，其余车道留给别的主机，总同时读仍不超过四条。
@@ -240,7 +237,7 @@ runtime.record.lastSeq = event.seq + 1
 
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
 2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#saveCritical` 之后返回。不重试（`#saveCritical` 与 `#saveAdvisory` 的差别正在这里：前者写不进去就抛，后者吞掉）。
-3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`，然后把 `lastSeq` 与 `remoteArchived` 和这一趟开始时比一次——**只有变了才写 `mirrors.json`**。一个空闲镜像大约每 1.5 秒轮询一次，而几乎每一趟都没有新东西；为那些趟写 `mirrors.json` 会在会话日志所在的那块盘上每秒重写整个目录好几次（临时文件、rename、新的 `updatedAt`）。
+3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`，刷新一次 pending 读；源码在这一步只比较 `lastSeq` 与这一趟开始时是否变化（变了才调用 `#saveCritical`）。`lastSeq` 与重放表只活在内存，写出的 `mirrors.json` 只含工作区绑定与 `testHidden`，不含任何会话进度，所以这一步不会把镜像位置持久化。
 4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：`#settleColdRemote` 读本地 `turnBoundaryState` 的 `openTurnStartSeq`——缺省/为 `null` 时把 `running` 置假，并通过 `#refreshPending` 刷新收件箱（**只读远端、不写本地日志/事件**，也不合成 `turn/end`），`running` 已为假就 `#haltRuntime` 标停并中止两条流（**这就是"侧栏里那些已结束的会话不花成本"的实现**）；`openTurnStartSeq` 为数字时保持 `running` 与两条流，只把 `lastError` 写成「远端没有活记录等待回来」并同样只通过 `#refreshPending` 读一次待决队列。另外 `#replaySnapshot` 之后本身还会调用一次 `#refreshPending`（冷/热都会跑），同样只是读。
 5. **仍然是活的**：重建两条流（`#startStream` / `#startAssistantStream`），它们各自在 `stopped` 或已存在时不重复启动。
 
@@ -281,7 +278,7 @@ runtime.record.lastSeq = event.seq + 1
 
 正确的输入是严格折叠不发生 latch 的前提；`applyGoalProjection` 遇到第一条折不进去的事件会锁进 `failure`，**此后任何追加都不再消费**。
 
-关键在于：**重放输入决定折叠结果，远端日志本身是好的。** 修正过滤器后重新折叠就能干净地折过去——不需要专门的机制，因为镜像会话**不带持久化日志**（`sessions.md` §8）：重新打开它就是从远端快照重新 seed、重新折叠。
+关键在于：**重放输入决定折叠结果，远端日志本身是好的。** 修正过滤器后重新折叠就能干净地折过去——不需要专门的机制，因为镜像会话**不带持久化日志**（`sessions.md` §8）：重建一个影子（进程重启、Restore mirror 等）会从远端快照重新 seed、重新折叠。如果只是运行时停止、Session 仍在 `#sessions` 里被 `#teardownStalled` 交给 `#reattachExisting` 重挂，既有事件不会被移除，旧的 latch 也还在（`local-state-ownership.md` §5）。
 
 于是这里不做两件事：
 

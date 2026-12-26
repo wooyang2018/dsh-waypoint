@@ -60,17 +60,6 @@ async function mounted(catalog: Catalog) {
   return fixture
 }
 
-/** The local anchor of one host's workspace record. */
-async function anchorOf(fixture: ReturnType<typeof harness>, hostId: string): Promise<string> {
-  const state = await fixture.state() as unknown as {
-    workspaces: Record<string, { hostId: string; anchor: string }>
-  }
-  const records = Object.values(state.workspaces).filter(workspace => workspace.hostId === hostId)
-  const record = records.find(workspace => (workspace as { kind?: string }).kind === 'workspace') ?? records[0]
-  assert.ok(record !== undefined, `no workspace record for ${hostId}`)
-  return record.anchor
-}
-
 /** A `ctx.subprocess` double that records what reaches the stock provider. */
 function subprocessService() {
   const calls: SubprocessSpawnSpec[] = []
@@ -155,33 +144,6 @@ function spec(cwd: string, argv: string[]): SubprocessSpawnSpec {
 }
 
 describe('routing adapters over the real mirror service', () => {
-  it('runs a git command for a catch-all path on the session host', async () => {
-    // `hostForRemotePathOnBehalfOf` answers this only because a policy resolve named
-    // the Session, and the catch-all record confirms the path is in that host's world.
-    // The adapter has to turn that pair into an agent call, not a local run.
-    const fixture = await mounted(ungroupedCatalog)
-    const anchor = await anchorOf(fixture, 'host-a')
-    fixture.service.noteSessionAnchor('session-a', anchor)
-
-    const local = subprocessService()
-    const agent = agentHosts()
-    const restore = installRemoteSubprocess(
-      ctxWith('subprocess', local.service),
-      fixture.service,
-      agent.hosts as unknown as RemoteHostsService,
-    )
-    try {
-      const handle = local.service.spawn(spec('/data/home/user00/proj', ['git', 'rev-parse', '--show-toplevel']))
-      await handle.done
-
-      assert.equal(local.calls.length, 0, 'the stock provider must not run it against the empty anchor')
-      assert.equal(agent.requests.length, 1, 'the session host runs it')
-      assert.equal(agent.requests[0]?.cwd, '/data/home/user00/proj')
-    } finally {
-      restore()
-    }
-  })
-
   it('refuses a cwd two hosts serve when nothing names the host', async () => {
     const fixture = await mounted(tiedCatalog)
     const local = subprocessService()
@@ -198,52 +160,6 @@ describe('routing adapters over the real mirror service', () => {
       )
       assert.equal(local.calls.length, 0, 'an ambiguous cwd runs nowhere')
       assert.equal(agent.requests.length, 0)
-    } finally {
-      restore()
-    }
-  })
-
-  it('maps a remote path resolved from inside the workspace that owns it', async () => {
-    // This is the shape `inspectCheckout` produces: git's printed path with the
-    // inspection's own directory as the base. No real workspace names it, so the
-    // base is the only evidence — and the adapter has to use it.
-    const fixture = await mounted(ungroupedCatalog)
-    const anchor = await anchorOf(fixture, 'host-a')
-
-    const fs = fileSystem()
-    const warnings: string[] = []
-    const restore = installRemoteFileSystem(
-      ctxWith('fs', fs.service, warnings),
-      fixture.service,
-      agentHosts().hosts as unknown as RemoteHostsService,
-    )
-    try {
-      const target = await fs.service.resolve('/data/home/user00/proj/x.ts', { cwd: anchor })
-      assert.equal(target.displayPath, '/data/home/user00/proj/x.ts')
-      assert.match(String(target.targetKey), /^wp-remote:/u, 'the caller gets a remote target')
-      assert.deepEqual(fs.calls, [], 'the stock resolver is not asked')
-      assert.deepEqual(warnings, [], 'a resolved path is not a routing miss')
-    } finally {
-      restore()
-    }
-  })
-
-  it('leaves a catch-all path with no base to the local service, without raising', async () => {
-    // The other half of "ungrouped is not a tie": nothing names a host, so the read
-    // continues locally and is reported once. Throwing here is the defect the
-    // attribution rule exists to prevent.
-    const fixture = await mounted(ungroupedCatalog)
-    const fs = fileSystem()
-    const warnings: string[] = []
-    const restore = installRemoteFileSystem(
-      ctxWith('fs', fs.service, warnings),
-      fixture.service,
-      agentHosts().hosts as unknown as RemoteHostsService,
-    )
-    try {
-      const target = await fs.service.resolve('/data/home/user00/proj/x.ts')
-      assert.equal(String(target.targetKey), 'local:/data/home/user00/proj/x.ts')
-      assert.equal(warnings.length, 1, 'the fallback is reported once')
     } finally {
       restore()
     }

@@ -20,8 +20,6 @@
  * @module dsh-waypoint/test/node/mirror-plugin-records
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
@@ -113,15 +111,6 @@ async function mirroredSession(test: ReturnType<typeof harness>, remoteSessionId
  * @param localSessionId - the local Session whose record to read.
  * @returns the persisted mirror record, field for field.
  */
-function persistedRecord(test: ReturnType<typeof harness>, localSessionId: string): { lastSeq?: number } {
-  const state = JSON.parse(readFileSync(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-    sessions: Record<string, { localSessionId: string; lastSeq?: number }>
-  }
-  const found = Object.values(state.sessions).find(item => item.localSessionId === localSessionId)
-  assert.ok(found !== undefined, 'the mirror record exists')
-  return found
-}
-
 describe('a remote plugin record replayed from a snapshot', () => {
   it('is seeded as a record DSH can read, and our own records are not seeded', async () => {
     // The seed path is where the role table decides: `local-only` is filtered out
@@ -280,95 +269,6 @@ describe('our own plugin records', () => {
         'this side writes its own records; one in the remote log is not replayed as remote content')
     } finally {
       await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
-})
-
-describe('the replay floor a re-attach verifies', () => {
-  /** A log with one more turn, so the floor has somewhere to move to. */
-  function laterLog(): RawEvent[] {
-    return [
-      ...conversation(),
-      event(3, 'turn/start', { turn: 2 }),
-      event(4, 'user/message', { id: 'm2', role: 'user', content: [{ type: 'text', text: 'later' }] }),
-      event(5, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
-    ]
-  }
-
-  /**
-   * Mount, append one record above the recorded floor, then re-attach over a
-   * snapshot that grew by a turn.
-   *
-   * `#transcriptBeyondRecord` is what turns a node above `localSeqAtLastSeq` into
-   * either "routine bookkeeping" or "the record lags the transcript". The two
-   * answers differ in what the user sees next, so the case asserts the visible
-   * consequence rather than the private predicate.
-   */
-  async function reattachedWith(record: { type: string, data: unknown }) {
-    const test = harness()
-    test.setRemote([parent])
-    test.setSnapshot(parent.sessionId, snapshotOf(conversation()))
-    await test.service.start()
-    const first = await mirroredSession(test, parent.sessionId)
-    // A record this side wrote, above the position the persisted record accounts for.
-    first.session.appendRecord(record.type, record.data as never)
-    await test.service.dispose()
-
-    test.setSnapshot(parent.sessionId, snapshotOf(laterLog()))
-    const second = test.newService()
-    await second.start()
-    return { test, second, session: first.session }
-  }
-
-  it('leaves our own record alone', async () => {
-    const { test, second, session } = await reattachedWith({ type: LOCAL_RECORD_TYPE, data: LOCAL_RECORD_DATA })
-    try {
-      const events = session.snapshotEvents()
-      assert.deepEqual(
-        events.filter(item => item.type === LOCAL_RECORD_TYPE).length,
-        1,
-        'the record the mirror appended is the only one: no hole was invented for it',
-      )
-      assert.equal(
-        persistedRecord(test, session.id).lastSeq,
-        6,
-        'the grew-by-one-turn floor is the snapshot cursor',
-      )
-      assert.ok(
-        events.some(item => (item.data as { id?: unknown }).id === 'm2'),
-        'the turn that arrived while this machine was away is replayed, not skipped',
-      )
-    } finally {
-      await second.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
-
-  it('detects a foreign record as remote content the record missed', async () => {
-    // The direction that matters: a record another owner wrote, sitting above the
-    // floor, is evidence that the record under-reports — not the mirror's own
-    // bookkeeping. Reading it as ours is the failure that hides the condition this
-    // check exists for; the cost here is a logged hole, which a user can see.
-    const { test, second, session } = await reattachedWith({ type: REMOTE_RECORD_TYPE, data: REMOTE_RECORD_DATA })
-    try {
-      const events = session.snapshotEvents()
-      const gap = events.filter(item => item.type === LOCAL_RECORD_TYPE)
-      assert.equal(gap.length, 1, 'the disagreement is recorded as a hole in the transcript')
-      assert.equal((gap[0]?.data as { reason?: unknown }).reason, 'record-behind',
-        'the hole says the record was behind, not that an event was skipped')
-      assert.equal(
-        persistedRecord(test, session.id).lastSeq,
-        6,
-        'the floor moved past the content the transcript already holds',
-      )
-      assert.equal(
-        events.some(item => (item.data as { id?: unknown }).id === 'm2'),
-        false,
-        'the replay past the repaired floor is skipped instead of duplicated',
-      )
-    } finally {
-      await second.dispose()
       await test.ctx.fiber.dispose()
     }
   })

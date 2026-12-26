@@ -58,6 +58,7 @@ export type HostApiEndpoint =
   | 'host/workspace/create'
   | 'host/workspace/rename'
   | 'host/workspace/delete'
+  | 'host/workspace/restore-mirror'
   | 'host/directory/list'
   | 'local/directory/list'
   | 'local/workspace/create'
@@ -122,7 +123,6 @@ export type HostNotice =
   | MirrorPromptFailedNotice
   | MirrorRenameFailedNotice
   | MirrorPermissionFailedNotice
-  | RemoteArchivedNotice
   | MirrorGoalLatchedNotice
 
 /**
@@ -140,22 +140,6 @@ export interface MirrorGoalLatchedNotice {
   readonly ui: UiText
 }
 
-
-/**
- * The host archived the Session this mirror projects.
- *
- * Shown when the user opens the conversation, and again when a prompt is refused,
- * because the host's `ArchivedSessionGate` rejects every model step: without a
- * notice the first sign of trouble is a message that appears to do nothing. The
- * local row is deliberately kept — its history is the user's — so the notice is
- * the only thing that tells them why the conversation is read-only.
- */
-export interface RemoteArchivedNotice {
-  readonly kind: 'remoteArchived'
-  readonly localSessionId: string
-  /** Stable localizable reference; the client owns the wording. */
-  readonly ui: UiText
-}
 
 /**
  * The remote half of an archive failed, so nothing was archived at all.
@@ -323,8 +307,6 @@ export interface SyncHostResult {
   readonly skipped: {
     /** Remote workspaces whose local mirror the user removed. */
     readonly removedWorkspaces: number
-    /** Mirrored Sessions the user archived locally. */
-    readonly archivedSessions: number
     /** Workspaces the test-only manifest keeps out of every listing. */
     readonly hiddenWorkspaces: number
   }
@@ -454,6 +436,7 @@ export interface HostApiPayloads {
   'host/workspace/create': { hostId: string; path: string; title?: string }
   'host/workspace/rename': { hostId: string; workspaceId: string; title: string }
   'host/workspace/delete': { hostId: string; workspaceId: string }
+  'host/workspace/restore-mirror': { hostId: string; workspaceId: string }
   'host/directory/list': { hostId: string; path?: string }
   'local/directory/list': { path?: string }
   'local/workspace/create': { path: string; title?: string }
@@ -548,6 +531,7 @@ export interface HostApiValues {
   'host/workspace/create': RemoteWorkspace
   'host/workspace/rename': RenameWorkspaceResult
   'host/workspace/delete': DeleteWorkspaceResult
+  'host/workspace/restore-mirror': SyncHostResult
   'host/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/workspace/create': { workspaceId: string }

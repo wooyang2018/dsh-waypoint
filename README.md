@@ -337,20 +337,31 @@ mechanism and the bounds.
 ## Removing a local remote workspace
 
 Removing a mirrored workspace from the local sidebar pauses its local synchronization. The remote
-workspace, files, running sessions, and local cached history are retained. Catalog refreshes,
-reconnection, and plugin restarts do not add the row back.
+workspace, files, running sessions, and remote session history are retained; the plugin deletes the
+local shadow Sessions and keeps a local tombstone, so catalog refreshes, reconnection, and plugin
+restarts do not add the row back.
 
-To resume, use **Add workspace**, select the same remote device and directory, and add it again.
-The plugin restores the existing local history and catches up from the remote log (within the
-configured snapshot window). Creating a session from a removed workspace requires this explicit
-add first; discovering it in the remote catalog alone does not resume synchronization.
+To resume, use **Settings → Remote development → ⋯ → Restore mirror**, or **Add workspace** with the
+same remote device and directory. The plugin clears the tombstone, reuses the anchor, and rebuilds
+the mirror from the remote snapshots: unsent local drafts and local view state are discarded, while
+remote sessions (including archived ones) and running turns are unaffected. **Restore mirror** is also
+offered on an active row to discard the local projection and pull it again. Creating a session from a
+removed workspace requires restoring it first; discovering it in the remote catalog alone does not
+resume synchronization.
+
+Deleting the workspace registration from the host is different: the local row, its shadow Sessions,
+and its binding are removed without a tombstone, and registering the same directory again mirrors it
+automatically on the next sync. Archiving a mirrored Session asks the host to archive it and then
+deletes the local shadow; archived remote Sessions stay absent, and unarchiving one in the remote DSH
+UI lets the next sync seed a fresh shadow.
 
 The Settings page tells you when a row is in that state: **Settings → Remote development** lists each
 remote registration with a state dot — **Synced**, **Removed here**, or **Pending** — and a `⋯` menu
-offering **New session**, **Rename**, **Copy path** and **Delete** (a removed row offers **Restore
-mirror** and **Copy path** instead). A manual **Sync to this machine** reports what a pass added *and*
-what it skipped, and leaves that report under the button. The session counts are two icons beside the
-path — the ones mirrored here and the ones the host archived — never folded into one total.
+offering **Restore mirror**, **New session**, **Rename**, **Copy path** and **Delete** (a removed row
+offers **Restore mirror** and **Copy path**; restoring a Synced row asks for inline confirmation
+before discarding local drafts and view state). A manual **Sync to this machine** reports what a pass
+added *and* what it skipped, and leaves that report under the button. The session counts are two icons
+beside the path — the ones mirrored here and the ones the host archived — never folded into one total.
 [docs/internals/workspaces.md](docs/internals/workspaces.md) has the mechanism.
 
 ## Security
@@ -478,7 +489,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 
 Most of the scenarios drive real clicks in a real browser, against a real SSH host in a throwaway
 `DSH_HOME`: the host card and Settings panel, workspace creation through the actual
-dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
+dialog, mirrored Session rows (rename, archive, stop, fork, two turns), the remote file panel
 and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. The count lives
 on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json | wc -l`. The checks
 that need a person are listed in [the human-only list](docs/contributing/open-items.md#验收覆盖的缺口),

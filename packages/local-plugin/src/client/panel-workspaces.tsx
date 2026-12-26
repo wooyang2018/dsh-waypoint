@@ -91,6 +91,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [pendingRestore, setPendingRestore] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const [sync, setSync] = useState<SyncReport | undefined>(undefined)
   const loading = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
@@ -257,11 +258,10 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
           sessions: String(result.sessions),
           addedSessions: String(result.addedSessions),
         }),
-        skipped.removedWorkspaces + skipped.archivedSessions + skipped.hiddenWorkspaces === 0
+        skipped.removedWorkspaces + skipped.hiddenWorkspaces === 0
           ? ''
           : fill(t, 'settings.syncSkipped', {
             removed: String(skipped.removedWorkspaces),
-            archived: String(skipped.archivedSessions),
             hidden: String(skipped.hiddenWorkspaces),
           }),
       ].filter(Boolean)
@@ -315,33 +315,16 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     })
   }
 
-  /** Add a workspace row the user removed earlier back as a mirror. */
+  /** Rebuild one workspace mirror locally from the remote. */
   async function restore(workspace: HostWorkspace): Promise<void> {
+    setPendingRestore(null)
     await action(`restore:${workspace.workspaceId}`, async () => {
-      await api.createWorkspace(host.id, { path: workspace.path })
-      // Match on the *path*, not the id the row carried a moment ago.
-      //
-      // Re-registering a directory makes the host mint a new workspace id — the
-      // directory was never removed, only its registration. Looking the row up by
-      // the old id therefore finds nothing, `?.mirror` is `undefined`, and
-      // `undefined !== 'removed'` reads as "already caught up": the wait returned on
-      // its first attempt, the list was never re-read, and the row stayed grey while
-      // `host/workspaces` reported `active` for the same path. A predicate that can
-      // be satisfied by the absence of a row is not a predicate about that row.
-      //
-      // Requiring the row, rather than requiring the absence of a removed one, is the
-      // other half of the same lesson. The weaker form is satisfied by a list in which
-      // the path is absent — and that snapshot really occurs mid-restore, because the
-      // row is being re-created under its new id. Landing on it settled the wait,
-      // `setRows` kept it, and the row stayed grey on screen while the same route
-      // answered `active` a moment later. So the wait now asks for the thing it is
-      // waiting for: a row for this path that is no longer removed.
-      //
-      // A row the user removed again during the wait has no answer here, and the wait
-      // then reports "not caught up" rather than claiming a restore that is not on
-      // screen.
+      await api.restoreMirror(host.id, workspace.workspaceId)
+      // Require the thing we are waiting for: this row, active and backed by a
+      // local workspace. A list without the row must not satisfy the wait.
       const caughtUp = await reloadUntil(
-        current => current.some(row => row.path === workspace.path && row.mirror !== 'removed'))
+        current => current.some(row =>
+          row.workspaceId === workspace.workspaceId && row.mirror === 'active' && row.localWorkspaceId !== undefined))
       await onHostChanged()
       // A registration that landed but whose row has not flipped yet is not a
       // failure, and it is not the plain success message either: the row on screen
@@ -484,6 +467,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
           {rows?.map(workspace => {
             const editing = renaming === workspace.workspaceId
             const confirming = pendingDelete === workspace.workspaceId
+            const confirmingRestore = pendingRestore === workspace.workspaceId
             const stateLabel = workspace.mirror === 'active'
               ? t('settings.workspaceStateActive')
               : workspace.mirror === 'removed'
@@ -510,12 +494,15 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
             // first entry — it is the one thing that row exists for, and a second
             // button on the row repeated the menu without earning its width.
             const actions: MenuAction[] = []
-            if (workspace.mirror === 'removed') {
+            if (workspace.mirror === 'removed' || workspace.mirror === 'active') {
               actions.push({
                 id: 'restore',
                 label: t('settings.workspaceRestore'),
                 disabled: busy !== null,
-                run: () => { void restore(workspace) },
+                run: () => {
+                  if (workspace.mirror === 'active') setPendingRestore(workspace.workspaceId)
+                  else void restore(workspace)
+                },
               })
             }
             if (workspace.mirror !== 'removed') {
@@ -635,6 +622,28 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                     type="button"
                     className="dshwp-button dshwp-button-small"
                     onClick={() => { setPendingDelete(null) }}
+                  >
+                    {t('settings.cancel')}
+                  </button>
+                </div>
+              )}
+              {confirmingRestore && (
+                <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceRestore')}>
+                  <span>
+                    {fill(t, 'settings.confirmWorkspaceRestore', { path: workspace.path })}
+                  </span>
+                  <button
+                    type="button"
+                    className="dshwp-button dshwp-button-small dshwp-button-danger"
+                    disabled={busy !== null}
+                    onClick={() => { void restore(workspace) }}
+                  >
+                    {t('settings.workspaceRestore')}
+                  </button>
+                  <button
+                    type="button"
+                    className="dshwp-button dshwp-button-small"
+                    onClick={() => { setPendingRestore(null) }}
                   >
                     {t('settings.cancel')}
                   </button>

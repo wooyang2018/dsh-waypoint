@@ -78,7 +78,7 @@
 | Remote 命名空间 / 操作 | 策略 | 含义 |
 |---|---|---|
 | `goals` | forward | `POST /sessions/:id/goals` 在拥有该会话的宿主机上执行，追加 `goal/change`；重放更新本地横幅。`goals.get` 保持投影读，`goals.remoteExportCreate`（`create` 的线上孪生）像其他变更一样转发。调用**形状**也是契约的一部分：原装方法是同步的，所以本机拥有的会话原样答回 `GoalView`（或同步抛 `GoalError`），只有镜像会话返回 promise。那个 promise 在它被创建的地方处理，所以一次拒绝会被记录、并且仍然到达 Gateway——绝不成为未处理的 rejection，因为 DSH 对它的回答是 `process.exit(1)` |
-| `goals`（`op: "get"`） | forward | 同一路由的读那一半，能力是 `session.goal-read`，只为一件事存在：宿主进程内的 `activation`。它**不**替换 `goals.get`——进程内的 `get` 必须保持同步（`dsh-tool-goal` 的 completion authority、`/goal` 命令、以及 round driver 的 `drivable()` 都同步调用它），而且必须继续答**本进程折叠出来的** `activation`，否则这条镜像会被自己的 round driver 当成可驱动的，于是两个驱动器同时跑。浏览器侧走 `host/session/goal` 读宿主的真实值（`client/mirror-goal-activation.ts`）；那条路由**只读**——goal 的状态永远来自本地重放，从这条路由取就成了第二个读者。折叠一旦 latch 只报一次 toast，不做自动重建：镜像会话不带持久化日志，重开会话就是从远端快照重新 seed，那正是修复需要做的全部 |
+| `goals`（`op: "get"`） | forward | 同一路由的读那一半，能力是 `session.goal-read`，只为一件事存在：宿主进程内的 `activation`。它**不**替换 `goals.get`——进程内的 `get` 必须保持同步（`dsh-tool-goal` 的 completion authority、`/goal` 命令、以及 round driver 的 `drivable()` 都同步调用它），而且必须继续答**本进程折叠出来的** `activation`，否则这条镜像会被自己的 round driver 当成可驱动的，于是两个驱动器同时跑。浏览器侧走 `host/session/goal` 读宿主的真实值（`client/mirror-goal-activation.ts`）；那条路由**只读**——goal 的状态永远来自本地重放，从这条路由取就成了第二个读者。折叠一旦 latch 只报一次 toast，不做自动重建：镜像会话不带持久化日志，重建影子（进程重启、Restore mirror 等）时会从远端快照重新 seed、重新折叠，那正是修复需要做的全部 |
 | `job` | forward | `GET /sessions/:id/jobs` 流式返回宿主机自己的名册（`list`），`GET /sessions/:id/jobs/:jobId` 返回它的输出（`follow`） |
 | `job/kill` | forward | 停一个作业需要拥有它的那个注册表，而它现在有一条 `POST /sessions/:id/jobs/:jobId/kill`（`session.job-kill`）。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
@@ -88,7 +88,8 @@
 | `toolResults/watch` | refuse（空流） | 明确决定不转发：镜像转写已经重放持久化的 `tool/result`，工具卡片会显示结果；这个流只用于 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久、也不是历史。流不带着帧就结束是契约表达"没有更多活值"的方式，不是待办 |
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
-| `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
+| `workspace/archiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机；它只替换 `workspaceRegistry.archiveSession` 一个方法，远端归档成功后由镜像服务删除本地影子（不写 DSH 本地归档集合）。只向同时广告 `session.archive` 与 `session.unarchive` 的主机转发，缺任一能力时拒绝（[sessions.md](sessions.md#8-归档重命名与-fork)） |
+| `workspace/unarchiveSession` | 不替换、不转发 | 影子从不进入 DSH 的本地归档集合，所以没有本地取消归档；取消归档只在远端 DSH UI 发生，下一次同步从远端快照新建影子（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，它安装的替换最终调到 `service.ts` 的 `#forwardSelection`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
 | 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像**转发**给宿主（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset` → `forwardPreset`），**草稿**仍走原装实现。它经历过两个错答案：先是 `delegate`，会让原装方法往远端拥有的日志里写一条 `agent-preset/selected`；再是「一律拒绝」，理由是「DSH 自己的注册表按本进程的看法判 `agent-preset/locked`，而镜像『是否已开始』是远端日志的重放，两者可能不一致」——那个陷阱是真的，但正确解法不是守得更严，而是不猜：把判断交给宿主，它的拒绝原样回到界面；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态 |
 
@@ -242,7 +243,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 为什么所有权必须压过拼写：输入框对两台机器印**同一套** `@` 语法，而在 POSIX 客户端上两种拼写**完全相同**——`/data/home/u/proj/README.md` 既是一条像样的本地路径，也是一条真实的远端路径。形状本身因此分不出它们，这就是为什么更早的规则（"这条文件系统放得下的路径就改写"）让一条远端提及在 Linux 与 macOS 上无法转发——而 Linux 与 macOS 恰恰是这个功能存在的理由。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释记录了同一套归属判断在文件面板一侧的完整规则。
 
-残余的含糊——一个本地文件恰好坐在与远端工作区相同的绝对路径上——判给远端，因为会话自己的工作区是更强的主张，而另一种做法是把这台机器的字节以远端的名字上传上去。属于 `ungrouped` 记录的会话是上述查表答不了的那个例外：那条记录故意不命名任何检出，所以 `remoteContextForRemotePath` 拒绝把任何东西归给它；但菜单确实搜过**那个会话**的目录，镜像从锚点知道这一点，所以会话自己的根被直接查询。没有这一条，POSIX 客户端会拒绝一条它自己的菜单刚刚产生的提及。
+残余的含糊——一个本地文件恰好坐在与远端工作区相同的绝对路径上——判给远端，因为会话自己的工作区是更强的主张，而另一种做法是把这台机器的字节以远端的名字上传上去。菜单搜过**那个会话**自己的目录，镜像从会话的锚点知道这一点，所以会话自己的根会被直接查询；没有这一条，POSIX 客户端会拒绝一条它自己的菜单刚刚产生的提及。
 
 三条性质让它在每条提示上跑都安全：
 
@@ -497,7 +498,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 | 缺口 | 单元层（`test/node/`） | 这一层证明什么 | 用户可见的那一半 |
 |---|---|---|---|
 | 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **已覆盖**：`session-continuation` 在真主机、真 UI 里让第一轮以 `STREAM_CLOSED` 失败，真实点击输入框的 **继续生成** 后，远端日志出现空内容 `retry` 消息，脚本化模型端点收到带着原始提示的第二次主请求，`WP-CONTINUED-42` 显示在镜像转写里。它证明 DSH 0.3.0-rc.2 的续写链路，不证明真实大模型的语义连贯性 |
-| 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；`mirror-replay-duplicate.test.ts` 的 `is pinned at mount, because a seed announces no events of its own` | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle`（seed 不产生事件，所以前者的监听器对它从不运行） | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
+| 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；seed 一侧由 `#pinSeededTitle` 在 `#createSeeded` 之后补上（seed 不产生事件，所以重放监听器对它不运行） | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle` | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
@@ -506,7 +507,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 变异实验的做法与结论，四条值得记：
 
 - **删掉实现，看谁红。** 一、三、四、五、六各自把那段转发或拒绝换成直通，跑对应的测试文件；每一条都至少红一例，所以这些不是「跑过了」，而是「测到了」。
-- **两条入口要分开测。** 缺口二最初只有重放一侧的用例；把 `#pinSeededTitle` 单独删掉时，红的却是**另一个**文件里一条看起来无关的用例（它把 pin 当作前置条件断言）。那证明的是「pin 存在」，不是「seed 这条路被覆盖」。补上 `is pinned at mount…` 之后，只删 seed 那一处会让它自己红。
+- **两条入口要分开测。** 缺口二最初只有重放一侧的用例；把 `#pinSeededTitle` 单独删掉时，红的却是**另一个**文件里一条看起来无关的用例（它把 pin 当作前置条件断言）。那证明的是「pin 存在」，不是「seed 这条路被覆盖」。seed 一侧的用例补齐之后，只删 seed 那一处会让它自己红。
 - **替身的形状要跟真服务一致。** 缺口三的 `selectModel` 在替身上必须写成**同步、一个参数**，那是 DSH 的 `SessionController` 形状；写成 `async` 会让适配器的形状检查判定「未安装」，于是每个用例断言的其实是替身。
 - **拒绝类断言必须断言「没有发生」。** 缺口五与缺口六的用例同时断言"拒绝"与"本地那条路径一次也没被调用"——只断言抛错的话，一个先写本地再抛错的实现同样能通过。
 

@@ -197,11 +197,16 @@ away. An earlier install that left such a path behind is cleared with `--repair`
   UI. Open the remote Web UI from the host card when you need it.
 - Sessions over `mirrorMaxEvents` are mirrored from the first complete turn in the available tail;
   older history stays in the remote session.
-- On plugin restart the mirror registry is loaded from `mirrors.json` and synced in place. Nothing is
-  archived or recreated, and a Session archived before the restart stays archived. A readable record
-  of a different `MIRROR_VERSION` is archived under `$DSH_HOME/waypoint/discarded/` and rebuilt from
-  the remote catalogue with fresh local Session ids; damaged or unreadable records are never
-  overwritten and keep mirroring paused.
+- Mirrored Sessions are in-memory shadows: `mirrors.json` stores only workspace bindings
+  (`version`, `workspaces`, `testHidden`). On plugin restart every remote-active Session is seeded
+  fresh from the remote snapshot with a new local id; remote-archived Sessions stay absent until they
+  are unarchived on the host. A readable record of a different `MIRROR_VERSION` is archived under
+  `$DSH_HOME/waypoint/discarded/` and rebuilt from the remote catalogue with fresh local Session ids;
+  damaged or unreadable records are never overwritten and keep mirroring paused.
+- Archiving a mirrored Session asks the host to archive it and then deletes the local shadow; it never
+  enters DSH's local archive set. Unarchiving happens in the remote DSH UI and the next sync seeds a
+  fresh shadow. **Restore mirror** on a workspace row discards the local shadows and unsent drafts and
+  rebuilds from the remote snapshots without writing to the host.
 
 ## Tools
 

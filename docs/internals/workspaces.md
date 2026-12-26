@@ -1,6 +1,6 @@
 # 本机上的远端工作区
 
-这页写给要改工作区镜像、或者要解释「侧栏里为什么没有这一行 / 为什么它删了又回来」的开发者与运维：一个远端工作区在本机到底是什么，一次同步 pass 按什么周期跑，`active` / `removed` / `unmirrored` 三态各自意味着什么，以及恢复为什么必须是一次显式的添加。
+这页写给要改工作区镜像、或者要解释「侧栏里为什么没有这一行 / 为什么它删了又回来」的开发者与运维：一个远端工作区在本机到底是什么，一次同步 pass 按什么周期跑，`active` / `removed` / `unmirrored` 三态各自意味着什么，以及远端删除、本地移除与 **Restore mirror** 各自如何重建镜像。
 
 ## 1. 锚点是什么，为什么它是空的
 
@@ -28,7 +28,7 @@ this.#state.workspaces[ref] = {
 
 ## 2. 一次同步 pass 做什么
 
-`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，那个 5 s 下限只在有人把 `mirrorPollMs` 调到 1 250 ms 以下时才生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts`）。它对每个 `connected` 主机调用 `#syncHost`：先应用 test-visibility 条目，再列远端工作区并逐个 `#ensureWorkspace`、列远端会话并逐个 `#ensureMirror`，最后剪掉已经不存在的记录（`sync`、`#syncHost` in `packages/local-plugin/src/mirror/service.ts`）。
+`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，那个 5 s 下限只在有人把 `mirrorPollMs` 调到 1 250 ms 以下时才生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts`）。它对每个 `connected` 主机调用 `#syncHost`：先应用 test-visibility 条目，再列远端工作区并逐个 `#ensureWorkspace`；然后列远端会话，跳过归档集合中的会话，只为归属于已镜像工作区的会话调用 `#ensureMirror`，删除对应的远端会话已归档、消失或不再归属的影子，最后剪掉多余的子代理影子（`sync`、`#syncHost` in `packages/local-plugin/src/mirror/service.ts`）。
 
 创建是跨好几个 `await` 的「先查后写」，所以按 `hostId:remoteSessionId` 用一张单飞表合并——否则周期同步和按需创建会各自建出自己的一份本地会话（`#ensureMirror`、`singleFlight` in `packages/local-plugin/src/mirror/inflight.ts`）。pass 本身串在一条 promise 链上，所以周期节拍与手动 **Sync to this machine**（同步到本机）永远不会交错。
 
@@ -42,13 +42,12 @@ export interface SyncHostResult {
   readonly addedSessions: number
   readonly skipped: {
     readonly removedWorkspaces: number  // 用户删掉本地镜像的工作区
-    readonly archivedSessions: number   // 用户本地归档掉的镜像会话
     readonly hiddenWorkspaces: number   // 被测试可见性清单挡掉的工作区
   }
 }
 ```
 
-**`removedWorkspaces` / `archivedSessions` / `hiddenWorkspaces` 三个计数在 `skipped` 里面，不在顶层**；而且它们来自 `SyncPassStats` —— 那是 `packages/local-plugin/src/mirror/service.ts` 定义的一个**私有**接口，只是 pass 内部累加用的形状，不是公开返回值。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 是不出声的——一次什么都没加的 pass，和一次根本没跑过的 pass 长得一模一样，这就是那个按钮存在的理由。
+**`removedWorkspaces` / `hiddenWorkspaces` 两个计数在 `skipped` 里面，不在顶层**；而且它们来自 `SyncPassStats` —— 那是 `packages/local-plugin/src/mirror/service.ts` 定义的一个**私有**接口，只是 pass 内部累加用的形状，不是公开返回值。没有 `archivedSessions`：远端归档集合是权威，归档的会话根本不进入镜像，已有影子会被直接删除，不是"被跳过"的用户决定。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 是不出声的——一次什么都没加的 pass，和一次根本没跑过的 pass 长得一模一样，这就是那个按钮存在的理由。
 
 `skipped` 不是装饰：一次「加了 0 个」如果不说明为什么，用户就没法区分「健康的没有新东西」和「顽固的已移除」。
 
@@ -56,27 +55,29 @@ export interface SyncHostResult {
 
 ## 3. 哪些会话被镜像，哪些不被镜像
 
-**只有当主机把这个会话归属到某个已注册工作区时，它才会被镜像。** 目标只用 `summary.workspaceId` 查；`cwd` 从不被用来猜。跑在工作区子目录里的会话在主机上仍然属于那个工作区，而主机保留在所有工作区之外的会话在这里谁也不属于——设置页按工作区统计会话，而侧栏没有一行可以放一个无归属的会话。`#ensureMirrorFor` 唯一的兜底分支是给**子代理**会话的（挂到父会话的锚点上，见下），对无归属的普通会话没有：应用里没有任何路径会创建它（`host/session/create` 带一个裸 `cwd` 没有 UI 调用方，面向模型的 `remote_session_create` 工具在主机上创建但不镜像），所以这条规则只有一个形状，没有兼容分支。
+**只有当主机把这个会话归属到某个已镜像工作区时，它才会被镜像。** 目标只用 `summary.workspaceId` 查；`cwd` 从不被用来猜。跑在工作区子目录里的会话在主机上仍然属于那个工作区，而主机保留在所有工作区之外的会话（`workspaceId` 为 null，远端侧显示在 Ungrouped）在这里谁也不属于：没有本地兜底桶，不镜像，也不会为它们创建或保留影子。`#ensureMirrorFor` 唯一的兜底分支是给**子代理**会话的（挂到父会话的锚点上，见下），对无归属的普通会话没有。（`host/session/create` 带一个裸 `cwd` 没有 UI 调用方；面向模型的 `remote_session_create` 工具在主机上创建但不镜像。）已有影子对应的远端会话如果失去归属，下一趟同步会删除它。
 
 子代理会话挂到父会话的锚点上，父会话已经消失的子代理由 `#pruneMirroredSubagents` 剪掉，而不是留成一条孤儿行。
 
 ## 4. 移除、恢复与三态
 
-**移除是有粘性的。** 删掉一条镜像行会在工作区记录上写 `removed`；`isWorkspaceRemoved` 同时按 workspace id **和** `remoteRoot` 匹配，所以在主机上同一个目录重新注册出来的工作区仍然是未镜像状态。唯一的回头路是一次显式添加，它会触发 `dsh-waypoint/workspace-added` 并跑 `#restoreWorkspace`（清标记、取消归档镜像、复用它们的锚点与历史）。
+**本地移除是有粘性的。** 从侧栏删掉一条镜像行会在工作区绑定记录上写 `removed` 墓碑，并删除该工作区的影子与本地行；`isWorkspaceRemoved` 同时按 workspace id **和** `remoteRoot` 匹配，所以在主机上同一个目录重新注册出来的工作区仍然是未镜像状态，自动同步不会把它带回来。回头路是显式恢复：设置页的 **Restore mirror** 调 `restoreWorkspaceMirror`（`packages/local-plugin/src/mirror/service.ts`），或再次添加那个目录触发 `dsh-waypoint/workspace-added` 并跑 `#restoreWorkspace`。两者共用 `#restoreWorkspaceBinding`：清墓碑、按路径必要时重绑新的远端 workspace id、复用锚点，删除该锚点现有影子，然后从远端快照重新 seed 全新影子；本地未发送的草稿与视图状态被丢弃。
 
 `mirrorState()` 把三种结果投影成三个值（`mirrorState` in `packages/local-plugin/src/mirror/service.ts`，类型 `MirrorWorkspaceState` in `packages/local-plugin/src/host-api/contract.ts`），好让设置页提供恢复动作，而不是让用户自己得出「同步坏了」的结论：
 
 | 状态 | 含义 | 是怎么来的 | 设置页该给什么动作 |
 |---|---|---|---|
-| `active` | 本地锚点已注册，自动镜像在做 | 记录存在、有 `localWorkspaceId`、没有 `removed` 标记 | 无需动作；可以直接点移除 |
-| `removed` | 用户删过这一行，且不会自己回来 | 记录上有 `removed` 标记，或没有记录但 `isWorkspaceRemoved` 按 id 或 `remoteRoot` 命中 | **显式添加**（走 `#restoreWorkspace`），这不是一次同步能修的 |
+| `active` | 本地锚点已注册，自动镜像在做 | 记录存在、有 `localWorkspaceId`、没有 `removed` 标记 | 可以直接点移除；也可以点 **Restore mirror**（丢弃本地投影与未发送草稿，从远端重新拉取） |
+| `removed` | 用户删过这一行，且不会自己回来 | 记录上有 `removed` 标记，或没有记录但 `isWorkspaceRemoved` 按 id 或 `remoteRoot` 命中 | **Restore mirror**（走 `restoreWorkspaceMirror` / `#restoreWorkspace`）或显式重新添加；这不是一次同步能修的 |
 | `unmirrored` | 能镜但还没镜 | 有记录但 `localWorkspaceId` 还是 `undefined`（本轮还没建出行），或压根没有记录 | 等下一次 pass，或点同步；若宿主侧也没这个工作区，那就不该出现 |
 
-三态表本身就是这张卡片的规格：`removed` 是唯一一个**靠同步永远修不好**的状态，这也是它必须被单独区分出来的唯一原因。
+三态表本身就是这张卡片的规格：`removed` 是唯一一个**靠同步永远修不好**的状态，这也是它必须被单独区分出来的唯一原因。**Restore mirror** 在设置页的 `active` 行与 `removed` 行都有：点击 `active` 行会先展开内联确认，说明本地未发送草稿、置顶等视图状态会被丢弃而远端不受影响；点击 `removed` 行直接恢复。界面等待该工作区的行变成 `active` 且带本地工作区 id，成功后给成功 toast；行未刷新到 `active` 时给滞后 toast，失败则在列表上方显示错误 banner。
 
 ## 5. 主机侧的删除不是本地决定
 
-在主机上删掉注册会保留目录与所有会话日志，并把那些会话在那边挪进 Ungrouped。既然无归属会话不被镜像，`remoteWorkspaceGone` 就把本地镜像退役掉：行通过内部路径删除（这样原生的删除处理不会跑）、镜像绑定被丢掉、它们命名的本地行被移出侧栏（DSH 没有「删除会话」，归档是移出侧栏的手段），并把 `removed` 持久化，好让之后的一次目录读取无法复活一个没被重新添加的注册。之后再点 **Restore mirror**（恢复镜像）会**复用原来的锚点与本地历史**（`#restoreWorkspace` 清掉 `removed`、就地取消本地归档，然后交给下一趟同步决定重新挂载什么），而不是重新 seed 一份投影——删除只退役了绑定，会话日志一直留在远端，本地那几行也还在。这一点刻意不同于侧栏删除：侧栏删除保留绑定，好让重新添加能复用已有的本地历史。
+在主机上删掉注册会保留目录与所有会话日志，并把那些会话在那边挪进 Ungrouped。既然无归属会话不被镜像，同步看到远端工作区注册消失时（或设置页 **Delete** 调用 `remoteWorkspaceGone` 时）会把本地镜像整个忘掉：该锚点下的全部影子被删除，本地工作区行通过内部路径删除，绑定记录也一起删掉，**不写 `removed` 墓碑**。因此之后在远端用同一路径重新注册工作区，下一趟同步会自动重新镜像，不需要本地显式恢复。
+
+**Restore mirror 是纯本地操作。** `restoreWorkspaceMirror(hostId, workspaceId)` 先校验主机 `connected` 且远端工作区仍在远端列表里，然后清墓碑/按路径重绑新远端 id、复用锚点、必要时重建本地 workspace 行；它删除该工作区当前的全部影子与未发送草稿，再调用 `syncHostNow` 从远端快照重新 seed。它不写远端工作区、不归档或取消归档、不取消远端会话：远端已归档的会话保持不出现，远端正在运行的轮次继续，新影子按快照跟随。它不复用旧本地日志或旧本地身份——远端快照是唯一历史来源。
 
 工作区的身份就是 `(hostId, remoteWorkspaceId)` 这一对。
 
@@ -86,12 +87,12 @@ export interface SyncHostResult {
 
 ## 7. 测试可见性条目
 
-`$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，归档命中工作区的本地会话行、退役本地工作区行本身、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目会取消归档那些会话并让下一次 pass 重建那一行——数据只是被藏起来，从不被删掉，所以审查者仍然能打开它。
+`$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，命中时删除该锚点下的影子、移除本地工作区行、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目后下一次 pass 只清掉 `testHidden` 标记，并重建那一行、从远端快照 seed 新影子。本地被隐藏的是影子与行；远端数据不动，取消隐藏后仍能从远端重新得到历史。
 
-清单的两种写法取决于测试要不要看见侧栏：后端、API 与协议测试在创建远端工作区**之前**把路径写进 `hiddenPaths`，本地因此不注册工作区和镜像会话；需要点击界面的测试先正常创建并运行，结束后再按远端工作区 id 或精确路径写进清单，下一轮同步会归档本地会话并移除本地行。清单只存在于测试 profile，正常 profile 没有这个文件，也没有对应的设置项或 agent 工具。
+清单的两种写法取决于测试要不要看见侧栏：后端、API 与协议测试在创建远端工作区**之前**把路径写进 `hiddenPaths`，本地因此不注册工作区和镜像会话；需要点击界面的测试先正常创建并运行，结束后再按远端工作区 id 或精确路径写进清单，下一轮同步会删除本地影子并移除本地行。清单只存在于测试 profile，正常 profile 没有这个文件，也没有对应的设置项或 agent 工具。
 
 ## 8. 不再指向任何东西的记录
 
-`#pruneDetachedSessions` 丢掉本地会话已经不存在的会话映射。内存里的 `ctx.sessions` 只含当前已加载的会话，所以对每一条内存未命中的映射，它都会先确认 DSH 的持久会话存档中也没有这个名字的 Session 目录（`#persistedSessionIdsOnDisk`）：未加载但仍在磁盘上的映射保留，磁盘读不到时一个也不剪；真正从内存和磁盘都消失的才移除，再把结果写回 `mirrors.json`。全部未命中和部分未命中都按同一规则处理，避免把未 hydrate 的注册表误读成用户删除了全部会话。若冷映射的旧本地 id 已被 DSH 持久文件占据、又没有可复用的活动 Session，重新 seed 会给它一个新本地 id 并在本机归档旧投影；远端绑定仍以原键保留。被剪掉的记录是这个服务唯一会忘掉的东西；工作区其余的一切——锚点、标题、远端路径——都在 `mirrors.json` 里长期保留。
+会话映射、重放表与进程内记录都只在内存里，不写 `mirrors.json`；重启后没有任何持久映射可恢复，下一趟同步按远端目录重新 seed 新本地 id。运行期间的 `#pruneDetachedSessions` 只做内存剪枝：本地 mirror Session 已不在 `ctx.sessions` 里时，对它调用 `#deleteShadow` 清掉影子与内存映射（本地没有持久会话存档可查，也没有对应字段）。被剪掉的是当前进程的内存记录，不是任何持久历史；工作区绑定——锚点、标题、远端路径、测试可见性——才在 `mirrors.json` 里长期保留。
 
 相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](../usage/operations.md)（运维侧的添加与移除步骤）。

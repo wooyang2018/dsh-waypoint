@@ -23,37 +23,16 @@ async function stateDir(): Promise<string> {
 }
 
 describe('mirror record store', () => {
-  it('writes the snapshot as given; replay tables belong to the sidecar and are not its concern', async () => {
+  it('writes the durable snapshot as given; Session shadows are not part of it', async () => {
     const dir = await stateDir()
     const store = new MirrorRecordStore({ stateDir: dir })
     await store.write({
       version: 1,
-      sessions: {
-        one: {
-          hostId: 'host-a',
-          remoteSessionId: 'remote-one',
-          localSessionId: 'local-one',
-          anchor: '/anchor',
-          lastSeq: 7,
-          localSeqAtLastSeq: 3,
-          updatedAt: '2026-12-24T00:00:00.000Z',
-        },
-      },
       workspaces: {},
       testHidden: [],
     })
-    const parsed = JSON.parse(await readFile(store.recordPath, 'utf8')) as {
-      sessions: { one: Record<string, unknown> }
-    }
-    assert.deepEqual(parsed.sessions.one, {
-      hostId: 'host-a',
-      remoteSessionId: 'remote-one',
-      localSessionId: 'local-one',
-      anchor: '/anchor',
-      lastSeq: 7,
-      localSeqAtLastSeq: 3,
-      updatedAt: '2026-12-24T00:00:00.000Z',
-    })
+    const parsed = JSON.parse(await readFile(store.recordPath, 'utf8')) as Record<string, unknown>
+    assert.deepEqual(parsed, { version: 1, workspaces: {}, testHidden: [] })
     assert.equal(store.recordPath, join(dir, 'mirrors.json'))
   })
 
@@ -62,37 +41,17 @@ describe('mirror record store', () => {
     const store = new MirrorRecordStore({ stateDir: dir })
     const first = store.write({
       version: 1,
-      sessions: { first: {
-        hostId: 'host-a',
-        remoteSessionId: 'remote-first',
-        localSessionId: 'local-first',
-        anchor: '/anchor',
-        lastSeq: 0,
-        localSeqAtLastSeq: 0,
-        updatedAt: '2026-12-24T00:00:00.000Z',
-      } },
-      workspaces: {},
-      testHidden: [],
+      workspaces: { first: { title: 'first' } as never },
+      testHidden: ['first'],
     })
     const second = store.write({
       version: 1,
-      sessions: { second: {
-        hostId: 'host-a',
-        remoteSessionId: 'remote-second',
-        localSessionId: 'local-second',
-        anchor: '/anchor',
-        lastSeq: 0,
-        localSeqAtLastSeq: 0,
-        updatedAt: '2026-12-24T00:00:00.000Z',
-      } },
-      workspaces: {},
-      testHidden: [],
+      workspaces: { second: { title: 'second' } as never },
+      testHidden: ['second'],
     })
     await Promise.all([first, second])
-    const parsed = JSON.parse(await readFile(store.recordPath, 'utf8')) as {
-      sessions: Record<string, unknown>
-    }
-    assert.deepEqual(Object.keys(parsed.sessions), ['second'], 'the later write is the last one durable')
+    const parsed = JSON.parse(await readFile(store.recordPath, 'utf8')) as { workspaces: Record<string, unknown> }
+    assert.deepEqual(Object.keys(parsed.workspaces), ['second'], 'the later write is the last one durable')
 
     // A bad destination makes the write fail; the store's chain must still
     // run the following write once the destination is usable again.
@@ -100,27 +59,16 @@ describe('mirror record store', () => {
     const badStore = new MirrorRecordStore({ stateDir: badDir })
     await rm(badDir, { recursive: true, force: true })
     await writeFile(badDir, 'occupied')
-    await assert.rejects(badStore.write({ version: 1, sessions: {}, workspaces: {}, testHidden: [] }))
+    await assert.rejects(badStore.write({ version: 1, workspaces: {}, testHidden: [] }))
     await rm(badDir, { force: true })
     await mkdir(badDir, { recursive: true })
     await badStore.write({
       version: 1,
-      sessions: { recovered: {
-        hostId: 'host-a',
-        remoteSessionId: 'remote-recovered',
-        localSessionId: 'local-recovered',
-        anchor: '/anchor',
-        lastSeq: 0,
-        localSeqAtLastSeq: 0,
-        updatedAt: '2026-12-24T00:00:00.000Z',
-      } },
-      workspaces: {},
-      testHidden: [],
+      workspaces: { recovered: { title: 'recovered' } as never },
+      testHidden: ['recovered'],
     })
-    const recovered = JSON.parse(await readFile(badStore.recordPath, 'utf8')) as {
-      sessions: Record<string, unknown>
-    }
-    assert.deepEqual(Object.keys(recovered.sessions), ['recovered'])
+    const recovered = JSON.parse(await readFile(badStore.recordPath, 'utf8')) as { workspaces: Record<string, unknown> }
+    assert.deepEqual(Object.keys(recovered.workspaces), ['recovered'])
   })
 
   it('reports a missing record and a known version differently from damaged input', async () => {

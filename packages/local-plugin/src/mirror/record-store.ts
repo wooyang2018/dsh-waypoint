@@ -1,11 +1,9 @@
 /**
  * The `mirrors.json` record file, and nothing else.
  *
- * **Not the replay-table sidecar.** `mirror/windows-store.ts` owns that file and
- * its writer: the sidecar's staleness contract
- * (advisory, verified on read, `[number, number]` pairs only) is written down there
- * and a second copy would be a second set of rules. This module owns the record file's
- * serialising chain; `writeTextAtomic` owns the temp-write.
+ * The record holds durable workspace bindings only: Session shadows and replay
+ * tables are ephemeral and never reach this file. This module owns the record
+ * file's serialising chain; `writeTextAtomic` owns the temp-write.
  *
  * Three properties the service relied on, preserved here:
  *

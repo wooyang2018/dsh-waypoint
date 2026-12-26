@@ -2,7 +2,7 @@
 
 这页写给刚接手本仓库的开发者，回答两个问题：一个远端目录怎么变成侧栏里的本地工作区，以及想改一处行为该从哪个包下手。连接的握手细节、镜像算法、文件与终端的拦截各有专页，这里只给地图。
 
-这个插件同时把四样东西放进**本地** DSH 进程：主机注册表、SSH 隧道、本地会话镜像、以及挂在镜像会话上的门面 Agent。远端跑一个完整的 `dsh web`，外加 `dsh-waypoint-agent` 插件注册的 HTTP/SSE 路由。侧栏看到的是本地会话，真正执行的是远端。
+这个插件同时把四样东西放进**本地** DSH 进程：主机注册表、SSH 隧道、本地会话镜像、以及挂在镜像会话上的门面 Agent。远端跑一个完整的 `dsh web`，外加 `dsh-waypoint-agent` 插件注册的 HTTP/SSE 路由。侧栏看到的是本地会话，真正执行的是远端；本地镜像只在内存里，重启后从远端快照重新 seed 新本地 id。
 
 ```text
 本地 DSH 进程                                      远端主机
@@ -16,7 +16,7 @@
 └──────────────────────────────────────┘        └────────────────────────────────┘
 ```
 
-关键在于：**没有第二个界面，也没有第二个 agent loop**。远端 DSH 始终是执行的拥有者，本地会话只是远端已提交事件日志的一份持久化投影（`packages/local-plugin/src/mirror/service.ts` 的模块注释把它写成一条设计约束）。直接收益是侧栏、会话装配器、输入框、工具卡片、停止按钮全部复用既有代码路径。
+关键在于：**没有第二个界面，也没有第二个 agent loop**。远端 DSH 始终是执行的拥有者，本地会话只是远端已提交事件日志的一份内存投影（`packages/local-plugin/src/mirror/service.ts` 的模块注释把它写成一条设计约束）。直接收益是侧栏、会话装配器、输入框、工具卡片、停止按钮全部复用既有代码路径。
 
 代价也落在同一处：镜像必须自己维护"远端 seq ↔ 本地 seq"的映射，任何一处它接不上的空洞都会让跟随停下。
 
@@ -68,7 +68,7 @@
 |---|---|---|
 | 运行时路由 | `subprocess`、`fs`、`sandbox`、`sandboxPolicy`、`workspaceChanges`、`workingDirectory` | 一次调用在**本机**跑还是在**会话所属主机**跑（[files-and-terminals.md](files-and-terminals.md)） |
 | 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
-| 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择）、`workspaceRegistry`（归档与取消归档）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog`、`desktopFiles`（镜像路径的原生打开与关联应用查询拒绝） | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)）。`desktopFiles` 是按路径寻址（不经 Session），所以不改变右列的会话计数 |
+| 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择）、`workspaceRegistry`（归档：只替换 `archiveSession`，远端成功后删除本地影子；`unarchiveSession` 不替换）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog`、`desktopFiles`（镜像路径的原生打开与关联应用查询拒绝） | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)）。`desktopFiles` 是按路径寻址（不经 Session），所以不改变右列的会话计数 |
 | 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`approval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)）。`approval` 是 `dsh-user-approval` 注册服务时用的名字，与包名不同 |
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
@@ -178,7 +178,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 
 **二、为什么按能力协商，而不按协议版本号卡。** `PROTOCOL_VERSION` 停在 `1`，新能力靠 `AgentCapability` 逐个协商。理由是两条失败曲线的形状不同：版本号一升，落后一个版本的 agent 会拒绝**每一次**调用，连本来能用的健康检查、列会话一起失效；而能力协商让落后的 agent 只失去那一项，其余照旧，并且客户端可以在**发出请求之前**就把那个按钮禁掉。代价是客户端必须逐项判断，写错一处就是静默降级——所以每项能力在 [protocol.md](protocol.md) 里都单列一行说明它为什么单独存在。
 
-**三、为什么写操作能转发的转发、不能转发的明确拒绝，中间没有"先写本地"。** 归档、重命名、fork、goal、Team 模式、权限预设、模型选择每一项都写远端进程拥有的状态，而远端会把这些追加进它自己的会话日志——镜像随后把那次追加当成普通事件重放回来。如果本地先写一遍，就会出现两个写者写同一个事实，且远端那一份迟一步到达并覆盖掉本地的，用户看到的是自己的操作被撤销。所以这些适配器的规则统一为：能转发就转发，不能转发就**让这次操作失败并说明原因**，而不是写一个本地暂时正确的副本；归档这一对能力缺一个时也拒绝。
+**三、为什么写操作能转发的转发、不能转发的明确拒绝，中间没有"先写本地"。** 归档、重命名、fork、goal、Team 模式、权限预设、模型选择每一项都写远端进程拥有的状态，而远端会把这些追加进它自己的会话日志——镜像随后把那次追加当成普通事件重放回来。如果本地先写一遍，就会出现两个写者写同一个事实，且远端那一份迟一步到达并覆盖掉本地的，用户看到的是自己的操作被撤销。所以这些适配器的规则统一为：能转发就转发，不能转发就**让这次操作失败并说明原因**，而不是写一个本地暂时正确的副本；归档成功后远端是唯一归档状态，本地影子被删除而不是记成本地归档，这一对能力缺一个时也拒绝。
 
 ## 8. `mirror/service.ts` 的四个枢纽
 
@@ -188,14 +188,14 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 |---|---|
 | `#ctx` | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
 | `#hosts` | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法——这类没有本地答案 |
-| `#state` | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）；文件格式本身在 `mirror/record-store.ts`，两文件与重放表归 `mirror/replay-windows.ts` 的 `MirrorReplayWindows` |
+| `#state` | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）；`#workspaceRows`/`#hiddenRows` 是 `mirrors.json` 的持久文档，`#sessionRows` 只是内存表；文件格式本身在 `mirror/record-store.ts`，`mirror/replay-windows.ts` 的 `MirrorReplayWindows` 只是这个记录文件的拥有者，重放表不在其中 |
 | `#runtimes` | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
 **为什么这些访问器不算耦合。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。若把两者算成一样，任何缩小耦合的改动都会被指标判为无效——这正是那个预算最终被删掉的原因之一。
 
 **为什么 `#hosts` 降不下去。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
 
-**这个类的形状现在由什么约束。** 不靠度量，靠三样东西：文件里的七段分节横幅（见下）、`mirror/` 下各模块的职责说明，以及**判断一次拆分是否值得看「搬走的东西有没有自己的状态机和测试」**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，按名字拆的那七次里成功的就是它们；`mirror/replay-windows.ts` 的 `MirrorReplayWindows` 同理，拥有两个持久化 store、内存重放表和装载/剪枝/写入顺序，`service.ts` 仍决定记录内容、损坏时拒绝和丢弃后的投影回收。
+**这个类的形状现在由什么约束。** 不靠度量，靠三样东西：文件里的七段分节横幅（见下）、`mirror/` 下各模块的职责说明，以及**判断一次拆分是否值得看「搬走的东西有没有自己的状态机和测试」**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，按名字拆的那七次里成功的就是它们；`mirror/replay-windows.ts` 的 `MirrorReplayWindows` 只拥有 `mirrors.json` 的记录存储与串行写入，不再持有重放表；重放表属于每个挂载运行时的 `mirror/replay/state.ts`。`service.ts` 仍决定记录内容、损坏时拒绝和丢弃后的投影回收。
 
 注释里引用的成员必须真实存在，这件事仍有机器看守：`` `#member` `` 形式的引用由 `scripts/check/check-doc-symbols.mjs` 校验，与 `docs/` 里的引用共用同一份成员集合。
 

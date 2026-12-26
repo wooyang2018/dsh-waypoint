@@ -133,7 +133,7 @@ return [
 
 - **协议版本是硬门**：`PROTOCOL_VERSION = 1`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
 - **agent 版本是「不同就换」**，见 §4。**DSH 运行时版本只告警**：远端更旧时主机卡片提供 **update remote DSH**（更新远端 DSH），由用户决定（`dshUpdateFor` in `packages/local-plugin/src/version.ts`）。
-- **镜像记录会被清理**：本地会话已经不存在的映射在同步时丢掉；每条内存未命中的映射都先对着磁盘上的持久会话存档确认一遍，仍在磁盘上的保留、磁盘读不到时不剪，免得一个还没 hydrate 的注册表被误读成「所有东西都消失了」（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
+- **镜像的内存记录会被清理**：本地 mirror Session 已不在 `ctx.sessions` 里时，同步对它调 `#deleteShadow` 清掉影子与内存映射。会话映射不落盘，也没有持久会话存档可查；进程重启后从远端快照重新 seed（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
 
 ## 6. 重启与重装的差别
 
@@ -187,7 +187,6 @@ return [
 | 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（`PollGatePool` 的进程级车道） | 代码 |
 | 每主机 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `mirror/poll-gate.ts`，`mirror/service.ts` 的 `#polls` 用一个 `PollGatePool` 同时施加两个界 | 代码 |
 | 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts`（两处强制），`service.ts` 的 `publishPort` | 代码 |
-| 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/replay-windows.ts` | 代码 |
 | 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
 | 每客户端（宿主侧表） | `VISIBLE_SESSION_TTL_MS` / `NOTICE_TTL_MS` / `MAX_PENDING_NOTICES` | 5 000 / 60 000 ms / 5 | `mirror/client-claim.ts` | 代码 |
 | 每远端进程 | `MAX_LISTED_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `MAX_LISTED_ENTRIES` 在 `protocol/src/files.ts` 定义、由两端的列表路由共享；其余在 `remote-agent/src/files.ts` | 代码 |

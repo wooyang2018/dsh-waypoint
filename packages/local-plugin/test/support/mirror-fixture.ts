@@ -1517,8 +1517,11 @@ export function harness(
       (session as unknown as FakeSession).appendRecord(type, data as RecordedEvent['data'])
     },
   }
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
+  let service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
+  const newService = (): RemoteMirrorService => {
+    service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter, dshHome)
+    return service
+  }
 
   return {
     service,
@@ -1751,10 +1754,17 @@ export function harness(
       if (!advanced) throw new Error(`session ${remoteSessionId} is not mirrored or has no runtime`)
     },
     async state(): Promise<{
-      sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string; anchor: string }>
-      workspaces: Record<string, { anchor: string }>
+      sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string; anchor: string; lastSeq: number }>
+      workspaces: Record<string, { anchor: string; removed?: boolean }>
     }> {
-      return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8'))
+      const durable = JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8')) as {
+        workspaces: Record<string, { anchor: string }>
+      }
+      // Shadow Sessions are in-memory projections: `mirrors.json` carries only
+      // workspace bindings, so surface the live records under the key tests read.
+      const sessions = Object.fromEntries(service.mirrorRecords().map(record =>
+        [`${record.hostId}:${record.remoteSessionId}`, record]))
+      return { ...durable, sessions }
     },
   }
 }

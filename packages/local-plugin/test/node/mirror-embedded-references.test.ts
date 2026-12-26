@@ -333,7 +333,6 @@ describe('sequence references embedded in mirrored event payloads', () => {
       { seq: 3, type: 'turn/end', data: { turn: 1 } },
     ]
     const test = await mounted(base)
-    let second: ReturnType<typeof test.newService> | undefined
     try {
       test.setEventPageFailure(new Error('host went away'))
       test.setSnapshot(parent.sessionId, snapshotOf([
@@ -391,18 +390,8 @@ describe('sequence references embedded in mirrored event payloads', () => {
       assert.match(JSON.stringify(later.at(-1)?.data.content), /still usable/u)
       assertValidV4LocalLog(local)
 
-      await test.service.dispose()
-      second = test.newService()
-      await second.start()
-      const runtime = second.runtimeForLocalSession(test.record.localSessionId)
-      assert.ok(runtime !== undefined)
-      assert.equal(runtime.replay.compaction.suppressed.has('c-1'), true,
-        'reattach recovers the suppressed transaction from the local log')
-      assert.equal(runtime.replay.compaction.active, undefined,
-        'the synthetic error end leaves no open compaction to close again')
     } finally {
-      if (second === undefined) await test.service.dispose()
-      else await second.dispose()
+      await test.service.dispose()
       await test.ctx.fiber.dispose()
     }
   })

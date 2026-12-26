@@ -144,7 +144,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `settings-remove-host-refused` | `ui` | 菜单删除经两次点击后主机从 `state` 消失、面板进空态。它在自己的运行里是最后一步，因为它移除了那个一次性 profile 的主机 |
 | `workspace-create-dialog` | `ui` | 侧栏 **+** 打开插件的创建对话框，填名字、选远端设备、填远端路径、点创建，侧栏出现 `<主机> · <标题>` 行且远端注册存在——这是迁移表里「通过真实对话框创建」那一行 |
 | `session-row-rename` | `ui` | 行菜单 **重命名** → 对话框 → 确认，然后断言 `session.snapshot.title` 等于新标题——那个事件只存在于**远端**日志，所以它证明重命名被转发而不是本地写 |
-| `session-unarchive` | `ui` | `Ctrl+Alt+A` 归档后远端列表把它移进归档集合，再从行菜单取消归档把它移回来。每一步都用 `session.list` 的 `until` 等写入落地。**轮次必须已结束**（等 `turn/end`，不只是 `user/message`）：一个正在运行的会话按归档不会归档，主机会留着它 |
+| `session-unarchive` | `ui` | `Ctrl+Alt+A` 归档后远端列表把它移进归档集合，本地影子被删除、侧栏行消失；随后用 `session.remote-unarchive` 经远端自己的 API 取消归档（等同于在远端 Web UI 操作），下一趟同步从远端快照新建影子，侧栏行重新出现。每一步都用 `session.list` 的 `until` 等写入落地。**轮次必须已结束**（等 `turn/end`，不只是 `user/message`）：一个正在运行的会话按归档不会归档，主机会留着它 |
 | `session-stop` | `ui` | 发一条长任务 → 点 **停止** → 远端日志出现 `turn/end`、`promptCount` 为 1、错误元素数为 0——即输入框回到空闲而不是卡在 running |
 | `session-multiturn` | `ui` | 连发两条提示，`session.snapshot.promptCount` 恰好 2：既不是 0（没发出去）也不是 3/4（乐观回声重复） |
 | `session-goal-counts` | `ui` | `/goal` 之后，转写里的 goal 续轮数**不少于**最后一次 `goal/change` 声称的轮次数（`goalRoundsShort: false`），且确实收到了轮次（`goalRounds >= 1`）。断言的是这个**方向**，不是某一轮的具体数字——那由模型决定。`goalRoundsStarted` 取自最后一次 `goal/change`，创建时为 0，所以不能拿它跟累计轮次比 |

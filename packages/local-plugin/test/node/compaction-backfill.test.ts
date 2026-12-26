@@ -12,8 +12,6 @@
  * @module test/compaction-backfill
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
@@ -185,9 +183,7 @@ describe('compaction backfill on the replay path', () => {
         'the settlement cites the summary in the local numbering')
       // The backfilled nodes are older remote events: the position still belongs
       // to the checkpoint's own transaction, not to the fetched seqs.
-      const persisted = JSON.parse(readFileSync(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-        sessions: Record<string, { lastSeq: number; remoteSessionId: string }>
-      }
+      const persisted = await test.state()
       const record = Object.values(persisted.sessions)
         .find(candidate => candidate.remoteSessionId === parent.sessionId)
       assert.equal(record?.lastSeq, 22, 'lastSeq advanced past the newer events, not back to the span')
@@ -237,41 +233,6 @@ describe('compaction backfill on the replay path', () => {
         'the failed append is reported')
     } finally {
       await dispose(test)
-    }
-  })
-
-  it('requests only the missing sub-range when part of the span is already mapped', async () => {
-    const test = harness()
-    // A restored replay table covers the tail turn (remote 6–8). A checkpoint
-    // spanning 3–8 therefore reaches outside the window and only 3–5 is missing.
-    const tail = turn(2, 6, 'tail-6')
-    await mounted(test, tail)
-    await test.service.dispose()
-    const second = test.newService()
-    test.setEventPages(parent.sessionId, stage(spanEvents(3, 5)))
-    test.setSnapshot(parent.sessionId, snapshotOf(tail))
-    await second.start()
-    try {
-      test.setSnapshot(parent.sessionId, snapshotOf([
-        ...tail,
-        ...compaction({ start: 3, end: 8 }, 9),
-      ]))
-      await second.advance(parent.sessionId)
-      assert.deepEqual(test.eventPageCalls, [
-        { sessionId: parent.sessionId, from: 3, count: 3 },
-      ], 'the already-mapped tail is not requested again')
-      const record = Object.values((await test.state()).sessions)
-        .find(candidate => candidate.remoteSessionId === parent.sessionId)
-      assert.ok(record !== undefined)
-      const local = test.sessions.get(record.localSessionId)!
-      const checkpoint = checkpointsOf(local.snapshotEvents())
-      assert.equal(checkpoint.length, 1, 'the card is rebuilt across the restored window boundary')
-      const op = checkpoint[0]?.surfaceOp
-      assert.ok(typeof op === 'object' && op !== null && op.op === 'replace')
-      assert.equal(op.endSeq < 9, true, 'the range is local, not remote')
-    } finally {
-      await second.dispose()
-      await test.ctx.fiber.dispose()
     }
   })
 

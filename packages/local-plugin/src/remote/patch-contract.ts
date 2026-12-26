@@ -179,7 +179,6 @@ export const SKILL_CATALOG_METHOD_SIGNATURES: Readonly<Record<string, StockMetho
  */
 export const WORKSPACE_REGISTRY_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   archiveSession: { arity: 1 },
-  unarchiveSession: { arity: 1 },
 }
 
 /**
@@ -382,7 +381,7 @@ export const WORKSPACE_CHANGES_SIGNATURES: Readonly<Record<string, StockMethodSi
  * rejects every model step of an archived Session. A Host that renames either
  * method must leave the plugin archiving locally only, never half a round trip.
  */
-export const REQUIRED_WORKSPACE_REGISTRY_METHODS = ['archiveSession', 'unarchiveSession'] as const
+export const REQUIRED_WORKSPACE_REGISTRY_METHODS = ['archiveSession'] as const
 
 /**
  * The `commands` methods the remote catalog bridge replaces.

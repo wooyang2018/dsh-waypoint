@@ -212,3 +212,59 @@ export async function agentRoute(destination, route, remoteHome) {
     return { error: `unparseable answer: ${redact(text).slice(0, 200)}` }
   }
 }
+
+/**
+ * Send one JSON POST to the remote agent's own API.
+ *
+ * Used by scenarios that must change remote state the way the remote Web UI
+ * would (for example unarchiving a Session after the local mirror is gone).
+ * The token stays on the remote side, as in {@link agentRoute}.
+ *
+ * @param {string} destination
+ * @param {string} route path below the agent API root.
+ * @param {unknown} body JSON payload.
+ * @param {string} [remoteHome]
+ * @returns {Promise<{ status: number, body: Record<string, unknown> } | { error: string }>} One response.
+ */
+export async function agentPost(destination, route, body, remoteHome) {
+  const home = remoteHomeExpression(remoteHome)
+  const payload = Buffer.from(JSON.stringify(body ?? {}), 'utf8').toString('base64')
+  const script = [
+    'set +e',
+    `AJ="${home}/waypoint-agent/agent.json"`,
+    'if [ ! -f "$AJ" ]; then printf "%s" \'{"error":"agent.json absent"}\'; exit 0; fi',
+    'python3 - "$AJ" "$ROUTE" "$PAYLOAD" <<"PY"',
+    'import base64, json, sys, urllib.request, urllib.error',
+    'path, route, payload = sys.argv[1], sys.argv[2], sys.argv[3]',
+    'try:',
+    '    state = json.load(open(path))',
+    'except Exception as error:',
+    '    print(json.dumps({"error": "state unreadable: %s" % error}))',
+    '    raise SystemExit(0)',
+    'port = state.get("port")',
+    'if not isinstance(port, int):',
+    '    print(json.dumps({"error": "no port in agent.json"}))',
+    '    raise SystemExit(0)',
+    'url = "http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/%s" % (port, route)',
+    'request = urllib.request.Request(url, data=base64.b64decode(payload), method="POST", headers={',
+    '    "authorization": "Bearer " + str(state.get("token", "")),',
+    '    "x-dsh-waypoint-protocol": "1",',
+    '    "content-type": "application/json",',
+    '})',
+    'try:',
+    '    with urllib.request.urlopen(request, timeout=10) as response:',
+    '        print(json.dumps({"status": response.status, "body": json.loads(response.read().decode())}))',
+    'except urllib.error.HTTPError as error:',
+    '    print(json.dumps({"status": error.code, "body": {"error": "http %d" % error.code}}))',
+    'except Exception as error:',
+    '    print(json.dumps({"error": repr(error)[:200]}))',
+    'PY',
+  ].join('\n').replace('$ROUTE', route).replace('$PAYLOAD', payload)
+  const output = await sshRun(destination, script, { timeoutMs: 20_000 })
+  const text = output.trim().split('\n').at(-1) ?? ''
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { error: `unparseable answer: ${redact(text).slice(0, 200)}` }
+  }
+}

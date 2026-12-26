@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import { apply } from '../../src/index.ts'
 import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 
 async function mounted(children = false) {
@@ -127,7 +125,7 @@ describe('mirror Agent integration', () => {
     } finally { gate.resolve(); await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('awaits child scope teardown before archiving and forgetting a remote subagent', async () => {
+  it('awaits child scope teardown before deleting a remote subagent shadow', async () => {
     const test = await mounted(true)
     const gate = deferred()
     const disposing = deferred()
@@ -142,8 +140,9 @@ describe('mirror Agent integration', () => {
       assert.equal(test.archived.includes(child.sessionId), false)
       gate.resolve()
       await job
-      assert.equal(test.archived.includes(child.sessionId), true)
+      assert.equal(test.archived.includes(child.sessionId), false, 'a removed shadow is deleted, not locally archived')
       assert.equal(test.liveAgents.has(child.sessionId), false)
+      assert.equal(test.service.mirrorRecords().some(record => record.remoteSessionId === child.sessionId), false)
     } finally { gate.resolve(); await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
@@ -178,33 +177,6 @@ describe('mirror Agent integration', () => {
       assert.equal(titles.length, 1)
       assert.equal((titles[0]?.data as { title?: unknown }).title, 'Renamed on the remote')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('installs persisted-mirror ownership before the plugin entry awaits host startup', async () => {
-    const test = harness()
-    test.ctx.provide('connection', { fetch: { register: () => async () => {} } } as never)
-    test.ctx.provide('credentials', { resolve: async () => undefined } as never)
-    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 2, sessions: {
-      'host:remote': { hostId: 'host', remoteSessionId: 'remote', localSessionId: 'persisted-mirror' },
-    }, workspaces: {}, testHidden: [] }))
-    const starting = apply(test.ctx, { stateDir: test.stateDir, mirrorRemote: false, autoProvision: false, copyModelKey: false })
-    try {
-      await assert.rejects(test.ctx.serial('agent/created' as never, { agent: { id: 'persisted-mirror' } } as never), /remote mirror/i)
-      await starting
-    } finally { await starting; await test.ctx.fiber.dispose() }
-  })
-
-  it('blocks native resume for a persisted mirror from the beginning of startup', async () => {
-    const test = harness()
-    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 2, sessions: {
-      'host:remote': { hostId: 'host', remoteSessionId: 'remote', localSessionId: 'persisted-mirror' },
-    }, workspaces: {}, testHidden: [] }))
-    const starting = test.service.start()
-    try {
-      await assert.rejects(test.ctx.serial('agent/created' as never, { agent: { id: 'persisted-mirror' } } as never), /remote mirror/i)
-      await starting
-      await test.ctx.serial('agent/created' as never, { agent: { id: 'ordinary-local' } } as never)
-    } finally { await starting; await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
   it('dispatches a question as soon as the mirror is mounted, without a visibility report', async () => {
@@ -255,228 +227,23 @@ describe('mirror Agent integration', () => {
   })
 })
 
-describe('mirror record pruning', () => {
-  it('drops a record whose local Session is gone and whose remote is gone', async () => {
-    const test = harness()
-    const second = { ...parent, sessionId: 'session-parent-2' }
-    test.setRemote([parent, second])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    test.setSnapshot(second.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      assert.equal(before.length, 2, 'both mirrored sessions must register')
-      const doomed = before.find(entry => entry.remoteSessionId === second.sessionId)
-      assert.ok(doomed !== undefined)
-      const kept = before.find(entry => entry.remoteSessionId === parent.sessionId)
-      assert.ok(kept !== undefined)
-      for (const entry of before) {
-        await mkdir(join(test.dshHome, 'sessions', 'bucket', entry.localSessionId), { recursive: true })
-      }
-
-      // The record becomes permanently detached only when the local Session is
-      // gone from both memory AND its persisted directory, AND the remote no
-      // longer reports it; a remote that still lists the Session is
-      // legitimately re-mirrored on the next sync.
-      test.sessions.delete(doomed.localSessionId)
-      await rm(join(test.dshHome, 'sessions', 'bucket', doomed.localSessionId), { recursive: true, force: true })
-      test.setRemote([parent])
-      await test.service.sync()
-
-      const after = Object.values((await test.state()).sessions)
-      assert.equal(after.length, 1, 'the permanently detached record must be dropped')
-      assert.equal(
-        after[0]?.remoteSessionId,
-        parent.sessionId,
-        'the surviving Session must keep its record',
-      )
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('keeps a record whose local Session still exists', async () => {
+describe('mirror record lifetime', () => {
+  it('keeps a live shadow\'s local id across syncs', async () => {
     const test = harness()
     test.setRemote([parent])
     test.setSnapshot(parent.sessionId, parentSnapshot([]))
     await test.service.start()
     await test.service.sync()
     try {
-      const before = Object.values((await test.state()).sessions)
+      const before = test.service.mirrorRecords()
       assert.equal(before.length, 1)
-
       await test.service.sync()
-      const after = Object.values((await test.state()).sessions)
-      assert.equal(after.length, 1, 'a live Session must keep its mirror record across syncs')
+      const after = test.service.mirrorRecords()
+      assert.equal(after.length, 1, 'a live shadow keeps its record across syncs')
       assert.equal(after[0]?.localSessionId, before[0]?.localSessionId)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
-
-  it('rebuilds a cold mapping under a fresh id when its persisted Session still occupies the old id', async () => {
-    const test = harness()
-    const second = { ...parent, sessionId: 'session-parent-2' }
-    test.setRemote([parent, second])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    test.setSnapshot(second.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
-      const hot = before.find(entry => entry.remoteSessionId === parent.sessionId)
-      assert.ok(cold !== undefined && hot !== undefined)
-      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(cold.localSessionId))
-      assert.ok(owner !== undefined)
-      // Only one local Session is hydrated; the other exists only as a persisted
-      // directory below this test's private DSH home.
-      test.sessions.delete(cold.localSessionId)
-      await test.service.dispose()
-      await mkdir(join(test.dshHome, 'sessions', 'bucket', cold.localSessionId), { recursive: true })
-      const reopened = test.newService()
-      await reopened.start()
-      try {
-        const after = Object.values((await test.state()).sessions)
-        assert.equal(after.length, 2, 'a memory miss is not proof the persisted Session was deleted')
-        const remapped = after.find(entry => entry.remoteSessionId === cold.remoteSessionId)
-        assert.ok(remapped !== undefined)
-        assert.notEqual(
-          remapped.localSessionId,
-          cold.localSessionId,
-          'DSH would refuse to create a second Session under the persisted id',
-        )
-        assert.ok(reopened.mirrorFor(remapped.localSessionId) !== undefined, 'the rebuilt mirror is mounted under its new id')
-        assert.equal(reopened.mirrorFor(cold.localSessionId), undefined, 'the occupied id is not mapped to the rebuilt mirror')
-        assert.ok(test.archivedSessionIds.includes(cold.localSessionId), 'only the old local projection is archived')
-        assert.equal(owner.sessionIds.includes(cold.localSessionId), false, 'the old projection leaves workspace accounting')
-        assert.equal(
-          after.find(entry => entry.remoteSessionId === hot.remoteSessionId)?.localSessionId,
-          hot.localSessionId,
-        )
-      } finally { await reopened.dispose() }
-    } finally { await test.ctx.fiber.dispose() }
-  })
-
-  it('detaches the retired projection when the registry refuses to archive its old id', async () => {
-    const test = harness()
-    const second = { ...parent, sessionId: 'session-parent-2' }
-    test.setRemote([parent, second])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    test.setSnapshot(second.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
-      assert.ok(cold !== undefined)
-      const coldId = cold.localSessionId
-      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(coldId))
-      assert.ok(owner !== undefined, 'the cold mirror starts as a member of its local workspace')
-      test.sessions.delete(coldId)
-      await test.service.dispose()
-      const artifact = join(test.dshHome, 'sessions', 'bucket', coldId)
-      await mkdir(artifact, { recursive: true })
-      // Real DSH can reject an old projection its session index no longer knows.
-      test.setArchiveFailure(id => id === coldId ? new Error('WorkspaceUnknownSessionError: archive') : undefined)
-      const reopened = test.newService()
-      await reopened.start()
-      try {
-        const after = Object.values((await test.state()).sessions)
-        const remapped = after.find(entry => entry.remoteSessionId === second.sessionId)
-        assert.ok(remapped !== undefined)
-        assert.notEqual(remapped.localSessionId, coldId, 'the occupied id is replaced')
-        assert.ok(reopened.mirrorFor(remapped.localSessionId) !== undefined, 'the fresh mirror is mounted')
-        assert.equal(test.archivedSessionIds.includes(coldId), false, 'the registry never archived the old id')
-        assert.equal(owner.sessionIds.includes(coldId), false, 'the unfiled old projection is detached from its workspace')
-        assert.equal(statSync(artifact).isDirectory(), true, 'the old artifact is preserved, not deleted')
-        assert.ok(
-          test.warnings.some(line => line.includes('could not archive stale mirror projection') && line.includes(coldId)),
-          'the fallback is reported at warn rather than hidden at debug',
-        )
-      } finally { await reopened.dispose() }
-    } finally { await test.ctx.fiber.dispose() }
-  })
-
-  it('retires the old projection even when mounting the reseeded mirror fails afterwards', async () => {
-    const test = harness()
-    const second = { ...parent, sessionId: 'session-parent-2' }
-    test.setRemote([parent, second])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    test.setSnapshot(second.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      const cold = before.find(entry => entry.remoteSessionId === second.sessionId)
-      assert.ok(cold !== undefined)
-      const coldId = cold.localSessionId
-      const owner = [...test.workspaces.values()].find(workspace => workspace.sessionIds.includes(coldId))
-      assert.ok(owner !== undefined)
-      test.sessions.delete(coldId)
-      await test.service.dispose()
-      await mkdir(join(test.dshHome, 'sessions', 'bucket', coldId), { recursive: true })
-      test.setFailEnter(true)
-      const reopened = test.newService()
-      await reopened.start()
-      try {
-        assert.equal(owner.sessionIds.includes(coldId), false, 'the replaced id left accounting before mounting')
-        assert.ok(test.archivedSessionIds.includes(coldId), 'the old projection is also archived')
-        const remapped = reopened.localSessionId('host-test', second.sessionId)
-        assert.ok(remapped !== undefined && remapped !== coldId, 'the in-memory mapping points at the fresh id')
-      } finally { await reopened.dispose() }
-    } finally { await test.ctx.fiber.dispose() }
-  })
-
-  it('keeps mappings when the persisted archive cannot be read', async () => {
-    const test = harness()
-    test.setRemote([parent])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      const record = before[0]
-      assert.ok(record !== undefined)
-      await test.service.dispose()
-      test.sessions.delete(record.localSessionId)
-      // A file where the `sessions` directory should be makes enumeration fail.
-      await rm(test.dshHome, { recursive: true, force: true })
-      await mkdir(test.dshHome, { recursive: true })
-      await writeFile(join(test.dshHome, 'sessions'), 'not a directory')
-      const reopened = test.newService()
-      await reopened.start()
-      try {
-        const after = Object.values((await test.state()).sessions)
-        assert.equal(after.length, 1, 'an unreadable archive is no evidence of deletion')
-        assert.equal(after[0]?.localSessionId, record.localSessionId)
-      } finally { await reopened.dispose() }
-    } finally { await test.ctx.fiber.dispose() }
-  })
-
-  it('drops a mapping whose local Session is gone from both memory and the persisted archive', async () => {
-    const test = harness()
-    const second = { ...parent, sessionId: 'session-parent-2' }
-    test.setRemote([parent, second])
-    test.setSnapshot(parent.sessionId, parentSnapshot([]))
-    test.setSnapshot(second.sessionId, parentSnapshot([]))
-    await test.service.start()
-    await test.service.sync()
-    try {
-      const before = Object.values((await test.state()).sessions)
-      const doomed = before.find(entry => entry.remoteSessionId === second.sessionId)
-      assert.ok(doomed !== undefined)
-      for (const entry of before) {
-        await mkdir(join(test.dshHome, 'sessions', 'bucket', entry.localSessionId), { recursive: true })
-      }
-      test.sessions.delete(doomed.localSessionId)
-      await rm(join(test.dshHome, 'sessions', 'bucket', doomed.localSessionId), { recursive: true, force: true })
-      test.setRemote([parent])
-      await test.service.sync()
-      const after = Object.values((await test.state()).sessions)
-      assert.equal(after.length, 1)
-      assert.equal(after[0]?.remoteSessionId, parent.sessionId)
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
 })
-
 describe('mirror lookup', () => {
   it('resolves a mirrored Session and rejects an unknown one', async () => {
     const test = harness()
@@ -553,7 +320,8 @@ describe('mirror subagent sessions', () => {
       await test.service.sync()
       const records = Object.values((await test.state()).sessions)
       assert.equal(records.some(record => record.remoteSessionId === 'child-1'), false)
-      assert.ok(test.archived.includes('child-1'))
+      assert.equal(test.archived.includes('child-1'), false, 'a pruned child is deleted, not locally archived')
+      assert.equal(test.sessions.has('child-1'), false)
       // The parent mirror itself is never pruned by the subagent cleanup.
       assert.ok(records.some(record => record.remoteSessionId === 'session-parent'))
     } finally {

@@ -250,10 +250,8 @@ export type RemoteArchiveOutcome =
  * `isLocalOnly*` pair keeps the plugin's own bookkeeping from waking the remote.
  */
 export interface ArchivePort {
-  /** Archive the remote Session behind one local mirror, and stop its mirror. */
+  /** Archive the remote Session behind one shadow, then delete the shadow. */
   archiveRemoteFor(localSessionId: string): Promise<RemoteArchiveOutcome>
-  /** Unarchive the remote Session behind one local mirror. */
-  unarchiveRemoteFor(localSessionId: string): Promise<void>
   /**
    * Whether this host can archive on behalf of a mirrored Session, and if not, why.
    *
@@ -261,12 +259,6 @@ export interface ArchivePort {
    * the capability pair answers `unsupported`.
    */
   archiveSupport(hostId: string): ArchiveSupport
-  /** Whether an archive of this Session in flight is the plugin's own bookkeeping. */
-  isLocalOnlyArchive(localSessionId: string): boolean
-  /** Whether an unarchive of this Session in flight is the plugin's own bookkeeping. */
-  isLocalOnlyUnarchive(localSessionId: string): boolean
-  /** Re-mount one mirror after its remote Session was restored. */
-  remountMirror(localSessionId: string): Promise<boolean>
   /** Rename the remote Session behind one local mirror. */
   renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }>
 }
@@ -411,6 +403,8 @@ export interface ForwardingPort {
 export interface WorkspaceMirrorPort {
   /** Reconcile one host immediately, on request. */
   syncHostNow(hostId: string): Promise<SyncHostResult>
+  /** Rebuild one workspace mirror locally from the remote, without writing to the host. */
+  restoreWorkspaceMirror(hostId: string, remoteWorkspaceId: string): Promise<SyncHostResult>
   /** Active mirrored workspaces with the titles shown in the local sidebar. */
   mirroredWorkspaces(): Array<{ id: string; hostId: string; title: string }>
   /** How one remote workspace stands against the local mirror. */

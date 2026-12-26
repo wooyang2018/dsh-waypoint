@@ -83,10 +83,12 @@ describe('local remote-workspace removal', () => {
       await f.add(f.host.id, replacement)
       assert.equal(f.rows.size, 1)
       assert.equal([...f.rows.values()][0]!.path, anchor)
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, localId, 'restore mirror seeds a fresh shadow, not the deleted one')
       const state = await f.state()
       assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`], undefined)
-      assert.equal(state.workspaces[`${f.host.id}:${replacement.workspaceId}`].removed, false)
+      assert.equal(state.workspaces[`${f.host.id}:${replacement.workspaceId}`]!.removed, false)
     } finally { await f.close() }
   })
 
@@ -100,8 +102,8 @@ describe('local remote-workspace removal', () => {
       const native = await f.registry.create('/srv/native-local', 'local')
       const otherId = f.service.localWorkspaceId(f.hostB.id, f.workspace.workspaceId)!
       await f.registry.delete(id)
-      const archiveDeadline = Date.now() + 2_000
-      while (f.effects.archives === 0 && Date.now() < archiveDeadline) {
+      const deleteDeadline = Date.now() + 2_000
+      while (f.sessions.has(localId) && Date.now() < deleteDeadline) {
         await new Promise<void>(done => setTimeout(done, 5))
       }
       assert.equal(f.effects.aborts, 2)
@@ -118,22 +120,21 @@ describe('local remote-workspace removal', () => {
       await Promise.resolve()
       assert.equal(f.effects.cancellations, 0)
       assert.equal(f.effects.prompts, 0)
-      assert.equal(f.effects.archives > 0, true)
-      assert.equal(f.sessions.has(localId), true)
+      assert.equal(f.effects.archives, 0, 'a locally removed workspace deletes shadows, never archives them')
+      assert.equal(f.sessions.has(localId), false)
       await f.service.dispose()
       const state = await f.state()
-      assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`].removed, true)
+      assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`]!.removed, true)
     } finally { await f.close() }
   })
 
-  it('persists removal across restart and explicit re-add reuses history and replays the completed suffix', async () => {
+  it('persists a local removal across restart and explicit re-add rebuilds from the remote', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     try {
       await f.service.start()
       const id = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
-      const session = f.sessions.get(localId)!
       const staleAgent = f.agents.get(localId)!
       await f.registry.delete(id)
       const snapshot = f.snapshots.get('remote-session')!
@@ -144,23 +145,25 @@ describe('local remote-workspace removal', () => {
         createdAt: '2026-01-01T00:00:00.000Z', live: false, eventCount: 2 }])
       await f.restart()
       assert.equal(f.rows.size, 0)
-      const reads = f.effects.snapshots
       await f.service.sync()
-      assert.equal(f.effects.snapshots, reads)
+      assert.equal(f.rows.size, 0, 'a local tombstone survives restart and blocks discovery')
       await f.add()
       assert.equal(f.rows.size, 1)
-      assert.equal(f.effects.unarchives > 0, true)
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
+      assert.equal(f.effects.unarchives, 0, 'restore never touches DSH archive state')
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, localId)
       assert.equal(f.sessions.size, 1)
-      assert.deepEqual(session.snapshotEvents().map(event => event.type), ['turn/start', 'turn/end'])
-      assert.equal(f.agents.has(localId), true)
+      assert.equal(f.agents.has(fresh), true)
+      assert.equal(f.agents.has(localId), false)
+      assert.equal(f.sessions.has(localId), false)
       staleAgent.cancel()
       staleAgent.send({ content: [{ type: 'text', text: 'stale' }] })
       await Promise.resolve()
       assert.equal(f.effects.cancellations, 0)
       assert.equal(f.effects.prompts, 0)
       await f.service.sync()
-      assert.equal(session.seq, 2, 'catalog reconciliation must not replay the suffix twice')
+      assert.equal(f.sessions.get(fresh)?.seq, 2, 'catalog reconciliation must not replay the suffix twice')
     } finally { await f.close() }
   })
 
@@ -237,7 +240,9 @@ describe('local remote-workspace removal', () => {
       assert.equal(f.agents.size, 0)
       await f.restart()
       await f.add()
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, localId, 'the rebuilt mirror gets a fresh identity')
       assert.equal(f.sessions.size, 1)
     } finally { gate.resolve(); await f.close() }
   })
@@ -281,24 +286,23 @@ describe('local remote-workspace removal', () => {
       events: [{ seq: 0, type: 'subagent/descriptor', time: 0, data: { version: 3 } }], cursor: 1 })
     try {
       await f.service.start()
-      // No local workspace row is invented for the unattributed Session: it
-      // appears in the sidebar's Ungrouped bucket and owns only an ungrouped home.
+      // An unattributed Session is not mirrored: there is no ungrouped home.
       assert.equal(f.rows.size, 0)
-      const localId = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(localId !== undefined)
-      assert.ok(Object.values((await f.state()).workspaces).some(record => (record as { kind?: string }).kind === 'ungrouped'))
-      // The host now attributes it and registers the workspace: the same local
-      // projection moves under the host's own row rather than being duplicated.
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.deepEqual(Object.keys((await f.state()).workspaces), [])
+      // The host now attributes it and registers the workspace: a fresh shadow
+      // appears under the host's own row.
       f.setWorkspaces([f.workspace])
       f.setCatalog([{ ...parent, workspaceId: f.workspace.workspaceId }, child])
       await f.service.sync()
       assert.equal(f.rows.size, 1)
-      const localIds = [...f.sessions.keys()]
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localId !== undefined)
+      const localIds = [...f.sessions.keys()].sort()
       assert.equal(f.agents.size, 2)
       assert.equal(f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId), [...f.rows.keys()][0])
       await f.service.sync()
-      assert.deepEqual([...f.sessions.keys()], localIds, 'a second pass does not duplicate history')
+      assert.deepEqual([...f.sessions.keys()].sort(), localIds, 'a second pass does not duplicate history')
     } finally { await f.close() }
   })
 
@@ -453,11 +457,8 @@ describe('a host removed from the registry', () => {
         undefined,
         'and its local row is gone, so the sidebar stops drawing it',
       )
-      assert.equal(
-        f.archivedSessionIds.includes(localSessionId),
-        true,
-        'the Session is archived rather than deleted: the transcript is still the user\'s',
-      )
+      assert.equal(f.archivedSessionIds.includes(localSessionId), false, 'the shadow is deleted, not locally archived')
+      assert.equal(f.sessions.has(localSessionId), false)
       assert.equal(
         f.registry.get(localWorkspaceId as never),
         undefined,
@@ -526,11 +527,11 @@ describe('a removal an offline delete left behind', () => {
       f.host.phase = 'connected'
       await f.service.sync()
       const deadline = Date.now() + 2_000
-      while (f.effects.archives === 0 && Date.now() < deadline) {
+      while (f.sessions.has(localId) && Date.now() < deadline) {
         await new Promise<void>(done => setTimeout(done, 5))
       }
-      assert.equal(f.effects.archives > 0, true, 'the reconciliation pass retires the workspace')
-      assert.equal(f.archivedSessionIds.includes(localId), true, 'and archives its mirror')
+      assert.equal(f.sessions.has(localId), false, 'the reconciliation pass retires the workspace and deletes its shadow')
+      assert.equal(f.archivedSessionIds.includes(localId), false, 'and never locally archives it')
     } finally { await f.close() }
   })
 })

@@ -57,47 +57,52 @@ async function restartWith(test: Fixture, damage: (raw: string) => string): Prom
 }
 
 describe('a mirror record of another version is discarded', () => {
-  it('archives the record and sidecar, then seeds fresh local identities in the current format', async () => {
+  it('archives the record, removes old projections, and mirrors fresh from the current format', async () => {
     const test = await mounted()
     try {
-      const before = await readRecord(test)
-      const oldEntry = Object.entries(before.sessions)[0]
-      assert.ok(oldEntry !== undefined)
-      const [oldKey, oldRecord] = oldEntry
-      const oldId = oldRecord.localSessionId
+      const first = test.service.mirrorRecords()[0]
+      assert.ok(first !== undefined)
+      const oldId = first.localSessionId
+      const durable = JSON.parse(await recordBytes(test)) as Record<string, unknown>
       await test.service.dispose()
-      const oldBytes = (await recordBytes(test)).replace(/"version":\s*2/u, '"version": 1')
-      await writeFile(join(test.stateDir, 'mirrors.json'), oldBytes)
-      await writeFile(join(test.stateDir, 'mirror-windows.json'), '{"version":1,"windows":{"old":[[0,1]]}}\n')
-      await mkdir(join(test.dshHome, 'sessions', 'bucket', oldId), { recursive: true })
+      const old = JSON.stringify({
+        version: 2,
+        sessions: {
+          [`${HOST_ID}:${parent.sessionId}`]: {
+            hostId: HOST_ID,
+            remoteSessionId: parent.sessionId,
+            localSessionId: oldId,
+            anchor: first.anchor,
+            lastSeq: 1,
+            localSeqAtLastSeq: 1,
+            updatedAt: '2026-12-24T00:00:00.000Z',
+          },
+        },
+        workspaces: durable.workspaces,
+        testHidden: [],
+      }, null, 2) + '\n'
+      await writeFile(join(test.stateDir, 'mirrors.json'), old)
+      const artifact = join(test.dshHome, 'sessions', 'bucket', oldId)
+      await mkdir(artifact, { recursive: true })
 
       const second = test.newService()
       await second.start()
       try {
-        const discardedRoot = join(test.stateDir, 'discarded')
-        const archives = await readdir(discardedRoot)
-        assert.equal(archives.length, 1)
-        const archive = join(discardedRoot, archives[0]!)
-        assert.equal(await readFile(join(archive, 'mirrors.json'), 'utf8'), oldBytes)
-        assert.equal(await readFile(join(archive, 'mirror-windows.json'), 'utf8'), '{"version":1,"windows":{"old":[[0,1]]}}\n')
-        assert.ok(await recordBytes(test))
-        assert.ok(
-          test.warnings.some(line => line.includes('moved the mirror record of version') && line.includes(' 1 ') && line.includes(archive)),
-          `the archive is named: ${test.warnings.join(' | ')}`,
-        )
-        const after = await readRecord(test)
-        assert.equal(after.version, 2)
-        const fresh = after.sessions[oldKey]
+        const archived = join(test.stateDir, 'discarded', (await readdir(join(test.stateDir, 'discarded')))[0]!)
+        assert.equal(await readFile(join(archived, 'mirrors.json'), 'utf8'), old)
+        assert.ok(test.warnings.some(line => line.includes('moved the mirror record of version') && line.includes(' 2 ')))
+        const after = await readRecord(test) as unknown as Record<string, unknown>
+        assert.equal(after.version, 3)
+        assert.equal('sessions' in after, false, 'shadows are not part of the durable record')
+        const fresh = second.mirrorRecords()[0]
         assert.ok(fresh !== undefined)
-        assert.notEqual(fresh.localSessionId, oldId, 'a fresh local identity is generated for the new mapping')
-        assert.equal('remoteWorkspaceId' in fresh, false, 'the record is written in the current shape')
+        assert.notEqual(fresh.localSessionId, oldId, 'a fresh local identity is generated')
         assert.equal(second.localSessionId(HOST_ID, parent.sessionId), fresh.localSessionId)
-        assert.equal(test.archivedSessionIds.includes(oldId), true, 'the old projection is hidden locally, not offered as a native Session')
+        assert.equal(test.archivedSessionIds.includes(oldId), false, 'old shadows are deleted, never locally archived')
+        await assert.rejects(readFile(artifact, 'utf8'))
         await second.sync()
-        const again = await readRecord(test)
-        assert.equal(again.version, 2)
-        assert.equal(again.sessions[oldKey]?.localSessionId, fresh.localSessionId)
-        assert.equal((await readdir(discardedRoot)).length, 1, 'a matching record is never archived or discarded again')
+        assert.equal(second.mirrorRecords()[0]?.localSessionId, fresh.localSessionId)
+        assert.equal((await readdir(join(test.stateDir, 'discarded'))).length, 1, 'a current record is not discarded again')
       } finally {
         await second.dispose()
       }
@@ -117,10 +122,8 @@ describe('a mirror record of another version is discarded', () => {
         const archives = await readdir(join(test.stateDir, 'discarded'))
         assert.equal(archives.length, 1)
         assert.equal(await readFile(join(test.stateDir, 'discarded', archives[0]!, 'mirrors.json'), 'utf8'), future)
-        const after = await readRecord(test)
-        assert.equal(after.version, 2)
-        assert.ok(Object.values(after.sessions).every(record => record.localSessionId !== 'session-old'))
-        assert.ok(test.sessions.get('session-old' as never) === undefined)
+        assert.equal((await readRecord(test)).version, 3)
+        assert.ok(second.mirrorRecords().every(record => record.localSessionId !== 'session-old'))
       } finally {
         await second.dispose()
       }
@@ -131,21 +134,16 @@ describe('a mirror record of another version is discarded', () => {
     const test = await mounted()
     try {
       await test.service.dispose()
-      const old = (await recordBytes(test)).replace(/"version":\s*2/u, '"version": 1')
+      const old = (await recordBytes(test)).replace(/"version":\s*3/u, '"version": 2')
       await writeFile(join(test.stateDir, 'mirrors.json'), old)
-      // A file where the archive directory belongs makes the move fail before
-      // anything is renamed, on every platform.
       const blocked = join(test.stateDir, 'discarded')
       await rm(blocked, { recursive: true, force: true })
       await writeFile(blocked, 'occupied')
       const second = test.newService()
       await second.start()
       try {
-        assert.ok(
-          test.warnings.some(line => line.includes('could not move the record of version') && line.includes(' 1 ')),
-          `the failed archive is named: ${test.warnings.join(' | ')}`,
-        )
-        assert.equal(second.localSessionId(HOST_ID, parent.sessionId), undefined, 'nothing may be seeded over an unarchived record')
+        assert.ok(test.warnings.some(line => line.includes('could not move the record of version') && line.includes(' 2 ')))
+        assert.equal(second.localSessionId(HOST_ID, parent.sessionId), undefined)
         await assert.rejects(second.syncHostNow(HOST_ID))
       } finally {
         await second.dispose()
@@ -153,7 +151,6 @@ describe('a mirror record of another version is discarded', () => {
     } finally { await test.ctx.fiber.dispose() }
   })
 })
-
 describe('a mirror record this build cannot use', () => {
   it('refuses to re-map every Session over unparseable JSON and never overwrites it on disposal', async () => {
     const test = await mounted()
@@ -178,10 +175,9 @@ describe('a mirror record this build cannot use', () => {
   it('treats a current-version record with a broken shape as damage, not as an old cache', async () => {
     const test = await mounted()
     try {
-      await restartWith(test, raw => { const parsed = JSON.parse(raw) as Record<string, unknown>; parsed.sessions = []; return JSON.stringify(parsed) })
+      await restartWith(test, raw => { const parsed = JSON.parse(raw) as Record<string, unknown>; parsed.workspaces = []; return JSON.stringify(parsed) })
       const before = await recordBytes(test)
-      const windowsBefore = await readFile(join(test.stateDir, 'mirror-windows.json'), 'utf8').catch(() => undefined)
-      assert.deepEqual((JSON.parse(before) as { sessions: unknown }).sessions, [], 'the fixture replaced the session table with an invalid shape')
+      assert.deepEqual((JSON.parse(before) as { workspaces: unknown }).workspaces, [], 'the fixture replaced the workspace table with an invalid shape')
       const second = test.newService()
       await second.start()
       try {
@@ -195,11 +191,6 @@ describe('a mirror record this build cannot use', () => {
         await second.dispose()
       }
       assert.equal(await recordBytes(test), before)
-      assert.equal(
-        await readFile(join(test.stateDir, 'mirror-windows.json'), 'utf8').catch(() => undefined),
-        windowsBefore,
-        'the sidecar is not rewritten either',
-      )
     } finally { await test.ctx.fiber.dispose() }
   })
 

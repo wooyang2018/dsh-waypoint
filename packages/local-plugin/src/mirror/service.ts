@@ -32,8 +32,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { basename, join, relative, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
@@ -81,7 +81,6 @@ import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { MirrorReplayWindows } from './replay-windows.ts'
-import { restoreReplayMapping, type RestoredReplayMapping } from './replay-restore.ts'
 import { ClientClaimState } from './client-claim.ts'
 import { markPlaced, spanInsideWindow } from './event-projector.ts'
 import {
@@ -193,7 +192,7 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seed
  * The re-exports this file carried while those three still pointed here are gone.
  */
 
-const MIRROR_VERSION = 2
+const MIRROR_VERSION = 3
 
 /**
  * Longest a mirror waits between polls after repeated failures.
@@ -245,16 +244,6 @@ const NOT_FOUND_STOP_STREAK = 2
  */
 const MIRROR_PASS_CONCURRENCY = 4
 
-/**
- * How long the "archived on the host" notice stays quiet after one showing.
- *
- * The open heartbeat repeats every 500 ms, so the notice is keyed by Session and
- * shown once per window instead of on every claim. Long enough not to nag while a
- * user reads the conversation they just opened, short enough that reopening the
- * Session later says why a prompt is refused.
- */
-const ARCHIVED_NOTICE_COOLDOWN_MS = 5 * 60_000
-
 /** Local placement for one mirror; a subagent child shares its parent's anchor. */
 interface MirrorTarget {
   /** Workspace row a top-level mirror attaches to; a subagent child stays unattached. */
@@ -279,13 +268,11 @@ function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | und
   const parsed = raw as Partial<MirrorState>
   if (
     parsed.version !== MIRROR_VERSION
-    || typeof parsed.sessions !== 'object' || parsed.sessions === null || Array.isArray(parsed.sessions)
     || typeof parsed.workspaces !== 'object' || parsed.workspaces === null || Array.isArray(parsed.workspaces)
   ) {
     return undefined
   }
   return {
-    sessions: parsed.sessions,
     workspaces: parsed.workspaces,
     testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
   }
@@ -300,7 +287,6 @@ function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | und
  */
 interface SyncPassStats {
   removedWorkspaces: number
-  archivedSessions: number
   hiddenWorkspaces: number
 }
 
@@ -526,22 +512,6 @@ function hostNotConnectedError(): LocalError {
   return new LocalError('host/not-connected', 'the host is not connected', {
     retryable: false,
     ui: { key: 'error.hostNotConnected' },
-  })
-}
-
-/**
- * The refusal for prompting a mirror whose remote Session is archived.
- *
- * Two call sites, both pre-flight guards: the Agent's own path and the queue's.
- * The host rejects it as well, but only after this side has shown an optimistic
- * bubble, which is the reason it is checked here at all.
- *
- * @returns the error to throw.
- */
-function remoteArchivedError(): LocalError {
-  return new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
-    retryable: false,
-    ui: { key: 'error.remoteSessionArchived' },
   })
 }
 
@@ -1045,6 +1015,10 @@ export class RemoteMirrorService {
       }
       throw error
     }
+    // Deleting a shadow means detaching its live Session from the store, which
+    // is the only public removal DSH offers. Keep the disposer next to the
+    // façade registration so the delete path can reach it.
+    this.#sessionDetachers.set(String(id), created.detach)
     return { session, detach: created.detach }
   }
 
@@ -1156,9 +1130,9 @@ export class RemoteMirrorService {
    * pre-load object. That bug would be silent — writes would land in a document
    * nothing saves.
    */
-  get #sessionRows(): Record<string, MirrorRecord> { return this.#state.sessions }
+  get #sessionRows(): Record<string, MirrorRecord> { return this.#sessionTable }
   /** Replace the session table wholesale; pruning drops many rows at once. */
-  set #sessionRows(rows: Record<string, MirrorRecord>) { this.#state.sessions = rows }
+  set #sessionRows(rows: Record<string, MirrorRecord>) { this.#sessionTable = rows }
   get #workspaceRows(): Record<string, WorkspaceRecord> { return this.#state.workspaces }
   /** Replace the workspace table wholesale, for the same reason. */
   set #workspaceRows(rows: Record<string, WorkspaceRecord>) { this.#state.workspaces = rows }
@@ -1244,7 +1218,14 @@ export class RemoteMirrorService {
   readonly #recordWriter: MirrorRecordWriter
   /** DSH home whose persisted Sessions are evidence; absent means resolve it from the environment. */
   readonly #dshHome: string | undefined
-  #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
+  #state: MirrorState = { version: MIRROR_VERSION, workspaces: {}, testHidden: [] }
+  /**
+   * Mirrored Sessions are ephemeral projections. Their identity, replay
+   * position and parent links live only for this process and are rebuilt from
+   * the remote snapshot on the next start; `mirrors.json` stores only
+   * workspace bindings.
+   */
+  #sessionTable: Record<string, MirrorRecord> = {}
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
   /**
@@ -1278,6 +1259,13 @@ export class RemoteMirrorService {
    */
   readonly #claims: ClientClaimState
   #registrations = new Map<string, () => Promise<void>>()
+  /**
+   * The session-store detach disposers returned by `sessions.enter()` for every
+   * shadow Session (materialized mirror or draft). Calling one removes the
+   * Session from `ctx.sessions` and emits `session/disposed`; this is the
+   * delete half of a shadow's lifetime.
+   */
+  #sessionDetachers = new Map<string, () => void>()
   /** Question streams, waits, replay dedup and the cards they open and close. */
   readonly #questions: QuestionBridge
   /** Which host and workspace a path belongs to: layers 1–3 of the routing rule. */
@@ -1295,23 +1283,6 @@ export class RemoteMirrorService {
   readonly #projectionLocks = new Map<string, ProjectionLock>()
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
-  /**
-   * Session ids whose archive in flight is the plugin's own cleanup.
-   *
-   * Holds ids only for the duration of {@link #archive}. The host-side archive
-   * interposer reads it synchronously to keep internal cleanup from reaching
-   * the remote host, which no option on the registry call can express.
-   */
-  #localOnlyArchives = new Set<string>()
-  /**
-   * Session ids whose unarchive in flight is the plugin's own bookkeeping.
-   *
-   * The counterpart of {@link #localOnlyArchives}. Workspace restore runs an
-   * unarchive for every mirror in the re-added workspace; that is local
-   * reconciliation, not a user restoring one conversation, so it must not be
-   * forwarded to the remote host either.
-   */
-  #localOnlyUnarchives = new Set<string>()
   /**
    * Retirement work in flight, keyed by host and anchor.
    *
@@ -1333,13 +1304,6 @@ export class RemoteMirrorService {
    */
   #rosterPopulated = false
   #promotions = new Map<string, PromotionState>()
-  /**
-   * When each mirrored Session last showed its "archived on the host" notice.
-   *
-   * Memory-only: the cooldown only has to survive while the user is looking at
-   * the conversation, and recomputing after a restart is harmless.
-   */
-  #archivedNotices = new Map<string, number>()
   #blankInFlight = new Map<string, Promise<{ localSessionId: string }>>()
   /**
    * Mirrors whose `attachSession` already failed once.
@@ -1436,12 +1400,10 @@ export class RemoteMirrorService {
     this.#recordWriter = recordWriter
     this.#dshHome = dshHome
     this.#claims = new ClientClaimState({ clock })
-    // Both files and the replay tables between them. The service supplies which
-    // records exist and which runtimes are mounted; the owner decides the order.
+    // The durable record owns only workspace bindings; Session mappings are
+    // ephemeral and live in `#sessionTable` for this process.
     this.#replayWindows = new MirrorReplayWindows({
       stateDir: config.stateDir,
-      log: this.#log,
-      sessionKeys: () => Object.keys(this.#state.sessions),
     })
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` plus the two seams that default,
@@ -1609,41 +1571,37 @@ export class RemoteMirrorService {
     this.#selectionOff?.()
     this.#selectionOff = undefined
     this.#claims.dispose()
-    this.#archivedNotices.clear()
+    // A native workspace delete starts its retirement outside the sync chain;
+    // let it finish before the shadow teardown below so no write outlives dispose.
+    await Promise.allSettled([...this.#retirements.values()])
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
     for (const [sessionId, promotion] of unfinishedPromotions) {
       promotion.abandoned = true
-      await this.#archive(sessionId as SessionId)
+      await this.#deleteShadow(String(sessionId))
+      // The native draft that started the promotion is an ordinary local
+      // Session the DSH owns; releasing the plugin archives it natively.
+      await this.#workspaceRegistry.archiveSession(sessionId as SessionId, { stopActivity: true }).catch(error => {
+        this.#log.debug('dsh-waypoint: could not archive abandoned native draft %s: %s', String(sessionId), String(error))
+      })
       await this.#archiveAbandonedPromotion(promotion)
     }
-    for (const runtime of this.#runtimes.values()) {
-      this.#haltRuntime(runtime, false)
-    }
-    // Concurrent and bounded: one mirror whose cleanup is stuck must not add its
-    // deadline to every other mirror's, because this runs on the unmount path the
-    // user is waiting on. See `settle.ts` for why they cannot all be sequential.
-    const registrations = [...this.#registrations.values()]
-    this.#registrations.clear()
-    await settleAll(registrations)
+    // A shadow is an in-memory projection: on shutdown it is deleted locally,
+    // never archived, and the remote side is not called. A fresh start rebuilds
+    // every remote-active Session from its snapshot.
+    const shadowIds = new Set<string>([
+      ...[...this.#runtimes.keys()],
+      ...Object.values(this.#sessionRows).map(record => String(record.localSessionId)),
+      ...this.#pendingBlanks.keys(),
+    ])
+    await settleAll([...shadowIds].map(id => async () => { await this.#deleteShadow(id) }))
     this.#approvals.dispose()
     this.#questions.dispose()
     this.#runtimes.clear()
-    const pendingBlanks = [...this.#pendingBlanks.values()]
+    this.#registrations.clear()
+    this.#sessionDetachers.clear()
     this.#pendingBlanks.clear()
-    // Each draft archives itself; a draft that is both local and remote archives
-    // what it created on the host too. Run them together for the same reason as
-    // the registrations above — the remote half is an RPC per draft.
-    await settleAll(pendingBlanks.map(pending => async () => {
-      await this.#archive(pending.localSessionId as SessionId)
-      if (pending.remoteSessionId !== undefined) {
-        await this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
-      }
-    }))
     if (!this.#refuseRebuild) await this.#saveCritical()
-    // The record file is what recovery depends on; the tables are advisory and
-    // written through their own fail-soft queue, so they flush after it.
-    await this.#replayWindows.flush()
   }
 
   /** Reconcile connected hosts with the local workspace/session catalog. */
@@ -1703,7 +1661,7 @@ export class RemoteMirrorService {
       })
     }
     const before = this.#mirrorCounts(hostId)
-    const skipped: SyncPassStats = { removedWorkspaces: 0, archivedSessions: 0, hiddenWorkspaces: 0 }
+    const skipped: SyncPassStats = { removedWorkspaces: 0, hiddenWorkspaces: 0 }
     await this.#enqueueSync(async () => {
       // Read again inside the chain: the host may have dropped since the click.
       const current = this.#hosts.list().find(item => item.id === hostId)
@@ -1848,22 +1806,9 @@ export class RemoteMirrorService {
     return { workspaces, sessions }
   }
 
-  /**
-   * Drop mirror records whose local Session no longer exists.
-   *
-   * A record survives the local Session it points at: the workspace can be
-   * re-registered, or the Session deleted or archived elsewhere, and the comment
-   * on the unarchive path even assumes "the next sync will skip it". Skipping is
-   * not enough — the stale record keeps answering `mirrorFor()` for an id nobody
-   * holds, so the composer model menu resolves a host for a Session that is not
-   * there and every other lookup stays inconsistent with the sidebar.
-   *
-   * Records whose archive is still live are kept: an archived Session is a real
-   * Session, and the registry reports it.
-   */
+  /** Drop shadow records whose live Session has disappeared from DSH's store. */
   async #pruneDetachedSessions(): Promise<void> {
-    const entries = Object.entries(this.#sessionRows)
-    if (entries.length === 0) return
+    if (Object.keys(this.#sessionRows).length === 0) return
     let sessions: Context['sessions']
     try {
       sessions = this.#sessions
@@ -1871,79 +1816,10 @@ export class RemoteMirrorService {
       this.#log.warn('dsh-waypoint: skipping mirror-record pruning: %s', String(error))
       return
     }
-    // A miss in the live store only says the Session is not hydrated right now;
-    // it is not deletion. Check every missing record against the persisted
-    // Session archive before dropping its mapping, whether or not another
-    // mapping happens to be live in memory.
-    const live: Array<[string, MirrorRecord]> = []
-    const absent: Array<[string, MirrorRecord]> = []
-    for (const [ref, record] of entries) {
-      if (sessions.get(record.localSessionId as SessionId) !== undefined) live.push([ref, record])
-      else absent.push([ref, record])
-    }
-    if (absent.length === 0) return
-    const persisted = await this.#persistedSessionIdsOnDisk()
-    if (persisted === undefined) {
-      this.#log.warn(
-        'dsh-waypoint: keeping %d mirror record(s) whose local Session is not loaded; the persisted archive could not be read',
-        absent.length,
-      )
-      return
-    }
-    const survivors = [...live]
-    let keptCold = 0
-    for (const [ref, record] of absent) {
-      if (persisted.has(record.localSessionId)) {
-        survivors.push([ref, record])
-        keptCold += 1
-      }
-    }
-    const removed = entries.length - survivors.length
-    if (removed === 0) {
-      if (keptCold > 0) {
-        this.#log.debug(
-          'dsh-waypoint: kept %d mirror record(s) whose Session is persisted but not loaded',
-          keptCold,
-        )
-      }
-      return
-    }
-    this.#sessionRows = Object.fromEntries(survivors)
-    this.#replayWindows.retain(Object.keys(this.#sessionRows))
-    this.#log.warn(
-      'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
-      removed,
-    )
-    await this.#saveCritical()
-  }
-
-  /**
-   * The local Session ids that the persisted archive still holds.
-   *
-   * DSH keeps one directory per Session below its `sessions` root. An absent
-   * directory is the only durable evidence that a Session is gone; an unreadable
-   * archive has no evidence either way and returns `undefined` so callers keep
-   * every record.
-   * @returns the directory-named Session ids, or undefined when the archive cannot be enumerated.
-   */
-  async #persistedSessionIdsOnDisk(): Promise<Set<string> | undefined> {
-    const sessionsDir = join(this.#dshHome ?? resolveDshHome(), 'sessions')
-    try {
-      // One directory per canonical cwd, then one per Session: the depth is
-      // fixed by DSH's storage layout, and only the second level names Session ids.
-      const ids = new Set<string>()
-      for (const bucket of await readdir(sessionsDir, { withFileTypes: true })) {
-        if (!bucket.isDirectory()) continue
-        for (const entry of await readdir(join(sessionsDir, bucket.name), { withFileTypes: true })) {
-          if (entry.isDirectory()) ids.add(entry.name)
-        }
-      }
-      // An empty archive is not evidence that every mapped Session was deleted;
-      // DSH may simply not have materialized anything yet.
-      return ids.size === 0 ? undefined : ids
-    } catch {
-      return undefined
-    }
+    const gone = Object.values(this.#sessionRows)
+      .filter(record => sessions.get(record.localSessionId as SessionId) === undefined)
+      .map(record => String(record.localSessionId))
+    for (const id of gone) await this.#deleteShadow(id)
   }
 
   /**
@@ -2239,124 +2115,26 @@ export class RemoteMirrorService {
   }
 
   /**
-   * The Session the client last reported visible, so a switch can be told apart
-   * from the twice-a-second repeat of the same report.
-   */
-  #lastVisibleReported: string | undefined
-
-  /**
    * Record the local Session a client currently shows.
    *
    * The heartbeat that carries this is also the trigger for work that is waiting
-   * on something: it flushes requests queued before their mirror mounted, retries
-   * a mount that failed while its host was unreachable, and reports a host-side
-   * archive once. It never decides whether a human can be asked — a pending
-   * question or approval is published against its own Session.
+   * on something: it flushes requests queued before their mirror mounted, and
+   * resumes following a live mirror the user just opened. It never decides
+   * whether a human can be asked — a pending question or approval is published
+   * against its own Session.
    */
   reportVisibleSession(sessionId: string | undefined): void {
     this.#claims.report(sessionId)
-    if (sessionId === undefined) {
-      // Closing a Session clears the switch marker, so reopening it counts as a
-      // switch again: that is the retry path for a mirror whose mount failed
-      // while its host was unreachable. The marker lives here rather than in the
-      // table class because it gates the effects below, not the report itself.
-      this.#lastVisibleReported = undefined
-      return
-    }
-    const runtime = [...this.#runtimes.values()].find(item => item.record.localSessionId === sessionId)
+    if (sessionId === undefined) return
+    const runtime = this.#runtimes.get(sessionId)
     if (runtime !== undefined) {
       this.#approvals.flush(runtime.record)
       this.#questions.flush(runtime.record)
-    }
-    this.#remountOnVisible(sessionId)
-    this.#warnIfRemoteArchived(sessionId)
-  }
-
-  /**
-   * Tell the client once per window that the host archived this Session.
-   *
-   * The local row stays on purpose — its history is still the user's, and removing
-   * it because the remote archived the Session would discard a projection the
-   * remote never asked to be deleted. What must not stand is the silence: the
-   * host's `ArchivedSessionGate` refuses every model step, so without this the
-   * first sign of trouble is a prompt that appears to do nothing.
-   * @param localSessionId - Session the client just opened.
-   */
-  #warnIfRemoteArchived(localSessionId: string): void {
-    const record = this.#attribution.recordForSession(localSessionId)
-    if (record === undefined || record.remoteArchived !== true) return
-    const now = this.#clock.now()
-    const last = this.#archivedNotices.get(localSessionId)
-    if (last !== undefined && now - last < ARCHIVED_NOTICE_COOLDOWN_MS) return
-    this.#archivedNotices.set(localSessionId, now)
-    this.#queueNotice({
-      kind: 'remoteArchived',
-      localSessionId,
-      ui: { key: 'toast.remoteSessionArchived' },
-    })
-  }
-
-  /**
-   * Record which mirrored Sessions the host reports as archived.
-   *
-   * Persisted so a restart keeps the warning, and refreshed on every pass that can
-   * read the set: an unarchive on the host clears the flag on the next one. Only
-   * the flag is written, never a local archive — the remote's decision is shown
-   * here, not re-enacted, because the two sides can differ and the user's own
-   * archive is theirs to undo.
-   * @param hostId - host whose archive set this is.
-   * @param archived - remote Session ids the host currently archives.
-   */
-  async #applyRemoteArchiveSet(hostId: string, archived: ReadonlySet<string>): Promise<void> {
-    let changed = false
-    for (const record of Object.values(this.#sessionRows)) {
-      if (record.hostId !== hostId) continue
-      const next = archived.has(record.remoteSessionId)
-      if ((record.remoteArchived === true) === next) continue
-      if (next) record.remoteArchived = true
-      else delete record.remoteArchived
-      changed = true
-    }
-    if (changed) await this.#saveCritical()
-  }
-
-  /**
-   * Mount a mirror the client just switched to, if it has no façade.
-   *
-   * The open heartbeat is the one repair path outside `#syncHost`, and it exists
-   * because a sync pass is all-or-nothing per host: a Session that makes
-   * reconciliation throw (see `#mirrorOne`) would otherwise leave every later
-   * mirror in that catalog unmounted for as long as it stays broken. A mounted
-   * mirror is also the only way DSH's Web surface can resolve an Agent for it —
-   * the local Session has no persisted log for `agents.resume()` to open.
-   *
-   * Only a switch triggers this. The client reports the same visible Session on
-   * every heartbeat, and an attempt reads the host catalog, so repeating it would
-   * poll the remote twice a second for nothing.
-   * @param sessionId - the local Session the client reported.
-   */
-  #remountOnVisible(sessionId: string): void {
-    if (this.#lastVisibleReported === sessionId) return
-    this.#lastVisibleReported = sessionId
-    if (this.#attribution.recordForSession(sessionId) === undefined) return
-    const mounted = this.#runtimes.get(sessionId)
-    if (mounted !== undefined) {
       // Mounted but possibly cold: the host may have restarted since this mirror
-      // was built, and a cold Session answers `session/not-live` to a follow until
-      // something resumes it. *This* report is that something — the user just
-      // opened the Session — and doing it here rather than at mount is what keeps
-      // a sidebar of forty rows from resuming forty Agents.
-      //
-      // `#startStream` is idempotent for a live Session and cheap (no host call)
-      // when a stream already exists, so the common case of opening a hot Session
-      // costs nothing beyond this check.
-      if (!mounted.stopped) this.#startStream(mounted)
-      return
+      // was built. `#startStream` is idempotent for a live Session and cheap when
+      // a stream already exists, so opening the conversation is what resumes it.
+      if (!runtime.stopped) this.#startStream(runtime)
     }
-    void this.remountMirror(sessionId).catch(() => {
-      // remountMirror logs and never rejects; this keeps a heartbeat from ever
-      // becoming an unhandled rejection if that contract changes.
-    })
   }
 
   /** Whether a connected client reported this Session visible within the freshness window. */
@@ -2457,109 +2235,38 @@ export class RemoteMirrorService {
   // ==========================================================================
 
   /**
-   * Retire the local Workspace row of a registration the host no longer has.
+   * Forget the local mirror of a workspace that no longer exists on its host.
    *
-   * The host's delete keeps the directory and every Session log, and its Sessions
-   * move to Ungrouped there. Their mirrors stay: the local Workspace row goes,
-   * each Session keeping its mapping and history enters the host's ungrouped
-   * home, and the record is marked removed so a later catalog cannot bring the
-   * registration back on its own. A restore reuses those mappings.
-   *
-   * Runs after the remote delete has already succeeded, so every step is
-   * best-effort: a local failure is logged and left to the next pass, because
-   * reporting it would blame the UI for a deletion the host performed.
-   * @param hostId - host that owned the registration.
-   * @param remoteWorkspaceId - the workspace id that was just deleted.
+   * This is a remote fact, not a local removal decision: the local row, every
+   * shadow under its anchor and the binding record all go, and no tombstone is
+   * written. If the host registers the same directory again, the next sync
+   * mirrors it fresh.
    */
   async remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void> {
     const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined || record.kind !== 'workspace') return
-    record.removed = true
-    await this.#moveSessionsToUngrouped(hostId, record)
-    try {
-      await this.#deleteLocalWorkspace(record)
-    } catch (error) {
-      this.#log.warn('dsh-waypoint: could not remove local workspace row %s: %s', remoteWorkspaceId, String(error))
-    }
+    await this.#forgetWorkspaceMirror(record)
+    delete this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     try {
       await this.#saveCritical()
     } catch (error) {
-      this.#log.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
+      this.#log.warn('dsh-waypoint: could not persist remote workspace removal %s: %s', remoteWorkspaceId, String(error))
     }
   }
 
   /**
-   * Detach one host's retired workspace Sessions and give them an ungrouped home.
+   * Delete every shadow belonging to one workspace anchor and remove its local row.
    *
-   * The home names the registration it came from so a restore knows exactly
-   * which Sessions to attach back. Sessions keep their ids and records; only
-   * the attachment each had to the Workspace row goes.
-   * @param hostId - host whose workspace Sessions are moving.
-   * @param record - the workspace being retired.
+   * The workspace record itself is left to the caller: a local removal keeps it
+   * as a tombstone, while a remote removal deletes it outright.
    */
-  async #moveSessionsToUngrouped(hostId: string, record: WorkspaceRecord): Promise<void> {
-    const sessions = Object.values(this.#sessionRows).filter(
-      session => session.hostId === hostId && session.anchor === record.anchor,
-    )
-    if (sessions.length === 0) return
-    const remoteId = `removed:${record.remoteWorkspaceId}`
-    const ref = key(hostId, remoteId)
-    if (this.#workspaceRows[ref] === undefined) {
-      this.#workspaceRows[ref] = {
-        hostId,
-        remoteWorkspaceId: remoteId,
-        kind: 'ungrouped',
-        fromWorkspaceId: record.remoteWorkspaceId,
-        anchor: record.anchor,
-        ...record.remoteRoot === undefined ? {} : { remoteRoot: record.remoteRoot },
-        title: record.title,
-        updatedAt: this.#clock.stamp(),
-      }
+  async #forgetWorkspaceMirror(record: WorkspaceRecord): Promise<void> {
+    await this.#deleteShadowsAtAnchor(record.hostId, record.anchor)
+    try {
+      await this.#deleteLocalWorkspace(record)
+    } catch (error) {
+      this.#log.warn('dsh-waypoint: could not remove local workspace row %s: %s', record.remoteWorkspaceId, String(error))
     }
-    const workspace = record.localWorkspaceId === undefined
-      ? undefined
-      : this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId)
-    for (const session of sessions) {
-      this.#sessionRows[key(session.hostId, session.remoteSessionId)] = { ...session, anchor: record.anchor }
-      if (workspace !== undefined) {
-        try {
-          await workspace.detachSession(session.localSessionId as SessionId)
-        } catch (error) {
-          this.#log.warn('dsh-waypoint: could not detach mirror %s from its workspace: %s', session.localSessionId, String(error))
-        }
-      }
-    }
-  }
-
-  /**
-   * The ungrouped home for one host and the remote directory its Sessions use.
-   *
-   * Keyed by a digest of the remote path, so equal paths on two hosts never
-   * collide and the key is not a path spelling. The record owns no local
-   * Workspace: its Sessions attach to none, and DSH lists them under Ungrouped.
-   * @param hostId - host owning the Sessions.
-   * @param remoteRoot - remote directory those Sessions live in.
-   * @returns the home's key and anchor.
-   */
-  async #ensureUngroupedHome(hostId: string, remoteRoot?: string): Promise<{ key: string; anchor: string }> {
-    const remoteId = remoteRoot === undefined
-      ? 'none'
-      : `path-${createHash('sha1').update(remoteRoot).digest('hex').slice(0, 16)}`
-    const ref = key(hostId, remoteId)
-    const existing = this.#workspaceRows[ref]
-    if (existing !== undefined) return { key: ref, anchor: existing.anchor }
-    const anchor = join(this.#config.stateDir, 'anchors', safe(hostId), 'ungrouped', remoteId)
-    await mkdir(anchor, { recursive: true })
-    this.#workspaceRows[ref] = {
-      hostId,
-      remoteWorkspaceId: remoteId,
-      kind: 'ungrouped',
-      anchor,
-      ...remoteRoot === undefined ? {} : { remoteRoot },
-      title: hostId,
-      updatedAt: this.#clock.stamp(),
-    }
-    return { key: ref, anchor }
   }
 
   /**
@@ -2722,10 +2429,8 @@ export class RemoteMirrorService {
 
   async #retireWorkspace(record: WorkspaceRecord): Promise<void> {
     record.removed = true
-    // A restore may race this retirement: re-adding the workspace makes the
-    // archive loop below land after the unarchive, leaving a re-added mirror
-    // archived and therefore never remounted. Publishing the in-flight
-    // retirement lets `#restoreWorkspace` wait for it instead of guessing.
+    // A restore may race this retirement. Publishing the in-flight retirement
+    // lets restore wait for the deletion instead of racing it.
     const retirement = this.#runRetirement(record)
     this.#retirements.set(`${record.hostId}\u0000${record.anchor}`, retirement)
     try {
@@ -2736,153 +2441,103 @@ export class RemoteMirrorService {
   }
 
   async #runRetirement(record: WorkspaceRecord): Promise<void> {
-    await this.#detachAnchor(record)
-    // Keep the local history but hide its rows from the sidebar. The user
-    // removed the Workspace, so its sessions go out of the sidebar with it;
-    // archive only after the mirror agents are detached, since stopActivity
-    // must not reach the remote.
-    for (const session of Object.values(this.#sessionRows)) {
-      if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
-      await this.#archive(session.localSessionId as SessionId)
-    }
+    // The user removed the local workspace row: delete its shadows and keep a
+    // tombstone that only an explicit Restore mirror clears.
+    await this.#forgetWorkspaceMirror(record)
+    await this.#saveCritical()
   }
 
   /**
-   * Stop and detach every mirror this plugin owns for one workspace anchor.
-   *
-   * The two removal paths share this half and differ only in what happens to the
-   * local rows afterwards: a workspace the *user* deleted here keeps its history
-   * (archived, so re-adding restores it), while one the *host* deleted drops its
-   * mirror bindings and re-seeds on restore.
-   *
-   * Stopping is local on purpose: archiving with `stopActivity` would invoke the
-   * mirror Agent's cancel and stop the remote loop, which is not this side's
-   * decision to make.
-   * @param record - workspace record whose anchor is being retired.
+   * Rebind a workspace mirror to its current remote registration, clearing a
+   * local tombstone and reusing the anchor. Returns the bound record when one is
+   * known; the caller decides whether and how to sync.
    */
-  async #detachAnchor(record: WorkspaceRecord): Promise<void> {
-    const persistence = this.#saveCritical()
-    const disposals: Array<Promise<unknown>> = []
-    for (const [id, runtime] of this.#runtimes) {
-      if (runtime.record.hostId !== record.hostId || runtime.record.anchor !== record.anchor) continue
-      this.#haltRuntime(runtime, true)
-      this.#runtimes.delete(id)
-      const dispose = this.#registrations.get(id)
-      this.#registrations.delete(id)
-      if (dispose !== undefined) disposals.push(Promise.resolve().then(dispose))
-    }
-    let pendingChanged = false
-    for (const [id, pending] of this.#pendingBlanks) {
-      if (pending.hostId !== record.hostId || pending.anchor !== record.anchor) continue
-      const dispose = this.#registrations.get(id)
-      this.#registrations.delete(id)
-      this.#pendingBlanks.delete(id)
-      pendingChanged = true
-      if (dispose !== undefined) disposals.push(Promise.resolve().then(dispose))
-    }
-    await Promise.all([persistence, ...disposals])
-    if (pendingChanged) await this.#saveCritical()
-  }
-
-  async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
+  async #restoreWorkspaceBinding(hostId: string, remote: RemoteWorkspace): Promise<WorkspaceRecord | undefined> {
     const ref = key(hostId, remote.workspaceId)
-    const match = this.#workspaceRows[ref] ?? Object.values(this.#workspaceRows).find(record =>
-      record.hostId === hostId && record.remoteRoot === remote.path && this.#workspaceRemoved(record))
-    if (match === undefined || !this.#workspaceRemoved(match)) return
-    // Let the removal finish first: its move of Sessions to the ungrouped home
-    // would otherwise land after the move back below.
+    let match = this.#workspaceRows[ref]
+    if (match === undefined || match.kind !== 'workspace') {
+      match = Object.values(this.#workspaceRows).find(record =>
+        record.hostId === hostId && record.kind === 'workspace'
+        && record.remoteRoot === remote.path && this.#workspaceRemoved(record))
+    }
+    if (match === undefined) return undefined
+    const wasRemoved = this.#workspaceRemoved(match)
     await this.#retirements.get(`${hostId}\u0000${match.anchor}`)
-    // Explicit add may register a cwd or replace a remote workspace id. Keep its
-    // anchor and local Session ids, rather than duplicating history.
     const oldRef = Object.entries(this.#workspaceRows).find(([, record]) => record === match)?.[0]
     if (oldRef !== undefined && oldRef !== ref) delete this.#workspaceRows[oldRef]
-    // A restore re-reads the remote title: the workspace may have been renamed
-    // while its mirror was gone, and the row about to be created is named from it.
+    await this.#deleteShadowsAtAnchor(hostId, match.anchor)
     const label = this.#roster.list().find(item => item.id === hostId)?.label ?? match.hostId
+    const existingLocal = match.localWorkspaceId === undefined
+      ? undefined
+      : this.#workspaceRegistry.get(match.localWorkspaceId as WorkspaceId)
     this.#workspaceRows[ref] = {
       ...match, remoteWorkspaceId: remote.workspaceId, remoteRoot: remote.path,
-      localWorkspaceId: undefined, removed: false,
-      remoteTitle: remote.title, title: `${label} · ${remote.title}`,
+      localWorkspaceId: existingLocal === undefined ? undefined : match.localWorkspaceId,
+      removed: false,
+      remoteTitle: wasRemoved ? remote.title : match.remoteTitle ?? remote.title,
+      title: wasRemoved ? `${label} · ${remote.title}` : match.title,
     }
     const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host !== undefined) await this.#ensureWorkspace(host, remote)
-    await this.#reattachUngroupedSessions(hostId, remote.workspaceId, remote.path, match.anchor)
     await this.#saveCritical()
+    return this.#workspaceRows[ref]
+  }
+
+  /**
+   * Re-registering a remote workspace through the API is an explicit add: a
+   * local tombstone for the same directory is cleared and the mirror is rebuilt
+   * from the remote. Restore mirror uses the same binding helper directly.
+   */
+  async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
+    const ref = key(hostId, remote.workspaceId)
+    const match = this.#workspaceRows[ref] ?? Object.values(this.#workspaceRows).find(record =>
+      record.hostId === hostId && record.kind === 'workspace'
+      && record.remoteRoot === remote.path && this.#workspaceRemoved(record))
+    if (match === undefined || !this.#workspaceRemoved(match)) return
+    await this.#restoreWorkspaceBinding(hostId, remote)
     await this.sync()
   }
 
   /**
-   * Move one host's Sessions living under a remote root back to its restored workspace.
+   * Restore mirror for one remote workspace: a purely local rebuild.
    *
-   * These are the Sessions the workspace's removal put in the ungrouped home.
-   * Their records and local ids stay; attachment to the restored row lets the
-   * next sync remount whichever of them are active again.
-   * @param hostId - host whose workspace is back.
-   * @param remoteWorkspaceId - restored registration.
-   * @param remotePath - the registration's directory.
-   * @param anchor - the workspace's anchor.
+   * Never writes to the host: no workspace create/delete, no session archive or
+   * unarchive, no cancel. It clears a local tombstone, reuses the workspace's
+   * anchor (also when the host minted a new registration id for the same path),
+   * deletes every local shadow and unsent draft of that workspace, then runs a
+   * sync so the remote-active Sessions are seeded fresh from their snapshots.
+   * Remote-archived Sessions stay absent, and a running remote turn is not
+   * affected — the new shadow will follow it from the snapshot.
    */
-  async #reattachUngroupedSessions(
-    hostId: string,
-    remoteWorkspaceId: string,
-    remotePath: string,
-    anchor: string,
-  ): Promise<void> {
-    const workspace = this.#workspaceRegistry.get(
-      (this.#workspaceRows[key(hostId, remoteWorkspaceId)]?.localWorkspaceId ?? '') as WorkspaceId,
-    )
-    if (workspace === undefined) return
-    const homes = Object.entries(this.#workspaceRows).filter(([, record]) =>
-      record.hostId === hostId && record.kind === 'ungrouped'
-      && (record.fromWorkspaceId === remoteWorkspaceId || record.remoteRoot === remotePath))
-    for (const [sessionRef, session] of Object.entries(this.#sessionRows)) {
-      if (session.hostId !== hostId) continue
-      const home = homes.find(([, record]) => record.anchor === session.anchor)
-      if (home === undefined && session.anchor !== anchor) continue
-      this.#sessionRows[sessionRef] = { ...session, anchor }
-      try {
-        await workspace.attachSession(session.localSessionId as SessionId)
-      } catch (error) {
-        this.#log.warn('dsh-waypoint: could not attach restored mirror %s: %s', session.localSessionId, String(error))
-      }
-      // Local-only, like the archive side: re-adding a workspace must not
-      // reach into the remote host. A mirror archived by the removal is
-      // restored locally, and the sync below decides what to remount.
-      this.#localOnlyUnarchives.add(session.localSessionId)
-      try {
-        await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
-      } catch {
-        // The local Session may no longer exist; the next sync will skip it.
-      } finally {
-        this.#localOnlyUnarchives.delete(session.localSessionId)
-      }
+  async restoreWorkspaceMirror(hostId: string, remoteWorkspaceId: string): Promise<SyncHostResult> {
+    const host = this.#hosts.list().find(item => item.id === hostId)
+    if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
+    if (host.phase !== 'connected') throw hostNotConnectedError()
+    if (!this.#config.mirrorRemote) {
+      throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
+        retryable: false,
+        ui: { key: 'error.mirrorDisabled' },
+      })
     }
-    for (const [ref] of homes) delete this.#workspaceRows[ref]
+    const workspaces = await this.#hosts.workspaces(hostId)
+    const remote = workspaces.find(workspace => workspace.workspaceId === remoteWorkspaceId)
+    if (remote === undefined) {
+      throw new LocalError('request/invalid', `remote workspace ${remoteWorkspaceId} is not registered on host ${hostId}`, {
+        retryable: false,
+      })
+    }
+    await this.#restoreWorkspaceBinding(hostId, remote)
+    return await this.syncHostNow(hostId)
   }
 
-  /**
-   * Attach the Sessions of an ungrouped home to the workspace just registered
-   * at that home's directory. The home record is dropped; the Sessions keep
-   * their records and ids.
-   * @param hostId - host whose Sessions are being grouped.
-   * @param home - the ungrouped home that held them.
-   * @param anchor - the new workspace's anchor.
-   * @param workspace - the new local workspace row.
-   */
-  async #adoptUngroupedSessions(hostId: string, home: WorkspaceRecord, workspace: Workspace): Promise<void> {
-    for (const session of Object.values(this.#sessionRows)) {
-      if (session.hostId !== hostId || session.anchor !== home.anchor) continue
-      try {
-        await workspace.attachSession(session.localSessionId as SessionId)
-      } catch (error) {
-        this.#log.warn('dsh-waypoint: could not attach mirror %s to its restored workspace: %s', session.localSessionId, String(error))
-      }
+  async #deleteShadowsAtAnchor(hostId: string, anchor: string): Promise<void> {
+    const shadowIds = Object.values(this.#sessionRows)
+      .filter(session => session.hostId === hostId && session.anchor === anchor)
+      .map(session => String(session.localSessionId))
+    for (const pending of this.#pendingBlanks.values()) {
+      if (pending.hostId === hostId && pending.anchor === anchor) shadowIds.push(pending.localSessionId)
     }
-    for (const [ref, record] of Object.entries(this.#workspaceRows)) {
-      if (record.kind === 'ungrouped' && record.hostId === hostId && record.anchor === home.anchor) {
-        delete this.#workspaceRows[ref]
-      }
-    }
+    for (const id of [...new Set(shadowIds)]) await this.#deleteShadow(id)
   }
 
   async #deleteLocalWorkspace(record: WorkspaceRecord): Promise<void> {
@@ -2900,6 +2555,11 @@ export class RemoteMirrorService {
   /** Find the local mirror for one remote session. */
   localSessionId(hostId: string, remoteSessionId: string): string | undefined {
     return this.#sessionRows[key(hostId, remoteSessionId)]?.localSessionId
+  }
+
+  /** In-memory shadow records of this process, for diagnostics and tests. */
+  mirrorRecords(): MirrorRecord[] {
+    return Object.values(this.#sessionRows).map(record => ({ ...record }))
   }
 
   /** Create a mirror on demand and return its local session id. */
@@ -2951,53 +2611,8 @@ export class RemoteMirrorService {
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
-    // A top-level Session the host leaves outside every workspace still belongs
-    // in the sidebar: it enters its host's ungrouped home, keyed by the remote
-    // directory it lives in.
-    const home = await this.#ensureUngroupedHome(hostId, summary.cwd ?? undefined)
-    return (await this.#ensureMirror(host, summary, { anchor: home.anchor }))?.localSessionId
-  }
-
-  /**
-   * Re-attach the local Agent of a mirror whose façade was detached.
-   *
-   * Archiving a mirror detaches that façade (`#stopRuntime`, from
-   * {@link archiveRemoteFor}), and a mirrored Session has no persisted log to
-   * fall back on: this Session was built here, not by an Agent loop, so DSH's own
-   * `agents.resume()` fails with `SessionPersistenceNotFoundError` and the Web
-   * surface shows `resume failed for session "…" (gateway/internal)`. Restoring
-   * the archive flag therefore has to restore the Agent too, or the row comes
-   * back visible and permanently dead.
-   *
-   * Never throws on purpose: every caller is a user-visible step (the unarchive
-   * action, the open heartbeat) that must not fail because a host is briefly
-   * unreachable. The next visibility report or sync pass retries.
-   * @param localSessionId - the local mirror Session to mount.
-   * @returns true when a live runtime answers for that Session afterwards.
-   */
-  async remountMirror(localSessionId: string): Promise<boolean> {
-    if (this.#disposed) return false
-    const record = this.#attribution.recordForSession(localSessionId)
-    // A draft has no remote Session to snapshot, and an archived row must stay
-    // dark: mounting it would hand the client an Agent whose every step the
-    // ArchivedSessionGate rejects, which is the state this method exists to end.
-    if (record === undefined || record.remoteSessionId === '') return false
-    if (this.#runtimes.has(localSessionId)) return true
-    if (this.#archivedLocalIds().has(localSessionId)) return false
-    const host = this.#hosts.list().find(item => item.id === record.hostId)
-    if (host === undefined || host.phase !== 'connected') return false
-    try {
-      await this.#ensureMirrorFor(host, record.remoteSessionId)
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: could not remount mirrored Session %s for local %s: %s',
-        record.remoteSessionId,
-        localSessionId,
-        String(error),
-      )
-      return false
-    }
-    return this.#runtimes.has(localSessionId)
+    // A Session the host leaves outside every workspace is not mirrored.
+    return undefined
   }
 
   #detached(runtime: MirrorRuntime): boolean {
@@ -3238,9 +2853,6 @@ export class RemoteMirrorService {
    */
   async #sendContinuation(runtime: MirrorRuntime, requestId?: string): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-    if (runtime.record.remoteArchived === true) {
-      throw remoteArchivedError()
-    }
     await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId, requestId)
   }
 
@@ -3263,14 +2875,6 @@ export class RemoteMirrorService {
     onAccepted?: () => void,
   ): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-    // Refused here rather than left to the host. The host's `ArchivedSessionGate`
-    // rejects the step anyway, but only after this side has queued the message and
-    // shown an optimistic bubble, and the rejection would read as a generic failure
-    // of the prompt the user just wrote. The local record says why, so say it
-    // before anything is committed to the transcript.
-    if (runtime.record.remoteArchived === true) {
-      throw remoteArchivedError()
-    }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     // The prompt keeps the identity it arrived with. The client that submitted it
     // settles its own echo when a durable message comes back carrying this id, and
@@ -3941,7 +3545,12 @@ export class RemoteMirrorService {
           this.#log.debug('dsh-waypoint: blank rollback detach failed: %s', String(disposeError))
         }
       }
-      await this.#archive(session.id)
+      try {
+        await workspace.detachSession(session.id)
+      } catch (detachError) {
+        this.#log.debug('dsh-waypoint: blank rollback workspace detach failed: %s', String(detachError))
+      }
+      await this.#deleteShadow(localId)
       throw error
     }
   }
@@ -4040,7 +3649,11 @@ export class RemoteMirrorService {
     }
     this.#promotions.delete(promotionKey)
     this.#queueOpenSession(record.localSessionId, promotionKey)
-    setTimeout(() => { void this.#archive(agent.id) }, 0)
+    setTimeout(() => {
+      void this.#workspaceRegistry.archiveSession(agent.id, { stopActivity: true }).catch(error => {
+        this.#log.debug('dsh-waypoint: native draft archive after promotion failed: %s', String(error))
+      })
+    }, 0)
   }
 
   /** Materialize the remote Session behind one blank local Session. */
@@ -4059,11 +3672,10 @@ export class RemoteMirrorService {
   /** Archive a remote Session that only an abandoned draft ever created. */
   async #archiveAbandonedBlank(pending: PendingBlankSession): Promise<void> {
     const remoteSessionId = pending.remoteSessionId
-    if (remoteSessionId === undefined || remoteSessionId === '') return
-    // A mounted mirror is torn down first by the caller, so reaching here with a
-    // live runtime would mean archiving a Session the projection still reads.
-    if (this.#runtimes.has(pending.localSessionId) || this.#registrations.has(pending.localSessionId)) return
-    await this.#archiveRemoteSession(pending.hostId, remoteSessionId)
+    if (remoteSessionId !== undefined && remoteSessionId !== '') {
+      await this.#archiveRemoteSession(pending.hostId, remoteSessionId)
+    }
+    await this.#deleteShadow(pending.localSessionId)
   }
 
   async #materializeBlankOnce(pending: PendingBlankSession): Promise<RemoteMirrorAgent> {
@@ -4726,10 +4338,24 @@ export class RemoteMirrorService {
       if (record.hostId === host.id) this.#maybeRetire(record)
     }
     this.#ensureHostStreams(host)
-    await this.#reconcileTestHidden(host)    // Read once per pass: the getter returns the durable array, so consulting
-    // it per Session would be O(sessions x archived).
-    const archived = this.#archivedLocalIds()
+    await this.#reconcileTestHidden(host)
     const workspaces = await this.#hosts.workspaces(host.id)
+    const remoteWorkspaceIds = new Set(workspaces.map(workspace => workspace.workspaceId))
+    // A remote registration that no longer exists is a remote fact, not a local
+    // removal decision: forget its binding and delete its shadows. A local
+    // tombstone survives only while the remote workspace is still there, so a
+    // directory re-registered on the host is mirrored again automatically unless
+    // the user removed the local row.
+    for (const [ref, record] of Object.entries(this.#workspaceRows)) {
+      if (record.hostId !== host.id || record.kind !== 'workspace') continue
+      if (remoteWorkspaceIds.has(record.remoteWorkspaceId)) continue
+      // A local tombstone is the user's own removal decision, matched by id and
+      // directory: it survives a remote re-registration until Restore mirror (or
+      // an explicit re-add) clears it.
+      if (record.removed === true) continue
+      await this.#forgetWorkspaceMirror(record)
+      delete this.#workspaceRows[ref]
+    }
     const byId = new Map<string, { workspace: Workspace; anchor: string }>()
     for (const workspace of workspaces) {
       if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) {
@@ -4764,47 +4390,44 @@ export class RemoteMirrorService {
       byId.set(workspace.workspaceId, { workspace: local, anchor: this.#anchorFor(local) })
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
-    await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
+    const archivedRemote = new Set(all.archivedSessionIds)
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     const failed: string[] = []
+    const activeTopLevel = new Set<string>()
     // Classify first, mirror after: the filters are pure bookkeeping, and folding them
     // into the same loop as the work is what forced one Session to finish before the
     // next could start.
     const toMirror: { summary: RemoteSessionSummary, target: MirrorTarget }[] = []
     for (const summary of all.sessions) {
-      if (this.isSessionWorkspaceRemoved(host.id, summary.workspaceId, summary.cwd)) continue
-      if (this.#archivedMirror(host.id, summary.sessionId, archived)) {
-        if (stats !== undefined) stats.archivedSessions += 1
-        continue
-      }
+      if (archivedRemote.has(summary.sessionId)) continue
       if (summary.origin === 'subagent') {
         subagents.add(summary.sessionId)
         children.push(summary)
         continue
       }
-      let target: { anchor: string } | undefined
-      if (summary.workspaceId === null) {
-        target = { anchor: (await this.#ensureUngroupedHome(host.id, summary.cwd ?? undefined)).anchor }
-      } else {
-        const existing = this.#sessionRows[key(host.id, summary.sessionId)]
-        const workspace = byId.get(summary.workspaceId)
-        // A Session already living in an ungrouped home keeps that anchor: its
-        // local header cwd is the home's directory, and DSH attaches a Session
-        // only to a Workspace at that exact directory.
-        const home = existing === undefined ? undefined : Object.values(this.#workspaceRows).find(record =>
-          record.kind === 'ungrouped' && record.hostId === host.id && record.anchor === existing.anchor)
-        target = home !== undefined ? { anchor: home.anchor } : workspace
-      }
-      // A Session attributed to a workspace this pass could not mirror has no
-      // row to attach to; it is retried on the next pass, not moved elsewhere.
+      // Only a Session the host attributes to a registered, mirrored workspace is
+      // mirrored. `cwd` is never used to infer a workspace, and ungrouped
+      // Sessions have no local shadow.
+      if (summary.workspaceId === null) continue
+      const target = byId.get(summary.workspaceId)
       if (target === undefined) continue
-      toMirror.push({ summary, target })
+      activeTopLevel.add(summary.sessionId)
+      toMirror.push({ summary, target: { workspace: target.workspace, anchor: target.anchor } })
+    }
+    // Remote archive, remote deletion, ungrouping and a remote workspace that
+    // disappeared all have the same local consequence: the shadow has no remote
+    // counterpart to project, so it is deleted. A remote unarchive brings the id
+    // back into `toMirror`, which seeds a fresh shadow below.
+    for (const record of Object.values(this.#sessionRows)) {
+      if (record.hostId !== host.id || record.parentSessionId !== undefined) continue
+      if (activeTopLevel.has(record.remoteSessionId)) continue
+      await this.#deleteShadow(record.localSessionId)
     }
     await forEachConcurrently(toMirror, MIRROR_PASS_CONCURRENCY, async ({ summary, target }) =>
       await this.#mirrorOne(host, summary, target, failed))
     await this.#mirrorSubagentDag(host, children, failed)
-    await this.#pruneMirroredSubagents(host.id, subagents, archived)
+    await this.#pruneMirroredSubagents(host.id, subagents)
     if (failed.length > 0) {
       // One line per pass rather than one per retry: the same Session fails again
       // every pass until its remote is fixed, and the first few ids are enough to
@@ -4854,49 +4477,6 @@ export class RemoteMirrorService {
     }
   }
 
-  /**
-   * Whether the remote Session behind this mirror is archived locally.
-   *
-   * An archived mirror is a Session the user deliberately moved out of the
-   * sidebar, not one that disappeared. Re-mirroring it on the next sync is what
-   * made an archived mirror come back after a restart: the remote catalog still
-   * lists the Session, so reconciliation rebuilt the projection every launch.
-   *
-   * The projection is therefore left alone while it is archived. Nothing is
-   * deleted: the record and the in-memory projection stay, so unarchiving still
-   * restores the conversation, and no historical record needs migrating. What it
-   * does NOT keep is the façade Agent — archiving detached it — so restoring has
-   * to remount it (see {@link remountMirror}): a mirrored Session has no
-   * persisted log for DSH's own resume to rebuild it from.
-   * @param hostId - host owning the remote Session.
-   * @param remoteSessionId - remote Session the catalog reported.
-   * @param archived - the archive set read once for this sync pass.
-   * @returns true when this Session must be skipped for now.
-   */
-  #archivedMirror(hostId: string, remoteSessionId: string, archived: ReadonlySet<string>): boolean {
-    if (archived.size === 0) return false
-    const record = this.#sessionRows[key(hostId, remoteSessionId)]
-    return record !== undefined && archived.has(record.localSessionId)
-  }
-
-  /**
-   * The registry's durable archive set, as local Session ids.
-   *
-   * Guarded rather than assumed: a registry whose startup has not published the
-   * archive set yet — or a test double that omits it — must not turn an archive
-   * check into a crash, and must never be read as "nothing is archived".
-   * @returns the archived local Session ids for this instant.
-   */
-  #archivedLocalIds(): Set<string> {
-    let ids: readonly SessionId[] = []
-    try {
-      ids = this.#workspaceRegistry.archivedSessionIds ?? []
-    } catch (error) {
-      this.#log.debug('dsh-waypoint: archive set unavailable: %s', String(error))
-    }
-    return new Set(ids.map(String))
-  }
-
   /** Remove local mirrors of remote subagent Sessions the remote no longer reports. */
   /**
    * Mirror remote subagent children under the local parents that named them.
@@ -4942,42 +4522,16 @@ export class RemoteMirrorService {
   async #pruneMirroredSubagents(
     hostId: string,
     subagents: ReadonlySet<string>,
-    archived: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     let changed = false
-    for (const [ref, record] of Object.entries(this.#sessionRows)) {
+    for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
-      if (record.parentSessionId === undefined || this.#anchorRemoved(hostId, record.anchor)) continue
-      if (subagents.has(record.remoteSessionId)) continue
-      // An archived mirror keeps its record: dropping it would make the
-      // conversation unrecoverable, and the child is absent from `subagents`
-      // only because it was skipped as archived, not because it is gone.
-      if (archived.has(record.localSessionId)) continue
-      const runtime = this.#runtimes.get(record.localSessionId)
-      if (runtime !== undefined) {
-        this.#haltRuntime(runtime, false)
-        this.#runtimes.delete(record.localSessionId)
-      }
-      const registration = this.#registrations.get(record.localSessionId)
-      if (registration !== undefined) {
-        await registration()
-        this.#registrations.delete(record.localSessionId)
-      }
-      await this.#archive(record.localSessionId as SessionId)
-      delete this.#sessionRows[ref]
-      this.#replayWindows.forget(ref)
+      if (record.parentSessionId === undefined) continue
+      if (subagents.has(record.remoteSessionId) && !this.#anchorRemoved(hostId, record.anchor)) continue
+      await this.#deleteShadow(record.localSessionId)
       changed = true
     }
-    if (!changed) return
-    for (const [ref, workspace] of Object.entries(this.#workspaceRows)) {
-      if (workspace.hostId !== hostId || workspace.kind !== 'ungrouped') continue
-      const used = Object.values(this.#sessionRows).some(
-        session => session.hostId === hostId && session.anchor === workspace.anchor,
-      )
-      if (used) continue
-      delete this.#workspaceRows[ref]
-    }
-    await this.#saveCritical()
+    if (changed) await this.#saveCritical()
   }
 
   /**
@@ -4995,11 +4549,7 @@ export class RemoteMirrorService {
       const tracked = this.#hiddenRows.includes(ref)
       if (hidden) {
         if (record.remoteRoot === undefined || tracked) continue
-        for (const session of Object.values(this.#sessionRows)) {
-          if (session.hostId !== host.id) continue
-          if (session.anchor !== record.anchor) continue
-          await this.#archive(session.localSessionId as SessionId)
-        }
+        await this.#deleteShadowsAtAnchor(host.id, record.anchor)
         try {
           await this.#deleteLocalWorkspace(record)
         } catch (error) {
@@ -5008,22 +4558,8 @@ export class RemoteMirrorService {
         this.#hiddenRows.push(ref)
         changed = true
       } else if (tracked) {
-        for (const session of Object.values(this.#sessionRows)) {
-          if (session.hostId !== host.id) continue
-          if (session.anchor !== record.anchor) continue
-          // Local-only, exactly like the archive half above and the workspace
-          // restore in `#restoreWorkspace`: un-hiding a test workspace is this
-          // side's own bookkeeping, not a user restoring one conversation, so it
-          // must not wake the remote host either.
-          this.#localOnlyUnarchives.add(session.localSessionId)
-          try {
-            await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
-          } catch {
-            // Removed local Sessions are simply rebuilt by the next sync.
-          } finally {
-            this.#localOnlyUnarchives.delete(session.localSessionId)
-          }
-        }
+        // Un-hiding only drops the marker: the same pass re-creates the workspace
+        // row and seeds its shadows fresh from the remote.
         this.#hiddenRows = this.#hiddenRows.filter(item => item !== ref)
         changed = true
       }
@@ -5044,35 +4580,6 @@ export class RemoteMirrorService {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
     const ref = key(host.id, remote.workspaceId)
     const existing = this.#workspaceRows[ref]
-    const home = existing === undefined
-      ? Object.values(this.#workspaceRows).find(record =>
-        record.hostId === host.id && record.kind === 'ungrouped' && record.remoteRoot === remote.path)
-      : undefined
-    if (home !== undefined) {
-      // The host registered a directory that only had ungrouped Sessions so far:
-      // their Sessions keep their ids and records, and their local header cwd is
-      // already this home's anchor, so the workspace reuses that anchor and they
-      // attach to it without being seeded again.
-      const anchor = home.anchor
-      await mkdir(anchor, { recursive: true })
-      const title = `${host.label} · ${remote.title}`
-      const workspace = await this.#workspaceRegistry.create(anchor, title)
-      const record: WorkspaceRecord = {
-        hostId: host.id,
-        remoteWorkspaceId: remote.workspaceId,
-        kind: 'workspace',
-        localWorkspaceId: String(workspace.id),
-        anchor,
-        remoteRoot: remote.path,
-        title,
-        remoteTitle: remote.title,
-        updatedAt: this.#clock.stamp(),
-      }
-      this.#workspaceRows[ref] = record
-      await this.#adoptUngroupedSessions(host.id, home, workspace)
-      await this.#saveCritical()
-      return workspace
-    }
     if (existing !== undefined) {
       if (this.#workspaceRemoved(existing)) return undefined
       if (existing.remoteRoot !== remote.path) {
@@ -5127,10 +4634,7 @@ export class RemoteMirrorService {
   async #archiveAbandonedPromotion(promotion: PromotionState): Promise<void> {
     if (promotion.remoteSessionId === undefined) return
     const local = promotion.mirrorLocalId
-    if (local !== undefined) {
-      this.#stopRuntime(local)
-      await this.#archive(local as SessionId)
-    }
+    if (local !== undefined) await this.#deleteShadow(local)
     await this.#archiveRemoteSession(promotion.hostId, promotion.remoteSessionId)
   }
 
@@ -6068,25 +5572,10 @@ export class RemoteMirrorService {
     }
   }
 
-  /**
-   * The mounted runtime of a mirror a fork names, remounting it once if needed.
-   *
-   * A fork reads the runtime's seq table, and a mirror whose façade was detached
-   * (archived then restored, or a Session the client just switched to) has none.
-   * Mounting is the same repair the open heartbeat performs, so it cannot fail
-   * for a reason the caller would want to handle differently. A runtime that is
-   * still stopped after the attempt is reported as absent: its seq table is the
-   * one it had when it stopped, and a boundary translated through it could name
-   * an event this projection no longer shows.
-   * @param localSessionId - mirrored Session the fork was requested on.
-   * @returns the runtime, or undefined when it could not be mounted.
-   */
+  /** The live runtime of a mirror a fork names. */
   async #forkableRuntime(localSessionId: string): Promise<MirrorRuntime | undefined> {
     const mounted = this.#runtimes.get(localSessionId)
-    if (mounted !== undefined && !mounted.stopped) return mounted
-    await this.remountMirror(localSessionId)
-    const remounted = this.#runtimes.get(localSessionId)
-    return remounted !== undefined && !remounted.stopped ? remounted : undefined
+    return mounted !== undefined && !mounted.stopped ? mounted : undefined
   }
 
   /**
@@ -6505,10 +5994,9 @@ export class RemoteMirrorService {
     if (drafting !== undefined) drafting.abandoned = true
     if (target.remoteSessionId === '') {
       // A blank mirror has no remote Session yet. Drop the pending entry so the
-      // first prompt cannot materialize one after the user archived it. There is
-      // nothing to forward and nothing failed: the abandoned local Session is done,
-      // and the caller's local archive is the whole of the remaining work.
-      this.#abandonBlank(localSessionId)
+      // first prompt cannot materialize one after the user archived it, then
+      // delete the local draft: there is nothing remote to archive.
+      await this.#deleteShadow(localSessionId)
       return { kind: 'no-remote-session' }
     }
     try {
@@ -6540,7 +6028,9 @@ export class RemoteMirrorService {
       })
       return { kind: 'failed' }
     }
-    this.#stopRuntime(localSessionId)
+    // Remote archive succeeded. The shadow is a projection, not a second
+    // archive state: delete it rather than hiding it in DSH's local archive set.
+    await this.#deleteShadow(localSessionId)
     return { kind: 'archived', remoteSessionId: target.remoteSessionId }
   }
 
@@ -6574,33 +6064,6 @@ export class RemoteMirrorService {
    */
   takeNotices(localSessionId?: string): MirrorNotice[] {
     return this.#claims.takeNotices(localSessionId)
-  }
-
-  /**
-   * Unarchive the remote Session behind one local mirror.
-   *
-   * Runs before the local unarchive so a failure leaves both sides archived: a
-   * local Session whose remote is still archived would be restored into a state
-   * where every prompt is silently rejected. The remote call is idempotent, so
-   * no record of "who archived it" is needed here or in `mirrors.json`.
-   * @param localSessionId - the local mirror Session a user is restoring.
-   * @throws when the remote could not be unarchived; the local archive is kept.
-   */
-  async unarchiveRemoteFor(localSessionId: string): Promise<void> {
-    const target = this.mirrorFor(localSessionId)
-    if (target === undefined || target.remoteSessionId === '') return
-    try {
-      await this.#hosts.unarchiveSession(target.hostId, target.remoteSessionId)
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      this.#log.warn(
-        'dsh-waypoint: could not unarchive remote Session %s for local %s: %s',
-        target.remoteSessionId,
-        localSessionId,
-        detail,
-      )
-      throw error
-    }
   }
 
   /**
@@ -6655,21 +6118,6 @@ export class RemoteMirrorService {
     return this.#sessions.get(localSessionId as SessionId)?.seq ?? 0
   }
 
-  /** Detach a blank mirror so it can never materialize a remote Session. */
-  #abandonBlank(localSessionId: string): void {
-    const pending = this.#pendingBlanks.get(localSessionId)
-    if (pending === undefined) return
-    this.#pendingBlanks.delete(localSessionId)
-    const registration = this.#registrations.get(localSessionId)
-    this.#registrations.delete(localSessionId)
-    if (registration !== undefined) {
-      void registration().catch(error => {
-        this.#log.debug('dsh-waypoint: blank detach failed: %s', String(error))
-      })
-    }
-  }
-
-  /** Detach a mirror runtime without touching the native archive state. */
   /**
    * Stop following one mirror: no more polls, no more streams, not running.
    *
@@ -6713,6 +6161,118 @@ export class RemoteMirrorService {
     void registration().catch(error => {
       this.#log.debug('dsh-waypoint: mirror detach failed: %s', String(error))
     })
+  }
+
+  /**
+   * Delete one shadow Session and every trace of it that belongs to this plugin.
+   *
+   * This is the only way a mirror leaves the machine: archiving a mirror first
+   * asks the remote to archive it, and a remote archive/delete observed by sync
+   * lands here too. The operation is local-only: it stops following the remote,
+   * detaches the façade Agent and the live Session from DSH's store (which emits
+   * `session/disposed` and removes the row), detaches the Session from its
+   * workspace accounting, deletes the plugin-owned on-disk Session artifact and
+   * drops the in-memory mapping. It never cancels, archives or otherwise writes
+   * to the remote host, so a running remote turn keeps running and a rebuilt
+   * mirror can follow it from a fresh snapshot.
+   *
+   * Children of a mirrored subagent are deleted first: once their parent is
+   * gone nothing would keep them reachable or prune them later.
+   *
+   * @param localSessionId - local id of the shadow to remove.
+   */
+  async #deleteShadow(localSessionId: string): Promise<void> {
+    const id = String(localSessionId)
+    for (const child of Object.values(this.#sessionRows)) {
+      if (child.parentSessionId === id) await this.#deleteShadow(child.localSessionId)
+    }
+    const entry = Object.entries(this.#sessionRows).find(([, record]) => record.localSessionId === id)
+    const pending = this.#pendingBlanks.get(id)
+    const anchor = entry?.[1].anchor ?? pending?.anchor
+    // Stop following before anything is detached: a stream or poll that wakes
+    // during the teardown must see a stopped runtime, not recreate the row.
+    const runtime = this.#runtimes.get(id)
+    if (runtime !== undefined) {
+      this.#haltRuntime(runtime, false)
+      this.#runtimes.delete(id)
+    }
+    const registration = this.#registrations.get(id)
+    this.#registrations.delete(id)
+    if (registration !== undefined) {
+      try {
+        await registration()
+      } catch (error) {
+        this.#log.debug('dsh-waypoint: shadow agent detach failed for %s: %s', id, String(error))
+      }
+    }
+    const detach = this.#sessionDetachers.get(id)
+    this.#sessionDetachers.delete(id)
+    if (detach !== undefined) {
+      try {
+        detach()
+      } catch (error) {
+        this.#log.warn('dsh-waypoint: could not detach shadow Session %s from the store: %s', id, String(error))
+      }
+    }
+    this.#pendingBlanks.delete(id)
+    if (anchor !== undefined) {
+      for (const workspace of Object.values(this.#workspaceRows)) {
+        if (workspace.localWorkspaceId === undefined || workspace.anchor !== anchor) continue
+        const row = this.#workspaceRegistry.get(workspace.localWorkspaceId as WorkspaceId)
+        if (row === undefined) continue
+        try {
+          await row.detachSession(id as SessionId)
+        } catch (error) {
+          this.#log.warn('dsh-waypoint: could not detach shadow Session %s from its workspace: %s', id, String(error))
+        }
+      }
+    }
+    if (entry !== undefined) delete this.#sessionRows[entry[0]]
+    await this.#removeShadowArtifacts(id)
+    if (entry !== undefined || pending !== undefined || runtime !== undefined) {
+      await this.#saveCritical().catch(error => {
+        this.#log.warn('dsh-waypoint: could not persist deletion of shadow Session %s: %s', id, String(error))
+      })
+    }
+  }
+
+  /**
+   * Remove the persisted Session directory a shadow's id owns, if DSH wrote one.
+   *
+   * Mirrors are in-memory projections, but `sessionData.create` may still have
+   * written a header directory under `$DSH_HOME/sessions/<bucket>/<id>`. Leaving
+   * it behind would let DSH's next startup adopt the old projection as a local
+   * Session. Only a direct child name equal to this local id is touched and only
+   * after the path is proved to sit below the sessions root.
+   */
+  async #removeShadowArtifacts(localSessionId: string): Promise<void> {
+    const id = String(localSessionId)
+    if (id === '' || id === '.' || id === '..' || basename(id) !== id) {
+      this.#log.warn('dsh-waypoint: refusing to remove shadow artifact with unsafe Session id %j', id)
+      return
+    }
+    const root = resolve(this.#dshHome ?? resolveDshHome(), 'sessions')
+    let buckets: string[]
+    try {
+      buckets = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    } catch {
+      return
+    }
+    for (const bucket of buckets) {
+      const target = resolve(root, bucket, id)
+      const relation = relative(root, target)
+      if (relation === '' || relation.startsWith('..') || resolve(root, relation) !== target) continue
+      try {
+        await stat(target)
+      } catch {
+        continue
+      }
+      try {
+        await rm(target, { recursive: true, force: true })
+      } catch (error) {
+        this.#log.warn('dsh-waypoint: could not remove shadow artifact %s: %s', target, String(error))
+      }
+    }
   }
 
   /**
@@ -6762,7 +6322,14 @@ export class RemoteMirrorService {
         }
         return existing
       }
-      reuse = await this.#teardownStalled(existing)
+      if (live !== undefined) {
+        // A draft being materialized keeps the local Session the user is
+        // looking at; a stopped runtime is revived on its live Session. Only a
+        // cold record (no live Session) is deleted and seeded fresh below.
+        reuse = await this.#teardownStalled(existing)
+      } else {
+        await this.#deleteShadow(existing.localSessionId)
+      }
     }
 
     // Read *before* the anchor exists, as this did before pages were added. The
@@ -6798,39 +6365,12 @@ export class RemoteMirrorService {
     if (reuse !== undefined) {
       return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built)
     }
-
-    const recordedId = existing?.localSessionId
-    let localId = recordedId
-      ?? (parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId)
-    let retireLocalId: string | undefined
-    if (recordedId !== undefined) {
-      // A mirror normally has no durable local transcript, but DSH can still
-      // have written the header (or an interrupted earlier attempt) for its id.
-      // `sessionData.create` refuses that id, so a cold mapping cannot be seeded
-      // under it again: the snapshot is authoritative, give the rebuilt mirror
-      // a fresh identity and archive the old projection once the new one mounts.
-      const persisted = await this.#persistedSessionIdsOnDisk()
-      if (persisted?.has(recordedId) === true) {
-        localId = `session-${randomUUID()}`
-        retireLocalId = recordedId
-      }
-    }
+    // Every creation gets a fresh local identity. The remote snapshot is the
+    // only history a shadow has, so there is nothing to resume under an old id.
+    const localId = parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId
     const session = await this.#createSeeded(context, localId, built, parentLocalId)
     if (session === undefined) return undefined
     const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
-    if (retireLocalId !== undefined) {
-      // The mapping already points at the fresh id. Retire the replaced
-      // projection now, before mounting or prefetching can fail and return
-      // early, so an interrupted or partially failed rebuild cannot leave an
-      // unreferenced header-only shell behind.
-      await this.#retireStaleProjection(retireLocalId as SessionId, target.workspace)
-      this.#log.info(
-        'dsh-waypoint: gave cold mirror %s a fresh local id %s and retired %s',
-        remote.sessionId,
-        localId,
-        retireLocalId,
-      )
-    }
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
       await this.#saveCritical()
       return undefined
@@ -6855,16 +6395,7 @@ export class RemoteMirrorService {
     return record
   }
 
-  /**
-   * Tear down whatever is still attached for a record whose runtime is gone.
-   *
-   * The local Session itself survives — a re-attach reuses it — so this stops the
-   * timer, aborts the streams, and runs the pending detach registration before
-   * answering the Session the re-attach will reuse.
-   *
-   * @param existing - the persisted record whose runtime is not usable.
-   * @returns the local Session to re-attach to, when the store still has it.
-   */
+  /** Stop whatever is still attached to a record whose runtime is gone. */
   async #teardownStalled(existing: MirrorRecord): Promise<Session | undefined> {
     const live = this.#sessions.get(existing.localSessionId as SessionId)
     const stalled = this.#runtimes.get(existing.localSessionId)
@@ -6881,6 +6412,41 @@ export class RemoteMirrorService {
       this.#registrations.delete(existing.localSessionId)
     }
     return live
+  }
+
+  /** Re-attach a live local Session (a materializing draft or stopped mirror) and replay its snapshot. */
+  async #reattachExisting(
+    context: SeedContext,
+    record: MirrorRecord,
+    reuse: Session,
+    snapshot: SessionSnapshot,
+    built: SeedBuild,
+  ): Promise<MirrorRecord | undefined> {
+    const { remote, target, anchor } = context
+    await this.#attach(target.workspace, reuse.id)
+    if (this.#anchorRemoved(context.host.id, anchor) || this.#disposed) return undefined
+    await this.#mountRuntime(
+      record,
+      reuse,
+      snapshot,
+      new Map(),
+      built.latestTurn,
+      false,
+    )
+    const runtime = this.#runtimes.get(record.localSessionId)
+    if (runtime === undefined || runtime.stopped) return undefined
+    await this.#replaySnapshot(runtime, snapshot)
+    await this.#saveCritical()
+    if (remote.live) {
+      this.#startStream(runtime)
+      this.#startAssistantStream(runtime)
+    }
+    this.#log.info(
+      'dsh-waypoint: reattached remote session %s to local %s',
+      remote.sessionId,
+      reuse.id,
+    )
+    return record
   }
 
   /**
@@ -7209,71 +6775,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Re-attach a local Session the record already points at, and replay its suffix.
-   *
-   * Re-attaching reuses the local Session, so the mapping must describe the
-   * events actually in it. Positional rebuilding (local[i] ↔ remote[i]) only
-   * holds when both logs have the same length and order, which they do not:
-   * the local log contains `model/selection`, optimistic user messages, and
-   * other events the remote never sent. An offset there silently pointed
-   * every later remote seq at the wrong local node.
-   *
-   * What this positional table is still good for is *placement*, and only
-   * when nothing better exists: a table restored from the record describes
-   * the log this process actually built, so it wins whenever it verifies.
-   * Neither may decide `lastSeq` — an unrelated mapping says nothing about
-   * where the mirror had got to, and lowering the replay floor on that basis
-   * appends history the transcript already holds. `#reconcileMapping` leaves
-   * `lastSeq` alone for that reason, and `#transcriptBeyondRecord` answers the
-   * same question from the log instead.
-   *
-   * @param context - the host, remote Session, placement and anchor.
-   * @param record - the persisted mirror record.
-   * @param reuse - the local Session to attach to.
-   * @param snapshot - the snapshot this mount received.
-   * @param built - the seed window built for the same snapshot.
-   * @returns the record, or undefined once the anchor or mount no longer exists.
-   */
-  async #reattachExisting(
-    context: SeedContext,
-    record: MirrorRecord,
-    reuse: Session,
-    snapshot: SessionSnapshot,
-    built: SeedBuild,
-  ): Promise<MirrorRecord | undefined> {
-    const { remote, target, anchor } = context
-    await this.#attach(target.workspace, reuse.id)
-    if (this.#anchorRemoved(context.host.id, anchor) || this.#disposed) return undefined
-    const restored = this.#restoredMapping(record, reuse, snapshot)
-    await this.#mountRuntime(
-      record,
-      reuse,
-      snapshot,
-      restored?.mapping ?? new Map(),
-      built.latestTurn,
-      false,
-      undefined,
-    )
-    const runtime = this.#runtimes.get(record.localSessionId)
-    if (runtime === undefined || runtime.stopped) return undefined
-    if (restored !== undefined) runtime.replay.replayWindow = restored.window
-    // Re-add must replay the suffix produced while this workspace was removed,
-    // including completed sessions which no longer have a live event stream.
-    await this.#replaySnapshot(runtime, snapshot)
-    await this.#saveCritical()
-    if (remote.live) {
-      this.#startStream(runtime)
-      this.#startAssistantStream(runtime)
-    }
-    this.#log.info(
-      'dsh-waypoint: reattached remote session %s to local %s',
-      remote.sessionId,
-      reuse.id,
-    )
-    return record
-  }
-
-  /**
    * Create the local Session a fresh mirror is seeded into, and attach it.
    *
    * @param context - the host, remote Session, placement and anchor.
@@ -7485,40 +6986,6 @@ export class RemoteMirrorService {
    */
   #markPlaced(record: MirrorRecord, session: Session): void {
     markPlaced(record, session)
-  }
-
-  /**
-   * Rebuild a replay table from the record, and prove it against both logs.
-   *
-   * The positional table a re-attach can build — `local[i] ↔ remote[i]` over the
-   * same snapshot — is only right while both logs have the same length and order,
-   * which they never do: the local log holds `model/selection`, optimistic
-   * messages, and the mirror's own records. So the table the runtime *recorded*
-   * is kept instead, and every pair is checked against the two logs before it is
-   * believed: the real remote event type at that remote seq, and the real local
-   * event type at the local seq it claims. One mismatch means the record
-   * describes a different log, and no table is better than a wrong one. The
-   * pairing decision belongs to {@link restoreReplayMapping}; this method
-   * only gathers event types from the two logs and the loaded pairs from the
-   * owner.
-   *
-   * @param record - the persisted mirror record.
-   * @param session - its live local Session.
-   * @param snapshot - the snapshot this mount received.
-   * @returns the verified table and the remote range it covers, or undefined.
-   */
-  #restoredMapping(
-    record: MirrorRecord,
-    session: Session,
-    snapshot: SessionSnapshot,
-  ): RestoredReplayMapping | undefined {
-    const pairs = this.#replayWindows.windowFor(key(record.hostId, record.remoteSessionId))
-    if (pairs === undefined || pairs.length === 0) return undefined
-    const remoteTypes = new Map<number, string>()
-    for (const event of snapshot.events) remoteTypes.set(event.seq, event.type)
-    const localTypes = new Map<number, string>()
-    for (const event of session.snapshotEvents()) localTypes.set(event.seq, event.type)
-    return restoreReplayMapping(pairs, remoteTypes, localTypes)
   }
 
   /**
@@ -7868,7 +7335,6 @@ export class RemoteMirrorService {
       // and a fresh `updatedAt` — several times a second, on the same disk the
       // Session logs live on.
       const lastSeqBefore = runtime.record.lastSeq
-      const remoteArchivedBefore = runtime.record.remoteArchived === true
       await this.#replaySnapshot(runtime, snapshot)
       // The remote answered: the ladder, the streak and the reported failure are
       // over until something fails again.
@@ -7888,8 +7354,7 @@ export class RemoteMirrorService {
         )
       })
       this.#settleColdRemote(runtime, snapshot)
-      if (runtime.record.lastSeq !== lastSeqBefore
-        || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
+      if (runtime.record.lastSeq !== lastSeqBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
         // With the runtime, so a refusal both lands in the failure ladder below and
         // tells `#detectDivergence` that this position may not be on disk.
@@ -9197,96 +8662,6 @@ export class RemoteMirrorService {
     }
   }
 
-  /**
-   * Archive one local Session as part of the plugin's own cleanup.
-   *
-   * Every caller of this method is internal bookkeeping — a removed workspace,
-   * a pruned subagent mirror, a test-hidden mirror, an abandoned promotion — and
-   * none of them may reach the remote. The archive interposer in
-   * `remote/archive.ts` replaces the registry method itself, so the intent has
-   * to travel out of band: {@link #localOnlyArchives} marks the id for the
-   * duration of the call and {@link isLocalOnlyArchive} answers the interposer.
-   *
-   * `stopActivity` cannot carry that meaning. This method always passes `true`,
-   * so a flag read at the interposer could not tell a user's archive from this
-   * one. The actual reason archiving the remote would be wrong here is
-   * different per caller: `#retireWorkspace` has already detached the mirror
-   * Agent, and a remote archive of a Session the user only wanted hidden would
-   * be irreversible from the local UI.
-   */
-  async #archive(sessionId: SessionId): Promise<void> {
-    this.#localOnlyArchives.add(String(sessionId))
-    try {
-      await this.#workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
-    } catch (error) {
-      // Missing/active sessions are left alone; the new mirror is still usable.
-      this.#log.debug('dsh-waypoint: archive %s failed: %s', sessionId, String(error))
-    } finally {
-      this.#localOnlyArchives.delete(String(sessionId))
-    }
-  }
-
-  /**
-   * Retire the local projection replaced by a fresh mirror id.
-   *
-   * Archiving is the DSH-native way to hide it, but the Host may refuse an old
-   * projection its session index no longer knows. Leaving it visible and only
-   * logging at debug is what left header-only shells in the workspace after a
-   * reseed. Always detach the old id from its owning workspace accounting as
-   * well: archiving keeps the accounting slot by design, while this slot is
-   * retired for good, and the raw membership is what survives a restart even
-   * when archiving was refused. The artifact stays on disk and no remote write
-   * is involved. The owning workspace is passed in because DSH's public
-   * `sessionIds` getter filters out ids its header index does not know — exactly
-   * the ids whose archive can be refused — while `detachSession` uses the
-   * entity's raw accounting and is a no-op when the id was never attached.
-   * @param sessionId - old local id no longer referenced by a mirror record.
-   * @param workspace - local workspace the retired top-level mirror belonged to.
-   */
-  async #retireStaleProjection(sessionId: SessionId, workspace?: Workspace): Promise<void> {
-    const id = String(sessionId)
-    this.#localOnlyArchives.add(id)
-    try {
-      await this.#workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
-    } catch (error) {
-      this.#log.warn('dsh-waypoint: could not archive stale mirror projection %s locally: %s', id, String(error))
-    } finally {
-      this.#localOnlyArchives.delete(id)
-    }
-    if (workspace === undefined) return
-    try {
-      await workspace.detachSession(sessionId)
-    } catch (error) {
-      this.#log.warn('dsh-waypoint: could not detach stale mirror projection %s from its local workspace: %s', id, String(error))
-    }
-  }
-
-  /**
-   * Whether an archive of this Session in flight is the plugin's own cleanup.
-   *
-   * Read by the host-side archive interposer to decide whether the action may
-   * be forwarded to the remote host. Synchronous by design: the interposer
-   * consults it before any await, while the marking call still holds the id.
-   * @param localSessionId - the Session being archived.
-   * @returns true when this archive must stay local.
-   */
-  isLocalOnlyArchive(localSessionId: string): boolean {
-    return this.#localOnlyArchives.has(localSessionId)
-  }
-
-  /**
-   * Whether an unarchive of this Session in flight is the plugin's own bookkeeping.
-   *
-   * Read by the host-side interposer next to {@link isLocalOnlyArchive}, and for
-   * the same reason: a workspace restore unarchives its mirrors locally and must
-   * not wake the remote host.
-   * @param localSessionId - the Session being unarchived.
-   * @returns true when this unarchive must stay local.
-   */
-  isLocalOnlyUnarchive(localSessionId: string): boolean {
-    return this.#localOnlyUnarchives.has(localSessionId)
-  }
-
   #anchorFor(workspace: Workspace): string {
     for (const record of Object.values(this.#workspaceRows)) {
       if (record.localWorkspaceId === String(workspace.id)) return record.anchor
@@ -9357,25 +8732,19 @@ export class RemoteMirrorService {
     if (loaded.records === undefined) return
     this.#document = {
       version: MIRROR_VERSION,
-      sessions: loaded.records.sessions as MirrorState['sessions'],
       workspaces: loaded.records.workspaces as MirrorState['workspaces'],
       testHidden: loaded.records.testHidden as MirrorState['testHidden'],
     }
-    // Replay tables live in `mirror-windows.json`, never in `mirrors.json`, and
-    // only an accepted current-version record lets them be adopted.
-    await this.#replayWindows.adoptWindows(Object.keys(this.#sessionRows))
   }
 
   /**
-   * Retire the local projections the discarded record used to own.
+   * Delete the old local projections a discarded record used to own.
    *
-   * Once the old record is archived, its local Session ids are no longer mapped.
-   * DSH would treat their persisted headers as ordinary local Sessions and show
-   * them beside the fresh mirrors. Only rows and Sessions below this plugin's
-   * own `anchors` directory are touched: real local workspaces are left alone,
-   * the remote keeps every Session, and DSH's own archive set is the only local
-   * hiding mechanism (there is no public delete). Every step is best effort so a
-   * registry failure cannot stop the new mappings from being built.
+   * Only rows and Sessions below this plugin's own `anchors` directory are
+   * touched: real local workspaces are left alone and the remote keeps every
+   * Session. Old shadow artifacts are removed from disk and local workspace rows
+   * are deleted; nothing is added to DSH's local archive set. Every step is best
+   * effort so a registry failure cannot stop new mirrors from being built.
    */
   async #retireDiscardedProjection(): Promise<void> {
     try {
@@ -9386,18 +8755,11 @@ export class RemoteMirrorService {
         return relative !== undefined && relative !== ''
       }
       const seen = new Set<string>()
-      const archive = async (id: unknown): Promise<void> => {
+      const remove = async (id: unknown): Promise<void> => {
         const localId = String(id)
         if (id === undefined || localId === '' || seen.has(localId)) return
         seen.add(localId)
-        this.#localOnlyArchives.add(localId)
-        try {
-          await this.#workspaceRegistry.archiveSession(localId as SessionId, { stopActivity: true })
-        } catch (error) {
-          this.#log.warn('dsh-waypoint: could not archive discarded mirror Session %s locally: %s', localId, String(error))
-        } finally {
-          this.#localOnlyArchives.delete(localId)
-        }
+        await this.#removeShadowArtifacts(localId)
       }
       const registry = this.#workspaceRegistry
       if (typeof registry.list === 'function') {
@@ -9405,7 +8767,7 @@ export class RemoteMirrorService {
           try {
             if (!underOwnedAnchors(workspace.path)) continue
             const ids = Array.isArray(workspace.sessionIds) ? [...workspace.sessionIds] : []
-            for (const id of ids) await archive(id)
+            for (const id of ids) await remove(id)
             this.#internalWorkspaceDeletes.add(String(workspace.id))
             try {
               await registry.delete(workspace.id)
@@ -9425,7 +8787,7 @@ export class RemoteMirrorService {
       if (typeof persistence?.list === 'function') {
         try {
           for (const snapshot of await persistence.list()) {
-            if (underOwnedAnchors(snapshot.header?.cwd)) await archive(snapshot.header?.id)
+            if (underOwnedAnchors(snapshot.header?.cwd)) await remove(snapshot.header?.id)
           }
         } catch (error) {
           this.#log.warn('dsh-waypoint: could not list persisted Sessions while retiring discarded mirrors: %s', String(error))
@@ -9503,7 +8865,7 @@ export class RemoteMirrorService {
    */
   async #persistRecordFile(): Promise<void> {
     if (this.#refuseRebuild) return
-    await this.#replayWindows.write(this.#document, this.#mountedReplayMappings())
+    await this.#replayWindows.write(this.#document)
   }
 
   /**
@@ -9526,18 +8888,4 @@ export class RemoteMirrorService {
     )
   }
 
-  /**
-   * The remote→local tables of mounted mirrors, keyed as the record stores them.
-   *
-   * The owner refreshes these tables, and only a mounted mirror can replace its
-   * table on a save; an unmounted record keeps the table it was loaded with.
-   */
-  #mountedReplayMappings(): Map<string, ReadonlyMap<number, number>> {
-    const liveMappings = new Map<string, ReadonlyMap<number, number>>()
-    for (const runtime of this.#runtimes.values()) {
-      const ref = key(runtime.record.hostId, runtime.record.remoteSessionId)
-      liveMappings.set(ref, runtime.replay.remoteToLocalSeq)
-    }
-    return liveMappings
-  }
 }

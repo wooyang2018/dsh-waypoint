@@ -128,6 +128,14 @@ export interface HostsApi {
    * the same call.
    */
   readonly deleteWorkspace: (hostId: string, workspaceId: string) => Promise<{ deleted: boolean }>
+  /**
+   * Rebuild one workspace mirror locally from the remote.
+   *
+   * No remote write is involved: remote-archived Sessions stay absent, a running
+   * remote turn is not cancelled, and local shadows/drafts are recreated from the
+   * remote snapshots.
+   */
+  readonly restoreMirror: (hostId: string, workspaceId: string) => Promise<SyncHostResult>
 
   // --- Model catalog (Settings page and the composer model menu) ---
   readonly modelCatalog: (hostId: string) => Promise<ModelCatalogResult>
@@ -268,7 +276,8 @@ export function createHostsApi(ctx: Context): HostsApi {
     createLocalWorkspace: input => call('local/workspace/create', input),
     createWorkspace: (hostId, input) => call('host/workspace/create', { hostId, ...input }),
     renameWorkspace: (hostId, workspaceId, title) => call('host/workspace/rename', { hostId, workspaceId, title }),
-    deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
+  deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
+  restoreMirror: (hostId, workspaceId) => call('host/workspace/restore-mirror', { hostId, workspaceId }),
     sessions: (hostId, workspaceId) => call('host/sessions', {
       hostId,
       ...workspaceId === undefined ? {} : { workspaceId },

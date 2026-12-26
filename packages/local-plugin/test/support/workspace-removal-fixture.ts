@@ -37,6 +37,7 @@ export async function removalFixture(
   options: { readonly mirrorRemote?: boolean; readonly clock?: MirrorClock } = {},
 ) {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-dsh-'))
   const ctx = new Context()
   // Mirror fixtures stand for a Host with an owner Client attached. A case that
   // exercises the headless path replaces `hasLiveClient` on this same object.
@@ -455,7 +456,7 @@ export async function removalFixture(
       (session as unknown as { appendRecord(type: string, data: unknown): number }).appendRecord(type, data)
     },
   }
-  let service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter)
+  let service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter, dshHome)
   /**
    * Install the real archive interposer over the fake registry.
    *
@@ -467,7 +468,7 @@ export async function removalFixture(
    */
   let uninstallArchive = installRemoteSessionArchive(ctx, service)
   return {
-    ctx, host, hostB, workspace, stateDir, rows, sessions, agents, registry, effects, warnings, snapshots, answers,
+    ctx, host, hostB, workspace, stateDir, dshHome, rows, sessions, agents, registry, effects, warnings, snapshots, answers,
     /** Replace the host registry's contents, as removing a host does. */
     setRoster(next: Array<typeof host>) { roster = next },
     hosts,
@@ -531,7 +532,22 @@ export async function removalFixture(
     /** Sessions this fixture was asked to announce, in order. */
     announced,
     gateEvents(gate: Promise<void>) { eventGate = gate },
-    async state() { return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8')) },
+    async state() {
+      let durable: Record<string, unknown> = { version: 3, workspaces: {}, testHidden: [] }
+      try {
+        durable = JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8')) as Record<string, unknown>
+      } catch {
+        // A profile that never mirrored a workspace has no durable record yet.
+      }
+      const sessions = Object.fromEntries(service.mirrorRecords().map(record =>
+        [`${record.hostId}:${record.remoteSessionId}`, record]))
+      return { ...durable, sessions } as {
+        version: number
+        workspaces: Record<string, { anchor: string; removed?: boolean; title?: string; remoteTitle?: string }>
+        testHidden: string[]
+        sessions: Record<string, import('../../src/mirror/types.ts').MirrorRecord>
+      }
+    },
     /**
      * Report these remote Session ids as archived on the host.
      *
@@ -546,7 +562,7 @@ export async function removalFixture(
     async restart(beforeStart?: () => Promise<void>) {
       await service.dispose()
       await beforeStart?.()
-      service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter)
+      service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter, dshHome)
       uninstallArchive()
       uninstallArchive = installRemoteSessionArchive(ctx, service)
       await service.start()

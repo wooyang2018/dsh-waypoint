@@ -264,6 +264,14 @@ const HANDLERS: EndpointHandlers = {
     await mirrors?.remoteWorkspaceGone(hostId, workspaceId)
     return deleted
   },
+  'host/workspace/restore-mirror': async ({ mirrors, payload }) => {
+    const body = requireRecord(payload)
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    return await mirrors.restoreWorkspaceMirror(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'workspaceId'),
+    )
+  },
   'host/directory/list': ({ service, payload }) => {
     const body = requireRecord(payload)
     return listRemoteDirectories(service, requireStringField(body, 'hostId'), optionalStringField(body, 'path') ?? '~')

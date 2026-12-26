@@ -46,6 +46,7 @@ import { FORWARD_VERBS } from './forward-verbs.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
 import { MODEL_FIXTURE_VERBS } from './model-fixture-verbs.mjs'
 import {
+  agentPost,
   agentRoute,
   pollRemote,
   remoteSessionIdFor,
@@ -1042,6 +1043,30 @@ export const CORE_VERBS = {
       ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
       ...recordedIds === undefined ? {} : { newCount: newIds.length, newIds },
     }
+  },
+
+  /**
+   * Unarchive one Session on the remote host's own agent API, as the remote Web
+   * UI would. Local mirroring only observes the result: the next sync sees the
+   * Session listed again and seeds a fresh shadow from its snapshot.
+   */
+  'session.remote-unarchive': async context => {
+    requireApi(context)
+    const sessionId = remoteSessionIdFor(context)
+    if (sessionId === '') throw new Error('session.remote-unarchive needs a remote Session id')
+    const answer = await agentPost(
+      context.destination,
+      `sessions/${encodeURIComponent(sessionId)}/unarchive`,
+      {},
+      context.remoteHome,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.unarchived`,
+      'the remote Session was unarchived',
+      'status' in answer && answer.status >= 200 && answer.status < 300,
+    )
+    return { status: 'status' in answer ? answer.status : 0, sessionId }
   },
 
   /**

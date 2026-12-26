@@ -76,33 +76,4 @@ describe('the sandbox mode of a mirrored Session', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('re-attaches onto the same replayed mode, still without a write', async () => {
-    // A re-attach is where the repair was most likely to fire: the local
-    // projection survives in the Session the mirror reuses, and a remote that
-    // moved on while this machine was down makes the two differ.
-    const test = harness()
-    projectSandboxMode(test, 'danger-full-access')
-    test.setRemote([parent])
-    test.setSnapshot(parent.sessionId, snapshotEndingIn('workspace-write'))
-    let second: ReturnType<typeof test.newService> | undefined
-    try {
-      await test.service.start()
-      const record = Object.values((await test.state()).sessions)
-        .find(entry => entry.remoteSessionId === parent.sessionId)
-      assert.ok(record !== undefined, 'the fixture must mirror the parent Session')
-      assert.deepEqual(replayedModes(test, record.localSessionId), ['workspace-write'])
-      await test.service.dispose()
-
-      second = test.newService()
-      await second.start()
-      // A second mount replays nothing new: the event is already in the local log
-      // and the mirror record says so, so the log still holds exactly one mode.
-      assert.deepEqual(replayedModes(test, record.localSessionId), ['workspace-write'],
-        're-attaching adds no second mode event')
-      assert.deepEqual(test.commands, [], 'and re-attaching sends the host nothing either')
-    } finally {
-      await second?.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
 })

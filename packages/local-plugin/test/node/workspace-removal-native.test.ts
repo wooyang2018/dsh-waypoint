@@ -44,7 +44,7 @@ async function nativeFixture() {
 }
 
 describe('native workspace registry removal', () => {
-  it('uses the native durable deletion event, keeps directories and history, and restores only on add', async () => {
+  it('uses the native durable deletion event, deletes local shadows, keeps the anchor, and restores fresh on add', async () => {
     const f = await nativeFixture()
     try {
       await f.service.start()
@@ -57,12 +57,14 @@ describe('native workspace registry removal', () => {
       await f.service.sync()
       assert.equal(registry.list().length, 0)
       await access(row.path)
-      assert.equal(f.sessions.has(sessionId), true)
+      assert.equal(f.sessions.has(sessionId), false, 'the shadow Session is deleted, not archived')
       assert.equal(f.agents.size, 0)
       assert.equal(f.effects.cancellations, 0)
       await f.add()
       assert.equal(registry.list().length, 1)
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), sessionId)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, sessionId, 'restore seeds a fresh shadow')
       assert.equal(f.agents.size, 1)
     } finally { await f.close() }
   })

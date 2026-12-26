@@ -111,25 +111,6 @@ describe('remote path resolution', () => {
     return { cursor: (events.at(-1)?.seq ?? -1) + 1, live: true, truncated: false, events }
   }
 
-  /**
-   * Mount one mirrored Session whose workspace is a catch-all rooted at a home
-   * directory.
-   *
-   * That is the one shape in which no amount of string analysis names a host, so a
-   * recorded producer is the only thing that can answer — which is what makes the
-   * assertions below measure the recording rather than the layered rule.
-   *
-   * @param events - the remote log window the mirror seeds and streams from.
-   */
-  async function mountedCatchAll(events: ReturnType<typeof remoteEvent>[]) {
-    const fixture = harness()
-    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
-    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
-    fixture.setSnapshot(parent.sessionId, snapshotOf(events))
-    await fixture.service.start()
-    return fixture
-  }
-
   it('resolves a path on the host that owns it, not the host that encloses it', async () => {
     const fixture = await mounted()
 
@@ -158,23 +139,6 @@ describe('remote path resolution', () => {
 
     // A path no host serves at all narrows to nothing.
     assert.deepEqual(fixture.service.remotePathClaimants('/srv/outside'), [])
-  })
-
-  it('keeps ungrouped workspaces out of attribution but not out of confinement', async () => {
-    const fixture = harness()
-    // Only an ungrouped home encloses the path.
-    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
-    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
-    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
-    await fixture.service.sync()
-
-    // It hosts Sessions; it does not name a checkout, so it never answers "whose
-    // is this remote path".
-    assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00/project'), [])
-
-    // Confinement asks a different question — "is this inside a mirror at all" —
-    // and an ungrouped workspace does cover it, so the answer stays true.
-    assert.equal(fixture.service.ownsMirroredRemotePath('/data/home/user00/project'), true)
   })
 
   it('narrows to the only host when their roots do not overlap', async () => {
@@ -255,33 +219,6 @@ describe('remote path resolution', () => {
       fixture.service.hostForRemotePathOnBehalfOf('/srv/project', 'session-on-a'),
       'host-b',
       'layers 1–2 name B; the Session on A must not overrule them',
-    )
-  })
-
-  it('attributes a path only an ungrouped root covers to the Session\'s own host', async () => {
-    // `ungrouped` records never answer "whose checkout is this", and they still
-    // do not: the host is the Session's, and the catch-all only confirms the path
-    // is inside that host's world. Without this layer a Session that started in a
-    // home directory could not resolve its own paths at all.
-    const fixture = harness()
-    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
-    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
-    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
-    await fixture.service.sync()
-    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-test'))
-
-    assert.deepEqual(
-      fixture.service.remotePathClaimants('/data/home/user00/other'),
-      [],
-      'no real workspace claims it',
-    )
-    assert.equal(
-      fixture.service.hostForRemotePathOnBehalfOf('/data/home/user00/other', 'session-on-a'),
-      'host-test',
-    )
-    assert.equal(
-      fixture.service.remoteContextForSessionPath('session-on-a', '/data/home/user00/other')?.remoteRoot,
-      '/data/home/user00',
     )
   })
 
@@ -401,35 +338,6 @@ describe('remote path resolution', () => {
     assert.deepEqual(overlapping.service.remotePathClaimants('/srv/project-backup/x'), ['host-b'])
   })
 
-  it('recalls the host that produced a path, catch-all records included', async () => {
-    // The string alone cannot attribute this path: only an `ungrouped` root encloses
-    // it. Provenance can, because the adapter that canonicalized it knew which
-    // workspace it came from. This is the one place a catch-all may answer, and it
-    // only confirms that the path is still inside the host that produced it.
-    const fixture = harness()
-    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
-    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
-    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
-    await fixture.service.sync()
-
-    assert.equal(fixture.service.mintedContextForPath('/data/home/user00/other'), undefined)
-
-    fixture.service.noteMintedRemotePath('/data/home/user00/other', 'host-test')
-    assert.deepEqual(
-      fixture.service.mintedContextForPath('/data/home/user00/other'),
-      {
-        hostId: 'host-test',
-        remoteRoot: '/data/home/user00',
-        anchor: await anchorOf(fixture, 'host-test'),
-      },
-    )
-    // Provenance did not loosen the string-only question.
-    assert.equal(
-      fixture.service.remoteContextForRemotePath('/data/home/user00/other', 'host-test'),
-      undefined,
-    )
-  })
-
   it('keeps the newest producer of a path two hosts both serve', async () => {
     // Nothing else can choose between them; the most recent producer is the one
     // whose panel is about to issue commands for this string.
@@ -452,42 +360,6 @@ describe('remote path resolution', () => {
     assert.equal(fixture.service.mintedContextForPath('/data/shared')?.hostId, 'host-b')
   })
 
-  it('records the host a `/cd` replayed from the seed commits to', async () => {
-    // After a restart this seeded projection is what `workingDirectory.get` answers
-    // with, and the panel's first runner is bound to it. A seed never passes
-    // through `#appendEvent`, so this is the half that has to record on its own.
-    const cwd = '/data/home/user00/proj'
-    const fixture = await mountedCatchAll([remoteEvent(0, 'working-directory/change', { cwd })])
-    try {
-      assert.deepEqual(fixture.service.remotePathClaimants(cwd), [], 'no real workspace names it')
-      assert.equal(
-        fixture.service.remoteContextForRemotePath(cwd, 'host-test'),
-        undefined,
-        'and the catch-all is not a real workspace either, so the layers answer nothing',
-      )
-      assert.equal(fixture.service.mintedContextForPath(cwd)?.hostId, 'host-test')
-    } finally {
-      await fixture.service.dispose()
-      await fixture.ctx.fiber.dispose()
-    }
-  })
-
-  it('records the host a `/cd` on the live stream commits to', async () => {
-    // The stream shares `#appendEvent` with the snapshot replay, so one recording
-    // covers both; this case proves the funnel is reached after a mount as well.
-    const cwd = '/data/home/user00/other'
-    const fixture = await mountedCatchAll([remoteEvent(0, 'turn/start', { turn: 1 })])
-    try {
-      assert.equal(fixture.service.mintedContextForPath(cwd), undefined, 'nothing has named it yet')
-      fixture.pushEvent(parent.sessionId, remoteEvent(1, 'working-directory/change', { cwd }))
-      await new Promise(resolve => setTimeout(resolve, 60))
-      assert.equal(fixture.service.mintedContextForPath(cwd)?.hostId, 'host-test')
-      assert.deepEqual(fixture.service.remotePathClaimants(cwd), [], 'still not a real workspace')
-    } finally {
-      await fixture.service.dispose()
-      await fixture.ctx.fiber.dispose()
-    }
-  })
 })
 
 describe('a local @ file reference becomes a forwarded attachment', () => {

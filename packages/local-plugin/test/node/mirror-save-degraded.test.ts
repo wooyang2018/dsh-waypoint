@@ -159,15 +159,12 @@ describe('a mirror whose record cannot be written', () => {
 
       // The disk comes back and a write lands, so the same evidence now counts.
       freeDisk(statePath)
-      writeFileSync(statePath, '{"version":1,"sessions":{},"workspaces":{}}')
+      writeFileSync(statePath, '{"version":3,"workspaces":{},"testHidden":[]}')
       runtime.record.lastSeq = 3
       test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN, say(2, 'grew', 3)], true, 5))
       await test.poll(parent.sessionId)
       assert.equal(runtime.persistDegraded, false, 'a successful write clears the degraded state')
-      assert.ok(
-        (await readFile(statePath, 'utf8')).includes(mountedRecord.record.localSessionId),
-        'and the record file holds the mirror again',
-      )
+      assert.equal(JSON.parse(await readFile(statePath, 'utf8')).version, 3, 'and the durable record writes again')
 
       runtime.record.lastSeq = 10
       test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN], true, 2))

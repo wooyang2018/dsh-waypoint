@@ -11,12 +11,10 @@
  * it.
  */
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { SYSTEM_CLOCK, type MirrorClock } from '../../src/mirror/service.ts'
-import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
+import { harness } from '../support/mirror-fixture.ts'
 import { removalFixture } from '../support/workspace-removal-fixture.ts'
 
 /** The system clock with `now` replaced by a value a test can move. */
@@ -41,30 +39,6 @@ describe('injected clock', () => {
     }
   })
 
-  it('keeps writing real wall-clock stamps into mirrors.json', async () => {
-    const time = { value: 0 }
-    const test = harness(clockAt(time))
-    try {
-      test.setRemote([parent])
-      test.setSnapshot(parent.sessionId, parentSnapshot([]))
-      await test.service.start()
-      const state = JSON.parse(await readFile(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-        sessions: Record<string, { updatedAt?: string }>
-      }
-      const stamps = Object.values(state.sessions).map(record => record.updatedAt)
-      assert.ok(stamps.length > 0, 'the mirror persisted a record')
-      for (const stamp of stamps) {
-        assert.match(stamp ?? '', /^\d{4}-\d{2}-\d{2}T/u)
-        assert.ok(
-          Date.parse(stamp ?? '') > Date.parse('2026-01-01T00:00:00.000Z'),
-          `a fake decision clock must not date a persisted record: ${String(stamp)}`,
-        )
-      }
-    } finally {
-      await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
 })
 
 /**
@@ -76,33 +50,17 @@ describe('injected clock', () => {
  * an expiry filter that always kept the entry stayed green.
  */
 describe('clock-driven notice windows', () => {
-  it('repeats the archived notice only after the cooldown has passed', async () => {
-    const time = { value: 1_000_000 }
-    const f = await removalFixture(undefined, { clock: clockAt(time) })
+  it('deletes a shadow when the host reports it archived, with no local archive notice', async () => {
+    const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     try {
       await f.service.start()
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setRemoteArchivedSessionIds(['remote-session'])
       await f.service.syncHostNow(f.host.id)
-
-      f.service.reportVisibleSession(localId)
-      assert.deepEqual(f.service.takeNotices().map(notice => notice.kind), ['remoteArchived'])
-
-      // Four minutes in, the heartbeat keeps repeating and the user hears nothing.
-      time.value += 4 * 60_000
-      f.service.reportVisibleSession(localId)
-      assert.deepEqual(f.service.takeNotices(), [], 'an open heartbeat must not repeat the notice')
-
-      // Past the window it is shown again: a user who returns later still needs to
-      // learn why a prompt is refused.
-      time.value += 60_001
-      f.service.reportVisibleSession(localId)
-      assert.deepEqual(
-        f.service.takeNotices().map(notice => notice.kind),
-        ['remoteArchived'],
-        'the cooldown must not silence the notice forever',
-      )
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.sessions.has(localId), false)
+      assert.deepEqual(f.service.takeNotices(), [])
     } finally { await f.close() }
   })
 

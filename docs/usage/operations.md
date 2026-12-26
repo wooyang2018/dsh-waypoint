@@ -80,7 +80,7 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 | `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
 | `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
 | `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
-| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后主机记录、隧道与运行时都没了。**镜像行也会在下一趟同步里退役**：插件按主机表对账，凡是被删主机留下的工作区与会话镜像都会被标成已移除、会话归档、本地行移出侧栏，但**记录保留**——因为主机 id 是目的地的稳定哈希，重新添加同一台主机时这些历史会被复用而不是重建 |
+| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后主机记录、隧道与运行时都没了。**镜像行也会在下一趟同步里退役**：插件按主机表对账，被删主机留下的工作区影子的本地 Session 被删除、本地行移出侧栏，绑定记录标成已移除但保留——主机 id 是目的地的稳定哈希，重新添加同一台主机后可以用 **Restore mirror** 从远端快照重建新影子 |
 
 行下面展开的卡片装着带确认的 **Model source** 开关、**Auto-deploy** 开关、DSH 更新行、隧道行、诊断带，以及已发布端口的行。连接正在重试时，行上写 **Connection problem; retrying automatically…** 与 `Auto-retry #N in Ns`。
 
@@ -124,11 +124,11 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 ### 什么会被镜像，以及什么时候
 
-已连接主机按 `max(5s, mirrorPollMs × 4)` 对账一次，所以侧栏会自己填上。三条规则决定复制什么：
+已连接主机按 `max(5s, mirrorPollMs × 4)` 对账一次，所以侧栏会自己填上。规则只有一条：**只镜像主机归属于某个已镜像注册工作区的会话。** `workspaceId` 是主机自己的归属判断；插件不从会话的 `cwd` 推断，主机留在所有工作区之外的会话（远端的 Ungrouped）完全不被镜像，也没有本地兜底桶。面向模型的 `remote_session_create` 工具带裸 `cwd` 时在主机上创建，同样不镜像。
 
-- **只有主机归属于某个已注册工作区的会话。** `workspaceId` 是主机自己的归属判断；插件不从会话的 `cwd` 推断，主机留在所有工作区之外的会话完全不被镜像。这里刻意没有例外：面向模型的 `remote_session_create` 工具带裸 `cwd` 时在主机上创建而不镜像。更早版本为此类会话建过的镜像原样留着，但没有任何东西重新挂载它们。
-- **在这里归档的会话保持归档。** 本地归档是用户的决定，所以之后的一趟既不会重新挂载镜像，也不会重开它的行。
-- **在这里移除的工作区行保持移除。** 删掉镜像行会记录一次移除，按工作区 id **和**目录双重匹配，所以即使在主机上同一路径重建了注册，也不会被镜像，直到用户重新添加。
+**远端归档集合是唯一的归档权威。** 远端 `archivedSessionIds` 里的会话不镜像；已有影子对应的远端会话一旦被归档、从远端列表消失或不再归属于某个已镜像工作区，下一趟同步就删除它的影子，本地那一行随之消失。在远端 DSH 取消归档之后，下一趟同步从远端快照新建影子（新本地 id）。没有本地归档状态，也没有"远端已归档"提示或提示前的归档拒绝。
+
+**远端工作区注册消失时，本地行、它的影子与绑定记录一起删掉，不写移除墓碑。** 在远端重新注册同一目录后，下一趟同步会自动重新镜像。只有**从本地侧栏删除镜像工作区**才写本地移除墓碑：它按工作区 id **和**远端目录双重匹配，是粘性的，直到 **Restore mirror** 或显式重新添加。
 
 ### 主机卡片的 Workspaces 列表
 
@@ -140,19 +140,21 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 | 状态（点的标签） | 含义 | `⋯` 菜单给什么 |
 |---|---|---|
-| **Synced** | 该行在侧栏里 | **New session**、**Rename**、**Copy path**、**Delete** |
+| **Synced** | 该行在侧栏里 | **Restore mirror**、**New session**、**Rename**、**Copy path**、**Delete** |
 | **Pending** | 在主机上已注册，尚未镜像 | **New session**（先跑一次同步）、**Copy path**、**Delete** |
 | **Removed here** | 用户早先删了这个镜像；任何一趟都不会把它带回来 | **Restore mirror**、**Copy path** |
 
-已连接的 agent 不广告 `workspace.rename` / `workspace.delete` 时，重命名与删除被禁用；重装远端 agent 即可启用。**Restore mirror** 是被移除行的第一条菜单项而不是行上的按钮：它是那一行存在的唯一理由。
+已连接的 agent 不广告 `workspace.rename` / `workspace.delete` 时，重命名与删除被禁用；重装远端 agent 即可启用。**Restore mirror** 在 `Synced` 与被移除的行上都是第一条菜单项而不是行上的按钮。对已移除的行点击它直接恢复；对 `Synced` 行点击它会先在工作区行下方展开内联确认，说明本机未发送的草稿、置顶等视图状态会被丢弃，而远端会话、归档状态和正在运行的轮次不受影响。恢复成功后设置页等待该行变成 `Synced` 且带本地工作区 id，然后给出成功 toast；行还没刷新到 `Synced` 时给出一条"已开始重建、稍后刷新"的滞后 toast，失败则在列表上方显示错误 banner。
 
-**Sync to this machine** 是整台主机一个按钮，在分组头部。它立刻跑一趟并报告做了什么——新工作区与会话，加上跳过了什么（被移除的工作区、本地已归档的会话、被隐藏的工作区）——并把最后一次结果留在自己下面，一行里依次是时间与计数（`上次同步 12:03 · 新增 3 个工作区、5 个会话`）。被跳过的计数才是重点：一趟什么都没加的同步看起来与一趟从没跑过的同步一模一样。
+**Sync to this machine** 是整台主机一个按钮，在分组头部。它立刻跑一趟并报告做了什么——新工作区与会话，加上跳过了什么（被移除的工作区、被隐藏的工作区）——并把最后一次结果留在自己下面，一行里依次是时间与计数（`上次同步 12:03 · 新增 3 个工作区、5 个会话`）。被跳过的计数才是重点：一趟什么都没加的同步看起来与一趟从没跑过的同步一模一样。
 
 ### 在任一侧移除一个注册
 
-那个菜单里的 **Delete** 先请求主机丢掉注册，然后退役本地镜像。DSH 对移除工作区的语义在主机侧生效：**目录与每一份会话日志都留着**，那些会话在远端 DSH 的 Ungrouped 下显示。因为本插件只镜像被归属的会话，本地这一侧不会在一个新桶里重建它们：行被移除，它的镜像绑定被丢掉，那些绑定指名的本地行被归档出侧栏。**Restore mirror**（或再次添加那个目录）从远端日志重新 seed 全新的投影——远端是事实来源，所以恢复它不需要镜像的任何本地状态。
+那个菜单里的 **Delete** 先请求主机丢掉注册，然后由 `remoteWorkspaceGone` 退役本地镜像：本地行被删除，该锚点下的全部影子被删除，绑定记录也一起删掉，**不写移除墓碑**。DSH 对移除工作区的语义在主机侧生效：**目录与每一份会话日志都留着**，那些会话在远端 DSH 的 Ungrouped 下显示。因为本插件只镜像被归属的会话，本地这一侧不会在一个新桶里重建它们。若之后在同一远端重新注册这个工作区，下一趟同步会自动重新镜像——远端是事实来源，本地不需要保留旧状态。
 
-从侧栏删除镜像行（原生工作区删除）是另一个决定：那是"在本地隐藏"，它归档被镜像的会话但保留绑定，所以重新添加会复用既有的本地历史——删除对话框的描述就是这么说的。
+从侧栏删除镜像行（原生工作区删除）是另一个决定：那是"在本地移除"。它在绑定记录上写粘性的 `removed` 墓碑、删除该工作区的影子与本地行；即使远端仍列着它，后续同步也不会自动重建。**Restore mirror**（或再次添加那个目录）会清掉墓碑、复用锚点并从远端快照重新 seed 全新的影子；本机未发送的草稿与置顶等视图状态被丢弃，远端工作区、文件与会话不受影响。
+
+**Restore mirror 对 `Synced` 行也提供**：它是"丢掉本地投影、从远端重新拉取"的本地操作，适用于想清掉本地状态或修复本地镜像的情况。它不写远端工作区、不归档/取消归档/取消远端会话；远端已归档的会话保持不出现，远端运行中的轮次继续（新影子按快照跟随）。
 
 ## 4. 使用普通的对话界面
 
@@ -241,12 +243,12 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 选中的模型由一次独立的转发写入远端会话日志；提示本身不携带模型选择。远端不认这个模型时，选择器会报错并停在原来的模型上。
 - 镜像按 `mirrorPollMs` 轮询远端日志，只追加连续的事件，并在一个冷的远端会话被完全追上时停下。一条新提示会重启它。日志里的一个空洞会作为记录写进会话，而不是被悄悄跳过（[session-events.md](../internals/session-events.md)）。
 - 长于 `mirrorMaxEvents` 的远端会话从可用尾部里第一个完整轮开始镜像；更早的历史留在远端会话里。提高这个上限可以往更早镜像，或者直接在那台远端主机上工作。
-- 归档一个镜像会话也会归档它的远端会话，取消归档则恢复它。两个方向都需要 agent 广告 `session.archive` 与 `session.unarchive`；缺这对时插件**拒绝**归档（会话留在列表里），因为一个被归档却没有回头路的远端会话跑不了任何模型步骤，而在本地假装归档成功只会让这台机器看不见一个远端仍活着的会话。归档总是**远端成功之后**才隐藏本地那一行，而且只有成功之后才拆掉镜像，所以远端调用失败时会话仍然在列表里、**点开仍是原来那段对话**，可以再点一次，同时有一条 toast 说明原因（"检查远端连接后重试"）。
-- **主机断开时，归档与取消归档的说法不同。** 归档被拒绝并留下一条 toast；取消归档则**失败关闭**：它不会在本地假装恢复，因为远端仍归档着、仍拒绝每一步模型步骤，本地点开只会看到一个"活着但不说话"的会话。这两种都与"agent 太旧"分开：后者要重装，前者只要点 **连接**。
-- 已归档的镜像永不被重建。对账跳过任何镜像已归档的会话，所以一次重启会把它留在归档状态，什么也不删——取消归档仍能恢复对话。
+- 归档一个镜像会话会先归档它的远端会话，**远端成功之后直接删除本地影子**，而不是把本地会话写进 DSH 的本地归档集合。删除影子会停止本地跟随，但不取消远端工作；门面 Agent 被反注册，Session 从本地 store 摘掉（发出 `session/disposed`）并从本地工作区会计中 detach，插件自有的会话产物也被删除。插件需要 agent **同时**广告 `session.archive` 与 `session.unarchive`；缺任一时**拒绝**归档（会话留在列表里），因为一个被归档却没有回头路的远端会话跑不了任何模型步骤。远端归档失败（包括主机断开）时影子保留、拒绝归档并给出一条 toast（"检查远端连接后重试"），会话仍可打开、可重试。
+- **取消归档不经过插件。** 插件只替换 `workspaceRegistry.archiveSession`，不安装 `unarchiveSession` 替换，也不向主机转发取消归档；影子从不进入本地归档集合，所以本地没有可取消的归档。在远端 DSH 取消归档后，下一趟同步会从远端快照为它新建一个影子。
+- 草稿（还没发过第一条提示、没有远端会话的 pending blank）归档时只本地删除，不调用远端。远端归档集合中的会话不镜像；同步观察到影子对应的远端会话被归档或从列表消失，就删除该影子。没有"远端已归档"的提示或警告。
 - 镜像会话的 `/` 菜单与命令执行由它的主机作答，前提是 agent 广告 `session.catalog` / `session.command`；`mirrorRemoteCatalog: false` 把菜单留给这台机器。
 
-**「归档」写的是哪个服务，先说清。** 侧栏按钮解析到 `uiWorkspace.archiveSession`，落到 Host 的 **`workspaceRegistry`** 上——`archiveSession` 与 `unarchiveSession` 是这个服务的方法，不是 `sessionController` 的（重命名与 fork 才是 `sessionController` 的 `rename`/`fork`）。插件拦截器在 `packages/local-plugin/src/remote/archive.ts`，远端能力名是 `session.archive` 与 `session.unarchive`。层次与机制见 [session-adapters.md](../internals/session-adapters.md) 与 [sessions.md](../internals/sessions.md)。
+**「归档」写的是哪个服务，先说清。** 侧栏按钮解析到 `uiWorkspace.archiveSession`，落到 Host 的 **`workspaceRegistry`** 上——`archiveSession` 是这个服务的方法，不是 `sessionController` 的（重命名与 fork 才是 `sessionController` 的 `rename`/`fork`）。插件拦截器在 `packages/local-plugin/src/remote/archive.ts`，只替换 `archiveSession`；远端能力名是 `session.archive` 与 `session.unarchive`。层次与机制见 [session-adapters.md](../internals/session-adapters.md) 与 [sessions.md](../internals/sessions.md)。
 
 ## 9. 手动安装器（仅调试）
 
@@ -326,14 +328,14 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 安装以 `install/failed` 失败，stderr 说无法切换部署或前一个部署没有停 | 请求从 `systemd` 切换到 `nohup`（或反向）时旧进程不肯停，安装器拒绝再起第二个 `dsh web` | 先按 §11 停掉旧监督路径（`systemctl --user disable --now …` 或 `web.pid`），确认没有残留 `dsh web` 后重试 |
 | `remote agent state file was not found` | Auto-deploy 被关，或远端启动失败 | 点 **Reinstall remote agent**；查 `$DSH_HOME/waypoint-agent/web.log` |
 | `does not accept POST` | 远端 agent 比本地插件老 | 点 **Reinstall remote agent** |
-| 远端工作区不在侧栏 | 要么从没添加过，要么它的镜像行早先被删了（那次移除是粘性的） | 打开 **设置 → 远程开发** 看该行的点：**Removed here** 表示 `⋯` → **Restore mirror**；**Pending** 表示 **Sync to this machine**。主机留在所有工作区之外的会话完全不被镜像 |
+| 远端工作区不在侧栏 | 要么从没添加过，要么远端注册已被删除，要么镜像行在本地被移除了（那次移除是粘性的） | 打开 **设置 → 远程开发** 看该行的点：**Removed here** 表示 `⋯` → **Restore mirror**；**Pending** 表示 **Sync to this machine**。列表里连这一行都没有而远端注册也已不存在时，先在远端重新注册该工作区，下一趟同步会自动镜像。主机留在所有工作区之外的会话完全不被镜像 |
 | 行上说 **Removed here** 但侧栏还显示它 | 主机或目录拼写不同 | 状态按主机、按工作区 id 与目录双重匹配；查该行所属的主机卡片 |
-| 在镜像会话里发消息被拒，因为远端会话已归档 | 主机归档了那个会话；这一侧保留着行与历史 | 在远端 DSH 里取消归档，然后重发——下一趟会清掉告警 |
+| 远端归档了一个镜像会话，本地那行没有立刻消失 | 同步尚未跑到 | 等下一趟同步（默认约 6 秒）；归档集合是权威，同步会删除该影子。要恢复对话，在远端 DSH 取消归档，下一趟同步会从快照新建影子 |
 | 原生会话没有回复 | 没有本地 key 可拷，远端也没有凭据 | 看 **Model source**；要么把主机切到 **Local proxy**，要么在远端 DSH 上配置凭据 |
 | `DeepSeek Messages request failed (404)` | 代理上游指向了错的 provider 根或路径 | 设 `credentialProxyUpstream: https://api.deepseek.com/anthropic`；固定代理保留 `/anthropic` 前缀，也容忍它已经在请求路径上；重装本地插件 |
 | 审批出现在本地，但远端工具仍失败 | 决定已送达，工具在远端失败 | 查看远端工具结果 |
 | `dsh-waypoint: question stream <host> failed: …` | 那台主机的 agent 服务不了提问桥，或一条能到主机但到不了它 agent 的隧道 | 重连那台主机：连接流程会替换版本不同的 agent。这条日志每个不同的失败只记一次，并且只在流已送出过一帧之后才会再记，所以在 `warn` 级别上重复出现意味着失败本身变了 |
-| 重启后已归档的镜像又回来了 | 远端 agent 缺少 `session.unarchive` 或 `session.archive`，插件拒绝这次归档 | 重装远端 agent 让归档这一对被广告；镜像此前不会归档 |
+| 归档镜像会话被拒绝，提示远端不支持 | 远端 agent 缺少 `session.archive` 或 `session.unarchive` | 重装远端 agent 让归档这一对被广告；缺任一时插件拒绝归档，会话留在列表里，不会本地假装归档 |
 | 睡眠之后隧道断了 | SSH 重置 | 插件自己会重连；或者点 **Connect** |
 | 远端重启之后卡片停在**等待主机** | `reconnectWindowMs`（默认 120 s）就是为一次重启设的窗口；超出它的宕机不是重启，而是一台没在回来的机器 | 插件仍在低频探测（`maxReconnectDelayMs`，默认 30 s），主机一回来就自动接上；要更长的容忍就调大 `reconnectWindowMs`（`0` = 永不放弃）。卡在 **等待主机** 不等于失败，点 **Connect** 也仍然立即尝试 |
 | 安装失败并点名 npm 全局前缀 | npm 为该账户写不了 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 什么都没打印 | 把 `remoteGlobalPrefix` 设成你拥有的目录（例如 `~/npm-global`）再试。这里刻意没有回退的安装位置。`doctor` 区分那两个写入目标 |
@@ -350,8 +352,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 远端 systemd：`journalctl --user -u dsh-waypoint-agent -f`。
 - 远端 nohup：`$DSH_HOME/waypoint-agent/web.log`。
 - 本地主机注册表：`$DSH_HOME/waypoint/hosts.json`（含令牌；不要粘贴）。
-- 本地镜像映射：`$DSH_HOME/waypoint/mirrors.json`（含本地与远端会话 id）。版本与当前构建不同的记录在启动时被原样移入 `$DSH_HOME/waypoint/discarded/<时间>-<后缀>/`，并随同归档 `mirror-windows.json`；本地会话身份重新从远端生成，归档不可被插件读回。损坏的映射不会被移走，而是保留原文件并暂停镜像直到人工处理（见[本地状态归属](../internals/local-state-ownership.md)）。
-- 本地重放表：`$DSH_HOME/waypoint/mirror-windows.json`（每个镜像会话一张 `[remoteSeq, localSeq]` 表；是提示性的，删掉安全——它只缩短一次 fork 或一次压缩在重启之后能证明的区间）。
+- 本地镜像绑定：`$DSH_HOME/waypoint/mirrors.json`（当前 `MIRROR_VERSION=3`，只保存 `version`、`workspaces`、`testHidden`：工作区绑定与测试可见性，不含会话 id、会话进度或重放表）。会话映射与重放表只活在内存，重启或恢复后从远端快照重新 seed 新本地 id。版本与当前构建不同的记录在启动时被原样移入 `$DSH_HOME/waypoint/discarded/<时间>-<后缀>/`，此后不再被插件读回；其旧本地投影在本机清理，原生本地工作区与远端会话不动。损坏的记录不会被移走，而是保留原文件并暂停镜像直到人工处理（见[本地状态归属](../internals/local-state-ownership.md)）。
 - 本地 agent 工具开关：`$DSH_HOME/waypoint/preferences.json`。
 - 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。
 

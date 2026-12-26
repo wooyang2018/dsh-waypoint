@@ -603,9 +603,8 @@ describe('lazy remote Session creation', () => {
       const before = new Set(test.sessions.keys())
       test.setFailEnter(true)
       await assert.rejects(test.service.startBlankSession('host-test', { localWorkspaceId }))
-      const created = [...test.sessions.keys()].find(id => !before.has(id))
-      assert.ok(created)
-      assert.ok(test.archived.includes(created))
+      assert.equal([...test.sessions.keys()].some(id => !before.has(id)), false, 'the failed blank is deleted, not left behind')
+      for (const id of test.archived) assert.equal(before.has(id), false, 'a deleted blank is never locally archived')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
@@ -904,9 +903,8 @@ describe('blank remote Session deduplication', () => {
       const before = new Set(test.sessions.keys())
       test.setFailEnter(true)
       await assert.rejects(test.service.startBlankSession('host-test', { localWorkspaceId }))
-      const created = [...test.sessions.keys()].find(id => !before.has(id))
-      assert.ok(created)
-      assert.ok(test.archived.includes(created))
+      assert.equal([...test.sessions.keys()].some(id => !before.has(id)), false, 'the failed blank is deleted, not left behind')
+      for (const id of test.archived) assert.equal(before.has(id), false, 'a deleted blank is never locally archived')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
@@ -946,7 +944,7 @@ describe('blank remote Session deduplication', () => {
 })
 
 describe('ephemeral remote drafts', () => {
-  it('archives an unsent draft when the plugin is disposed', async () => {
+  it('deletes an unsent draft when the plugin is disposed', async () => {
     const test = harness()
     try {
       await test.service.start()
@@ -954,7 +952,8 @@ describe('ephemeral remote drafts', () => {
       assert.ok(localWorkspaceId)
       const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
       await test.service.dispose()
-      assert.equal(test.archived.includes(blank.localSessionId), true)
+      assert.equal(test.sessions.has(blank.localSessionId), false)
+      assert.equal(test.archived.includes(blank.localSessionId), false)
     } finally {
       await test.ctx.fiber.dispose()
     }
@@ -1261,9 +1260,8 @@ describe('native draft promotion', () => {
       const before = new Set(test.sessions.keys())
       test.setFailEnter(true)
       await assert.rejects(test.service.startBlankSession('host-test', { localWorkspaceId }))
-      const created = [...test.sessions.keys()].find(id => !before.has(id))
-      assert.ok(created)
-      assert.ok(test.archived.includes(created))
+      assert.equal([...test.sessions.keys()].some(id => !before.has(id)), false, 'the failed blank is deleted, not left behind')
+      for (const id of test.archived) assert.equal(before.has(id), false, 'a deleted blank is never locally archived')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

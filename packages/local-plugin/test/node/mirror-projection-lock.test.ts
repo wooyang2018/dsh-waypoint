@@ -22,8 +22,6 @@
  * is exactly what is under test and cannot be trusted to report on itself.
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
@@ -58,8 +56,9 @@ type Fixture = ReturnType<typeof harness>
 function persistedState(test: Fixture): {
   sessions: Record<string, { lastSeq: number; localSessionId: string }>
 } {
-  return JSON.parse(readFileSync(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
-    sessions: Record<string, { lastSeq: number; localSessionId: string }>
+  return {
+    sessions: Object.fromEntries(test.service.mirrorRecords().map(record =>
+      [`${record.hostId}:${record.remoteSessionId}`, record])),
   }
 }
 
