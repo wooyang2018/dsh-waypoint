@@ -2101,7 +2101,7 @@ export class RemoteAgentService {
   // --------------------------------------------------------------------------
 
   /**
-   * Read the newest page of one session's event log.
+   * Read one page of a session's event log.
    *
    * `limit` is how much *history* the caller wants, and this method honours it up
    * to `maxSnapshotEvents`. That ceiling is a bound on one reply rather than on
@@ -2110,8 +2110,23 @@ export class RemoteAgentService {
    * is what `maxSnapshotEvents` protects — a request cannot make this host
    * serialise an unbounded reply — so a larger ask is served by paging the
    * durable log instead of by silently truncating to the ceiling.
+   *
+   * Without `from` the page is the newest window, which is what a seed and a
+   * compatibility caller expect. With `from` the page starts at that sequence
+   * number and moves forward, so a mirror that already holds everything below it
+   * asks for the delta instead of re-reading the same tail. `cursor` remains the
+   * end of the whole log in both modes; `truncated` in forward mode means the
+   * requested start was no longer readable (the next returned event starts later),
+   * not that more events follow this page.
    */
-  async snapshotSession(hostId: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
+  async snapshotSession(hostId: string, sessionId: string, limit?: number, from?: number): Promise<SessionSnapshot> {
+    if (from !== undefined && (!Number.isSafeInteger(from) || from < 0)) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'from must be a non-negative safe integer',
+        details: { from },
+      })
+    }
     const wanted = Math.max(limit ?? this.config.defaultSnapshotEvents, 1)
     const pageSize = this.config.maxSnapshotEvents
     // A reply never exceeds one page, however much was asked for. Both branches
@@ -2123,8 +2138,34 @@ export class RemoteAgentService {
     const live = this.ctx.sessions.get(sessionId as SessionId)
     if (live !== undefined) {
       const end = live.seq
-      const from = Math.max(0, end - bounded)
-      const events = live.snapshotEvents(from as SessionLogOffset, end as SessionLogOffset).map(toWireEvent)
+      if (from !== undefined) {
+        if (from >= end) {
+          return {
+            hostId,
+            sessionId,
+            cursor: end,
+            live: true,
+            workspaceId,
+            cwd: live.header.cwd ?? null,
+            events: [],
+            truncated: false,
+          }
+        }
+        const to = Math.min(end, from + bounded)
+        const events = live.snapshotEvents(from as SessionLogOffset, to as SessionLogOffset).map(toWireEvent)
+        return {
+          hostId,
+          sessionId,
+          cursor: end,
+          live: true,
+          workspaceId,
+          cwd: live.header.cwd ?? null,
+          events,
+          truncated: events.length > 0 && events[0]!.seq > from,
+        }
+      }
+      const legacyFrom = Math.max(0, end - bounded)
+      const events = live.snapshotEvents(legacyFrom as SessionLogOffset, end as SessionLogOffset).map(toWireEvent)
       return {
         hostId,
         sessionId,
@@ -2133,7 +2174,7 @@ export class RemoteAgentService {
         workspaceId,
         cwd: live.header.cwd ?? null,
         events,
-        truncated: from > 0,
+        truncated: legacyFrom > 0,
       }
     }
 
@@ -2149,6 +2190,34 @@ export class RemoteAgentService {
     const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
     try {
       if (snapshot.eventCount !== undefined) {
+        if (from !== undefined) {
+          const total = snapshot.eventCount
+          if (from >= total) {
+            return {
+              hostId,
+              sessionId,
+              cursor: total,
+              live: false,
+              workspaceId,
+              cwd: snapshot.header.cwd ?? null,
+              events: [],
+              truncated: false,
+            }
+          }
+          const count = Math.min(bounded, total - from)
+          const page = await handle.read(from, count)
+          const events = page.events.map(toWireEvent)
+          return {
+            hostId,
+            sessionId,
+            cursor: total,
+            live: false,
+            workspaceId,
+            cwd: snapshot.header.cwd ?? null,
+            events,
+            truncated: events.length > 0 && events[0]!.seq > from,
+          }
+        }
         const offset = Math.max(0, snapshot.eventCount - bounded)
         const page = await handle.read(offset, bounded)
         const events = page.events.map(toWireEvent)
@@ -2167,12 +2236,19 @@ export class RemoteAgentService {
       let offset = 0
       let total = 0
       const tail = new TailBuffer<SessionEvent>(bounded)
+      const forward: SessionEvent[] = []
       for (;;) {
         const page = await handle.read(offset, COLD_SCAN_PAGE)
         if (page.events.length === 0) break
         total += page.events.length
         offset += page.events.length
-        for (const event of page.events) tail.push(event)
+        if (from === undefined) {
+          for (const event of page.events) tail.push(event)
+        } else if (forward.length < bounded) {
+          for (const event of page.events) {
+            if (event.seq >= from && forward.length < bounded) forward.push(event)
+          }
+        }
         if (total >= COLD_SCAN_LIMIT) {
           throw new RemoteProtocolError({
             code: 'request/too-large',
@@ -2181,16 +2257,21 @@ export class RemoteAgentService {
           })
         }
       }
-      const events = tail.toArray().map(toWireEvent)
+      const selected = from === undefined ? tail.toArray() : forward
+      const events = selected.map(toWireEvent)
       return {
         hostId,
         sessionId,
-        cursor: events.length === 0 ? total : events[events.length - 1]!.seq + 1,
+        cursor: from === undefined
+          ? events.length === 0 ? total : events[events.length - 1]!.seq + 1
+          : total,
         live: false,
         workspaceId,
         cwd: snapshot.header.cwd ?? null,
         events,
-        truncated: total > events.length,
+        truncated: from === undefined
+          ? total > events.length
+          : events.length > 0 && events[0]!.seq > from,
       }
     } finally {
       await handle.close()

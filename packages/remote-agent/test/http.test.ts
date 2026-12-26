@@ -63,6 +63,8 @@ describe('agent HTTP file and terminal surface', () => {
   const unarchiveCalls: Array<{ sessionId: string }> = []
   const renameCalls: Array<{ sessionId: string; title: string }> = []
   const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
+  /** Snapshot page parameters as the route forwarded them. */
+  const snapshotCalls: Array<{ sessionId: string; limit?: number; from?: number }> = []
   /** One subagent start as the route forwarded it to the service. */
   const subagentStarts: Array<Record<string, unknown>> = []
   /** Children whose activation the observation route asked about. */
@@ -98,7 +100,20 @@ describe('agent HTTP file and terminal surface', () => {
     // it arms a timer with `undefined`. Naming a value here rather than relying on a
     // production default is the point: this fake is what proves the route uses the
     // configured number.
-    config: { heartbeatMs: 15_000 },
+    config: { heartbeatMs: 15_000, maxSnapshotEvents: 2_000 },
+    async snapshotSession(_hostId: string, sessionId: string, limit?: number, from?: number) {
+      snapshotCalls.push({ sessionId, limit, from })
+      return {
+        hostId: 'host-test',
+        sessionId,
+        cursor: 0,
+        live: true,
+        workspaceId: null,
+        cwd: null,
+        events: [],
+        truncated: false,
+      }
+    },
     async archiveSession(sessionId: string, stopActivity: boolean) {
       archiveCalls.push({ sessionId, stopActivity })
       return { accepted: true }
@@ -205,6 +220,12 @@ describe('agent HTTP file and terminal surface', () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     await client.archiveSession('s1')
     assert.deepEqual(archiveCalls, [{ sessionId: 's1', stopActivity: true }])
+  })
+
+  it('passes the incremental snapshot cursor through the session route', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await client.snapshotSession('s1', { limit: 100, from: 42 })
+    assert.deepEqual(snapshotCalls, [{ sessionId: 's1', limit: 100, from: 42 }])
   })
 
   it('rejects GET on the archive route', async () => {

@@ -34,7 +34,7 @@
 |---|---|---|
 | `GET /sessions/:id/events?cursor=N` | 已提交的语义事件（SSE），首帧永远是 `ready` | 追加进本地会话、驱动轮次状态 |
 | `GET /sessions/:id/assistant-events` | 进程内的密集 token 帧 | 让本地 UI 在事件提交之前就能显示流式输出 |
-| `GET /sessions/:id?limit=N` | 最新一页 | 冷会话、流修复、追平 |
+| `GET /sessions/:id?limit=N[&from=lastSeq]` | 不带 `from` 是最新一页；带 `from` 是从该序号开始的前向一页 | seed、冷会话、流修复、增量追平 |
 
 三者不可互相替代，理由各不相同。语义流是**唯一**能写进本地日志的东西——它承载的是已经提交的事件。token 帧不能落盘，因为它描述的是尚未成为事实的输出；重放它会让一份"提交了什么"的日志混进"某时刻渲染了什么"，而后者在一次重建之后毫无意义。快照则是**唯一**能修好一条断掉的流的通道：一条流断了之后重试同一条流只会再断一次（见 §5），而一份全新快照不依赖任何游标状态。
 
@@ -88,7 +88,7 @@ runtime.record.lastSeq = event.seq + 1
 
 `PollGate.dispose()` 的语义也值得记住：一个已经在跑的任务被留着跑完（它持有真实 I/O，结果仍然有用），而一个还在排队的任务永不启动，其 promise settle 为 `undefined`。那个 `undefined` 正是 promise 类型是可选的原因：调用方是 `void` 定时器回调，在拆卸路径上凭空造一个 rejection 会变成未处理的 rejection，而在 `--unhandled-rejections=throw` 下它会在进程本该干净退出时结束它。
 
-**内存**：一次轮询的快照是最多 `mirrorMaxEvents`（默认 2 000）的一页。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
+**内存与载荷**：一次轮询请求的 `limit` 是 `mirrorMaxEvents`（默认 2 000），但稳态请求还带 `from=lastSeq`，远端只返回尚未消费的前向增量；追平时 `events` 为空，突发超过单页时由后续轮询接着取。远端 seq → 本地 seq 的映射与已验证窗口（`remoteToLocalSeq`、`replayWindow`）是 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）的字段，只活在本次挂载运行时的内存里；它们不写进 `mirrors.json`，也没有边车文件。`mirrors.json` 只保存工作区绑定与 `testHidden`，不承载任何会话进度。影子被删除或进程重启后，旧本地 Session 与映射一起消失，下一次同步从远端快照重新 seed 一个新本地 id 与一张新表。
 
 因此不存在"每条远端事件都要重写一份含映射的文件"的成本：映射只随本次挂载消费过的事件在内存里增长，并随影子删除释放；`mirrors.json` 不在事件路径上承载会话进度。
 
@@ -122,7 +122,9 @@ runtime.record.lastSeq = event.seq + 1
 
 `#adoptSnapshotSequence` 的动作是**删掉**所有落在洞之后的映射条目：那些条目描述的节点，镜像无法证明仍在本地表面上，而洞之上的快照会重建它们。删而不是留，是让这个过程收敛而不是在两个位置之间来回振荡的原因。
 
-被截断窗口还有一条单独的路径：如果快照带 `truncated=true`，而它的首事件 seq 已经越过 `lastSeq`，那么中间那段从未被看见过——`#replaySnapshot` 先记一个 `gap`（从 `lastSeq` 到首事件前一位），再把地板直接移到首事件。这个分支不经过"逐条比较"，因为那段事件根本不在窗口里，一条也拿不到。
+被截断窗口还有一条单独的路径：如果快照带 `truncated=true`，而它的首事件 seq 已经越过 `lastSeq`（无 `from` 的尾部窗口，或 `from` 请求的起点已不在远端可读窗口内），那么中间那段从未被看见过——`#replaySnapshot` 先记一个 `gap`（从 `lastSeq` 到首事件前一位），再把地板直接移到首事件。这个分支不经过"逐条比较"，因为那段事件根本不在窗口里，一条也拿不到。
+
+快照重放在循环开头直接跳过 `seq < lastSeq` 的已消费事件，不再为它们进入 `#projectEvent` 的投影锁或构造 `ReplayEngine`（`#replaySnapshotLocked`，`packages/local-plugin/src/mirror/service.ts`）。这条早退只负责省掉重复开销；锁内的 `incoming` 检查仍是正确性底线。旧远端忽略 `from` 而继续返回整段尾部时，重复事件也只走到一次序号比较。
 
 ### 两条到达路径由一把锁串行
 
@@ -227,13 +229,15 @@ runtime.record.lastSeq = event.seq + 1
 | `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `packages/local-plugin/src/mirror/poll-gate.ts` | `PollGatePool` 的每主机车道；防止一台慢主机上的几十个镜像占满进程级 4 道、饿死别的主机 |
-| `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定一次快照与一次 seed 的窗口；调大换更长历史，代价是每次轮询的载荷与内存 |
+| `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts` | 决定 seed 历史窗口、增量轮询单页上限与压缩补取预算；稳态只传增量，调大主要增加 seed/单页内存与突发追赶时的单次上限 |
 
 注意 `MAX_CONCURRENT_POLLS` 是 `PollGatePool` 的**每进程**上限（4），而先于它的 `MAX_CONCURRENT_POLLS_PER_HOST`（2）是**每主机**车道：一台主机再多会话也只占两条，其余车道留给别的主机，总同时读仍不超过四条。
 
 ## 8. 一次轮询的完整分支
 
 `#poll`（`packages/local-plugin/src/mirror/service.ts`）读起来像一段线性代码，但它对每一个可能的状态都有一条不同的出口，而这些出口正是"镜像什么时候停"的全部定义：
+
+轮询请求先带上 `limit: mirrorMaxEvents`，并在 `lastSeq > 0` 时再带 `from: lastSeq`；`lastSeq === 0` 保持不带 `from` 的最新窗口，避免空本地日志重挂时绕开 seed/gap 边界。带 `from` 的响应是**前向**一页：`cursor` 仍是远端日志末尾，所以冷会话只有在最后一页把 `lastSeq` 推到 `cursor` 后才会命中第 4 步停止；`truncated=true` 且首页晚于 `lastSeq` 仍走上面的缺口路径，页后还有事件则继续由下一次轮询读取。
 
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
 2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#saveCritical` 之后返回。不重试（`#saveCritical` 与 `#saveAdvisory` 的差别正在这里：前者写不进去就抛，后者吞掉）。

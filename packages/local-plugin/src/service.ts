@@ -1527,9 +1527,17 @@ export class RemoteHostsService {
     }
   }
 
-  /** Read one session snapshot. */
-  async snapshot(id: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
-    return this.#withClient(id, client => client.snapshotSession(sessionId, limit === undefined ? {} : { limit }))
+  /**
+   * Read one session snapshot.
+   *
+   * `from` is the inclusive sequence to start at; omitting it keeps the newest
+   * window that seeding and compatibility callers expect.
+   */
+  async snapshot(id: string, sessionId: string, limit?: number, from?: number): Promise<SessionSnapshot> {
+    return this.#withClient(id, client => client.snapshotSession(sessionId, {
+      ...limit === undefined ? {} : { limit },
+      ...from === undefined ? {} : { from },
+    }))
   }
 
   /**

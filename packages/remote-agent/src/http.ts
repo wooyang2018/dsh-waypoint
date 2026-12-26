@@ -300,7 +300,8 @@ const AGENT_HANDLERS = {
   session: entry('session', {
     GET: async (route, { hostId, service, res, url }) => {
       const limit = parseLimit(url.searchParams.get('limit'), service.config.maxSnapshotEvents)
-      sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit))
+      const from = parseOffsetQuery(url.searchParams.get('from'))
+      sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit, from))
     },
   }),
   'web-url': entry('web-url', {

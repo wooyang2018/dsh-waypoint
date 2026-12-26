@@ -7432,6 +7432,7 @@ export class RemoteMirrorService {
         runtime.record.hostId,
         runtime.record.remoteSessionId,
         this.#config.mirrorMaxEvents,
+        runtime.record.lastSeq > 0 ? runtime.record.lastSeq : undefined,
       )
       if (runtime.stopped || this.#disposed) return
       // A remote that restarted can resume its sequence numbers from the start.
@@ -7644,6 +7645,13 @@ export class RemoteMirrorService {
       this.#adoptSnapshotSequence(runtime, first ?? snapshot.cursor)
     }
     for (const event of snapshot.events) {
+      // The steady-state poll asks the remote for a delta, but an older agent
+      // ignores `from` and answers with the newest window anyway. Everything
+      // below the mirror's position has already been consumed, so skipping it
+      // here keeps it out of `#projectEvent` — no projection lock, no replay
+      // bookkeeping. `#projectEventLocked` still re-checks under the lock, so
+      // this early exit never carries the duplicate decision on its own.
+      if (event.seq < runtime.record.lastSeq) continue
       const outcome = await this.#projectEvent(runtime, event)
       if (outcome !== 'past-gap') continue
       // A gap is not an error to retry: the snapshot is the authority on the remote
