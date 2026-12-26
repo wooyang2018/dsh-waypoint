@@ -353,14 +353,19 @@ Deleting the workspace registration from the host is different: the local row, i
 and its binding are removed without a tombstone, and registering the same directory again mirrors it
 automatically on the next sync. Archiving a mirrored Session asks the host to archive it and then
 deletes the local shadow; archived remote Sessions stay absent, and unarchiving one in the remote DSH
-UI lets the next sync seed a fresh shadow.
+UI lets the next sync seed a fresh shadow. Settings also has an **Archived sessions** section under
+each host's workspaces: it reads the host's archive set on demand, shows each remote-archived Session
+by workspace, and offers **Unarchive** per row. That action unarchives on the host first and then
+rebuilds a fresh shadow when the Session is mirrorable; browsing alone creates no local shadow.
 
 The Settings page tells you when a row is in that state: **Settings → Remote development** lists each
 remote registration with a state dot — **Synced**, **Removed here**, or **Pending** — and a `⋯` menu
 offering **Restore mirror**, **New session**, **Rename**, **Copy path** and **Delete** (a removed row
 offers **Restore mirror** and **Copy path**; restoring a Synced row asks for inline confirmation
-before discarding local drafts and view state). A manual **Sync to this machine** reports what a pass
-added *and* what it skipped, and leaves that report under the button. The session counts are two icons
+before discarding local drafts and view state). A manual **Sync to this machine** first asks for
+confirmation, then rebuilds the mirror of every workspace that is not removed locally or hidden
+(discarding unsent drafts and local view state), and reports what it rebuilt and skipped (only removed
+and hidden workspaces); automatic reconciliation stays incremental. The session counts are two icons
 beside the path — the ones mirrored here and the ones the host archived — never folded into one total.
 [docs/internals/workspaces.md](docs/internals/workspaces.md) has the mechanism.
 

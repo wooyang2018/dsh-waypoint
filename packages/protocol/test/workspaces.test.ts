@@ -8,6 +8,7 @@ import {
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
+  isListArchivedSessionsResult,
   isListSessionsResult,
   isRemoteWorkspace,
   matchAgentRoute,
@@ -57,6 +58,34 @@ describe('workspace rename and delete routes', () => {
     const remove: AgentCapability = 'workspace.delete'
     assert.equal(rename, 'workspace.rename')
     assert.equal(remove, 'workspace.delete')
+  })
+})
+
+describe('archived sessions route and result shape', () => {
+  it('routes the static archived list before the per-session prefix', () => {
+    assert.deepEqual(matchAgentRoute('/dsh-waypoint-agent/api/v1/archived-sessions'), { kind: 'archived-sessions' })
+    // `/sessions/:id` must not swallow the archived list, and an old agent's
+    // missing route stays unmatched rather than being read as a session id.
+    assert.deepEqual(matchAgentRoute('/dsh-waypoint-agent/api/v1/sessions/s1'), { kind: 'session', sessionId: 's1' })
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/archived-sessions/extra'), undefined)
+  })
+
+  it('accepts workspace groups with optional title and time, and rejects a wrong field type', () => {
+    const result = {
+      workspaces: [{
+        workspaceId: 'w1',
+        path: '/srv/project',
+        title: 'project',
+        sessions: [
+          { sessionId: 's1', title: 'Latest title', createdAt: '2026-01-01T00:00:00.000Z', cwd: '/srv/project' },
+          { sessionId: 's2', cwd: null },
+        ],
+      }],
+    }
+    assert.equal(isListArchivedSessionsResult(result), true)
+    assert.equal(isListArchivedSessionsResult({
+      workspaces: [{ ...result.workspaces[0], sessions: [{ sessionId: 's1', cwd: null, title: 3 }] }],
+    }), false)
   })
 })
 

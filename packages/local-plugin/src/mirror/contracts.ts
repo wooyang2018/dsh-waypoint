@@ -70,7 +70,7 @@ import type {
   MirrorRuntime,
   RemoteChangeTarget,
 } from './types.ts'
-import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
+import type { HostNotice, MirrorWorkspaceState, SyncHostResult, UnarchiveArchivedResult } from '../host-api/contract.ts'
 
 /** One workspace's remote filesystem context, as attribution answers it. */
 export interface RemoteFileContext {
@@ -438,6 +438,17 @@ export interface WorkspaceMirrorPort {
   remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void>
   /** Apply a title the host accepted for one workspace rename. */
   applyRemoteTitle(hostId: string, remoteWorkspaceId: string, remoteTitle: string): Promise<void>
+}
+
+/** Unarchiving an archived remote Session from the Settings archive browser. */
+export interface ArchivedSessionPort {
+  /**
+   * Restore the remote archive state first, then recreate a shadow on demand.
+   *
+   * The remote unarchive is the only write; no local archive registry method is
+   * called. The returned `rebuild` says whether a shadow exists afterwards.
+   */
+  unarchiveArchivedSession(hostId: string, remoteSessionId: string): Promise<UnarchiveArchivedResult>
 }
 
 /**

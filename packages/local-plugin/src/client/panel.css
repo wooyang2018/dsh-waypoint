@@ -929,6 +929,108 @@
   border-color: var(--dshwp-accent);
 }
 
+/* Archived Sessions live below the workspace list as a separate, lazily opened
+   band. Each workspace group is a small list of rows with one explicit action. */
+.dshwp-archived {
+  gap: 6px;
+}
+
+.dshwp-archived-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.dshwp-archived-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dshwp-archived-workspace-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dshwp-archived-workspace-head code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dshwp-label-secondary);
+  font-size: 12px;
+}
+
+.dshwp-archived-workspace-note {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.62;
+}
+
+.dshwp-archived-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dshwp-archived-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--dshwp-radius);
+  font-size: 12px;
+}
+
+.dshwp-archived-row:hover {
+  background: var(--dshwp-soft);
+}
+
+.dshwp-archived-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dshwp-archived-title {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dshwp-archived-meta,
+.dshwp-archived-id {
+  font-size: 11px;
+  opacity: 0.62;
+  white-space: nowrap;
+}
+
+.dshwp-archived-id {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dshwp-archived-origin {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--dshwp-border);
+  border-radius: 999px;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
 /* The connected agent is older than this build. It is a row inside the field
    value, so the column's own gap spaces it from the deployment note above. */
 .dshwp-agent-outdated {

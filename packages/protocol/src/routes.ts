@@ -16,6 +16,7 @@ export const AGENT_ROUTES = {
   host: `${AGENT_API_PREFIX}/host`,
   workspaces: `${AGENT_API_PREFIX}/workspaces`,
   sessions: `${AGENT_API_PREFIX}/sessions`,
+  archivedSessions: `${AGENT_API_PREFIX}/archived-sessions`,
   webUrl: `${AGENT_API_PREFIX}/web-url`,
   approvalEvents: `${AGENT_API_PREFIX}/approvals/events`,
   approvalAnswer: `${AGENT_API_PREFIX}/approvals/answer`,
@@ -61,6 +62,7 @@ export type AgentRoute =
   | { readonly kind: 'host' }
   | { readonly kind: 'workspaces' }
   | { readonly kind: 'sessions' }
+  | { readonly kind: 'archived-sessions' }
   | { readonly kind: 'session'; readonly sessionId: string }
   | { readonly kind: 'session-events'; readonly sessionId: string }
   | { readonly kind: 'session-event-page'; readonly sessionId: string }
@@ -529,6 +531,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.host]: { kind: 'host' },
   [AGENT_ROUTES.workspaces]: { kind: 'workspaces' },
   [AGENT_ROUTES.sessions]: { kind: 'sessions' },
+  [AGENT_ROUTES.archivedSessions]: { kind: 'archived-sessions' },
   [AGENT_ROUTES.webUrl]: { kind: 'web-url' },
   [AGENT_ROUTES.approvalEvents]: { kind: 'approval-events' },
   [AGENT_ROUTES.approvalAnswer]: { kind: 'approval-answer' },

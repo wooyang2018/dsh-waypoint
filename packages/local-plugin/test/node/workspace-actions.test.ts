@@ -15,7 +15,7 @@
  * @module test/workspace-actions
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -55,7 +55,7 @@ function snapshotFor(hostId: string, sessionId: string, workspaceId: string, cwd
 
 /** Let the queued prompt rejection settle its notice. */
 describe('manual reconciliation', () => {
-  it('reports what the pass added and what the user already removed', async () => {
+  it('rebuilds every kept workspace and reports rebuilt counts instead of net additions', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     const other: RemoteWorkspace = {
@@ -69,22 +69,29 @@ describe('manual reconciliation', () => {
     }
     try {
       await f.service.start()
+      const beforeFirst = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(beforeFirst !== undefined)
       const first = await f.service.syncHostNow(f.host.id)
-      // Everything the first pass could mirror is already there: the report says
-      // the state, not that the pass ran.
+      const afterFirst = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(afterFirst !== undefined)
+      assert.notEqual(afterFirst, beforeFirst, 'a kept workspace is rebuilt, not left untouched')
       assert.equal(first.workspaces, 1)
-      assert.equal(first.addedWorkspaces, 0)
       assert.equal(first.sessions, 1)
-      assert.equal(first.addedSessions, 0)
+      assert.equal(first.rebuiltWorkspaces, 1)
+      assert.equal(first.rebuiltSessions, 1)
+      assert.deepEqual(first.skipped, { removedWorkspaces: 0, hiddenWorkspaces: 0 })
+      assert.equal('addedWorkspaces' in first, false)
+      assert.equal('addedSessions' in first, false)
 
       f.setWorkspaces([f.workspace, other])
       f.setCatalog([summary('remote-session', f.workspace.workspaceId, f.workspace.path), summary('remote-session-2', other.workspaceId, other.path)])
       f.snapshots.set('remote-session-2', snapshotFor(f.host.id, 'remote-session-2', other.workspaceId, other.path))
       const second = await f.service.syncHostNow(f.host.id)
-      assert.equal(second.addedWorkspaces, 1)
-      assert.equal(second.addedSessions, 1)
       assert.equal(second.workspaces, 2)
       assert.equal(second.sessions, 2)
+      assert.equal(second.rebuiltWorkspaces, 2)
+      assert.equal(second.rebuiltSessions, 2)
+      assert.notEqual(f.service.localSessionId(f.host.id, 'remote-session'), afterFirst)
     } finally { await f.close() }
   })
 
@@ -111,6 +118,138 @@ describe('manual reconciliation', () => {
         return true
       })
     } finally { await off.close() }
+  })
+})
+
+describe('what manual sync resets and what it skips', () => {
+  it('rebuilds kept workspaces while skipping removed and hidden ones, and ignores the local archive set', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    const hidden: RemoteWorkspace = {
+      workspaceId: 'remote-hidden', path: '/srv/hidden', title: 'hidden', sessionIds: ['hidden-session'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const removed: RemoteWorkspace = {
+      workspaceId: 'remote-removed', path: '/srv/removed', title: 'removed', sessionIds: ['removed-session'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    f.setWorkspaces([f.workspace, hidden, removed])
+    f.setCatalog([
+      summary('remote-session', f.workspace.workspaceId, f.workspace.path),
+      summary('hidden-session', hidden.workspaceId, hidden.path),
+      summary('removed-session', removed.workspaceId, removed.path),
+    ])
+    f.snapshots.set('hidden-session', snapshotFor(f.host.id, 'hidden-session', hidden.workspaceId, hidden.path))
+    f.snapshots.set('removed-session', snapshotFor(f.host.id, 'removed-session', removed.workspaceId, removed.path))
+    try {
+      await f.service.start()
+      const oldKeptSession = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(oldKeptSession !== undefined)
+      const removedLocalWorkspace = f.service.localWorkspaceId(f.host.id, removed.workspaceId)
+      assert.ok(removedLocalWorkspace !== undefined)
+      await f.registry.delete(removedLocalWorkspace)
+      await writeFile(join(f.stateDir, 'test-visibility.json'), JSON.stringify({
+        hiddenPaths: [],
+        hiddenWorkspaceIds: [hidden.workspaceId],
+      }))
+      // A legacy local archive entry must not keep a remote-active Session out.
+      f.archivedSessionIds.push(oldKeptSession)
+
+      const result = await f.service.syncHostNow(f.host.id)
+      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(fresh !== undefined)
+      assert.notEqual(fresh, oldKeptSession)
+      assert.equal(f.archivedSessionIds.includes(fresh), false)
+      assert.equal(result.rebuiltWorkspaces, 1)
+      assert.equal(result.rebuiltSessions, 1)
+      assert.equal(result.workspaces, 1)
+      assert.equal(result.sessions, 1)
+      assert.deepEqual(result.skipped, { removedWorkspaces: 1, hiddenWorkspaces: 1 })
+      assert.equal(f.service.localSessionId(f.host.id, 'hidden-session'), undefined)
+      assert.equal(f.service.localSessionId(f.host.id, 'removed-session'), undefined)
+      assert.equal(f.service.mirrorState(f.host.id, removed.workspaceId, removed.path), 'removed')
+      assert.equal(f.service.localWorkspaceId(f.host.id, hidden.workspaceId), undefined)
+      assert.equal(f.effects.archives, 0)
+      assert.equal(f.effects.unarchives, 0)
+    } finally { await f.close() }
+  })
+
+  it('leaves automatic reconciliation incremental', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localId !== undefined)
+      await f.service.sync()
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId,
+        'the periodic pass must keep a healthy shadow instead of resetting it')
+    } finally { await f.close() }
+  })
+
+  it('single-workspace restore leaves other healthy workspaces untouched', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    const other: RemoteWorkspace = {
+      workspaceId: 'remote-other', path: '/srv/other', title: 'other', sessionIds: ['remote-session-2'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    f.setWorkspaces([f.workspace, other])
+    f.setCatalog([
+      summary('remote-session', f.workspace.workspaceId, f.workspace.path),
+      summary('remote-session-2', other.workspaceId, other.path),
+    ])
+    f.snapshots.set('remote-session-2', snapshotFor(f.host.id, 'remote-session-2', other.workspaceId, other.path))
+    try {
+      await f.service.start()
+      const aBefore = f.service.localSessionId(f.host.id, 'remote-session')
+      const bBefore = f.service.localSessionId(f.host.id, 'remote-session-2')
+      assert.ok(aBefore !== undefined && bBefore !== undefined)
+      const result = await f.service.restoreWorkspaceMirror(f.host.id, f.workspace.workspaceId)
+      const aAfter = f.service.localSessionId(f.host.id, 'remote-session')
+      const bAfter = f.service.localSessionId(f.host.id, 'remote-session-2')
+      assert.ok(aAfter !== undefined && bAfter !== undefined)
+      assert.notEqual(aAfter, aBefore)
+      assert.equal(bAfter, bBefore, 'the other workspace keeps its healthy shadow')
+      assert.equal(result.rebuiltWorkspaces, 1)
+      assert.equal(result.rebuiltSessions, 1)
+      assert.equal(f.effects.archives, 0)
+      assert.equal(f.effects.unarchives, 0)
+    } finally { await f.close() }
+  })
+
+  it('keeps rebuilding other kept workspaces when one workspace cannot be created', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    const a: RemoteWorkspace = {
+      workspaceId: 'remote-a', path: '/srv/a', title: 'a', sessionIds: ['session-a'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const b: RemoteWorkspace = {
+      workspaceId: 'remote-b', path: '/srv/b', title: 'b', sessionIds: ['session-b'], archivedSessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    f.setWorkspaces([])
+    f.setCatalog([summary('session-a', a.workspaceId, a.path), summary('session-b', b.workspaceId, b.path)])
+    f.snapshots.set('session-a', snapshotFor(f.host.id, 'session-a', a.workspaceId, a.path))
+    f.snapshots.set('session-b', snapshotFor(f.host.id, 'session-b', b.workspaceId, b.path))
+    try {
+      await f.service.start()
+      f.setWorkspaces([a, b])
+      const original = f.registry.create.bind(f.registry)
+      let created = 0
+      f.registry.create = async (path: string, title: string) => {
+        created += 1
+        if (created === 1) throw new Error('registry write failed')
+        return await original(path, title)
+      }
+      const result = await f.service.syncHostNow(f.host.id)
+      assert.equal(result.rebuiltWorkspaces, 1, 'only the workspace whose mirror exists counts')
+      assert.equal(result.rebuiltSessions, 1)
+      assert.ok(f.service.localSessionId(f.host.id, 'session-b') !== undefined)
+      assert.equal(f.service.localSessionId(f.host.id, 'session-a'), undefined)
+      assert.deepEqual(result.skipped, { removedWorkspaces: 0, hiddenWorkspaces: 0 })
+    } finally { await f.close() }
   })
 })
 
@@ -227,6 +366,94 @@ describe('a Session the host archived', () => {
       assert.ok(fresh !== undefined)
       assert.notEqual(fresh, localSessionId)
       assert.equal(f.sessions.has(fresh), true)
+    } finally { await f.close() }
+  })
+})
+
+describe('unarchiving an archived Session for the Settings browser', () => {
+  it('calls remote unarchive first, then recreates a fresh shadow without touching local archives', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const before = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(before !== undefined)
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+
+      const result = await f.service.unarchiveArchivedSession(f.host.id, 'remote-session')
+      assert.equal(result.unarchived, true)
+      assert.equal(result.rebuild, 'rebuilt')
+      assert.ok(result.localSessionId !== undefined)
+      assert.notEqual(result.localSessionId, before)
+      assert.equal(f.sessions.has(result.localSessionId), true)
+      assert.deepEqual(f.remoteUnarchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
+      assert.equal(f.effects.unarchives, 0, 'the local archive registry is not called')
+      assert.equal(f.archivedSessionIds.includes(result.localSessionId), false)
+    } finally { await f.close() }
+  })
+
+  it('keeps the remote success when the workspace mirror was removed', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      const localWorkspace = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)
+      assert.ok(localWorkspace !== undefined)
+      await f.registry.delete(localWorkspace)
+
+      const result = await f.service.unarchiveArchivedSession(f.host.id, 'remote-session')
+      assert.deepEqual(result, { unarchived: true, rebuild: 'unavailable' })
+      assert.deepEqual(f.remoteUnarchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'removed')
+      assert.equal(f.effects.unarchives, 0)
+    } finally { await f.close() }
+  })
+
+  it('reports a shadow rebuild failure without misreporting the remote unarchive as failed', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      f.failSnapshot('remote-session', new Error('snapshot unavailable'))
+
+      const result = await f.service.unarchiveArchivedSession(f.host.id, 'remote-session')
+      assert.deepEqual(result, { unarchived: true, rebuild: 'failed' })
+      assert.deepEqual(f.remoteUnarchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.effects.unarchives, 0)
+    } finally { await f.close() }
+  })
+
+  it('leaves no shadow and reports the localized refusal when the remote unarchive fails or the agent is unsupported', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      const failure = new Error('host refused unarchive')
+      f.setFailUnarchive(failure)
+      await assert.rejects(f.service.unarchiveArchivedSession(f.host.id, 'remote-session'), failure)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.deepEqual(f.remoteUnarchived, [])
+      assert.equal(f.effects.unarchives, 0)
+
+      f.setFailUnarchive(undefined)
+      f.setCapabilities(['session.unarchive', 'session.archive-list'])
+      await assert.rejects(f.service.unarchiveArchivedSession(f.host.id, 'remote-session'), (error: unknown) => {
+        assert.ok(error instanceof LocalError)
+        assert.equal(error.code, 'mirror/unsupported')
+        assert.equal(error.ui?.key, 'error.remoteArchiveUnsupported')
+        return true
+      })
+      assert.deepEqual(f.remoteUnarchived, [], 'an unsupported agent is never asked to unarchive')
     } finally { await f.close() }
   })
 })
@@ -370,6 +597,68 @@ describe('host API endpoints', () => {
       // The local mirror is untouched: the host still holds the registration.
       assert.ok(f.registry.get(localId) !== undefined)
       assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'active')
+    } finally { dispose(); await f.close() }
+  })
+
+  it('lists archived sessions with hidden workspaces filtered out and unarchives one remote session', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    await writeFile(join(f.stateDir, 'test-visibility.json'), JSON.stringify({
+      hiddenPaths: ['/srv/hidden'],
+      hiddenWorkspaceIds: [],
+    }))
+    let fetchRoute!: (request: Request) => Promise<Response>
+    f.ctx.provide('connection', {
+      fetch: {
+        register: (route: { fetch: (request: Request) => Promise<Response> }) => {
+          fetchRoute = route.fetch
+          return async () => {}
+        },
+      },
+    } as never)
+    const stub = {
+      archivedSessions: async () => ({
+        workspaces: [
+          {
+            workspaceId: 'remote-project', path: '/srv/project', title: 'project',
+            sessions: [{ sessionId: 'remote-session', title: 'project title', cwd: '/srv/project' }],
+          },
+          {
+            workspaceId: 'remote-hidden', path: '/srv/hidden', title: 'hidden',
+            sessions: [{ sessionId: 'hidden-session', cwd: '/srv/hidden' }],
+          },
+        ],
+      }),
+    } as unknown as RemoteHostsService
+    const dispose = registerHostApi(f.ctx, stub, f.service)
+    try {
+      await f.service.start()
+      const listed = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: 'host/sessions/archived', payload: { hostId: f.host.id } }),
+      }))
+      const listBody = await listed.json() as { ok: boolean; value: { workspaces: Array<{ workspaceId: string }> } }
+      assert.equal(listBody.ok, true)
+      assert.deepEqual(listBody.value.workspaces.map(workspace => workspace.workspaceId), ['remote-project'])
+
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      const unarchived = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: 'host/session/unarchive',
+          payload: { hostId: f.host.id, sessionId: 'remote-session' },
+        }),
+      }))
+      const unarchiveBody = await unarchived.json() as {
+        ok: boolean
+        value: { unarchived: boolean; rebuild: string; localSessionId?: string }
+      }
+      assert.equal(unarchiveBody.ok, true)
+      assert.equal(unarchiveBody.value.unarchived, true)
+      assert.equal(unarchiveBody.value.rebuild, 'rebuilt')
+      assert.ok(unarchiveBody.value.localSessionId !== undefined)
+      assert.deepEqual(f.remoteUnarchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
     } finally { dispose(); await f.close() }
   })
 })

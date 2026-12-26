@@ -42,6 +42,10 @@ async function harness(options: {
   capabilities?: string[]
   modelSource?: 'proxy' | 'direct'
   catalog?: object
+  /** Archived-session listing returned by the fake host API. */
+  archived?: object
+  /** When set, the next unarchive call rejects with this error. */
+  failUnarchive?: Error
   /**
    * Hold `syncHost` open until the returned release is called.
    *
@@ -104,7 +108,7 @@ async function harness(options: {
       actions.push(`sync:${hostId}`)
       if (options.holdSync === true) await syncGate
       return {
-        workspaces: 2, addedWorkspaces: 0, sessions: 3, addedSessions: 1,
+        workspaces: 2, rebuiltWorkspaces: 2, sessions: 3, rebuiltSessions: 3,
         skipped: { removedWorkspaces: 1, hiddenWorkspaces: 0 },
       }
     },
@@ -119,9 +123,18 @@ async function harness(options: {
     restoreMirror: async (hostId: string, workspaceId: string) => {
       actions.push(`restore:${hostId}:${workspaceId}`)
       return {
-        workspaces: 1, addedWorkspaces: 0, sessions: 1, addedSessions: 1,
+        workspaces: 1, rebuiltWorkspaces: 1, sessions: 1, rebuiltSessions: 1,
         skipped: { removedWorkspaces: 0, hiddenWorkspaces: 0 },
       }
+    },
+    archivedSessions: async (hostId: string) => {
+      actions.push(`archived:${hostId}`)
+      return options.archived ?? { workspaces: [] }
+    },
+    unarchiveSession: async (hostId: string, sessionId: string) => {
+      actions.push(`unarchive:${hostId}:${sessionId}`)
+      if (options.failUnarchive !== undefined) throw options.failUnarchive
+      return { unarchived: true as const, rebuild: 'rebuilt' as const, localSessionId: 'session-remirrored' }
     },
     startBlankSession: async (hostId: string, input: { workspaceId?: string }) => {
       actions.push(`session:${hostId}:${input.workspaceId ?? ''}`)
@@ -302,6 +315,7 @@ describe('workspace loading in the real React panel', () => {
       await test.succeed()
       // Park the page with a sync that is deliberately still open.
       await test.click('settings.syncToLocal')
+      await test.click('settings.syncToLocalProceed')
       assert.deepEqual(test.actions, ['sync:fixture-host'], 'one action is in flight')
 
       // Every field and button is still rendered; only the button is disabled.
@@ -426,13 +440,135 @@ describe('workspace rows in the real React panel', () => {
     }
   })
 
-  it('runs the manual sync the button names', async () => {
+  it('confirms before the manual sync rebuilds every kept workspace', async () => {
     const test = await harness({ workspaces: [row()] })
     try {
       await test.toggleRow()
       await test.succeed()
       await test.click('settings.syncToLocal')
+      assert.deepEqual(test.actions, [], 'the first click only arms the confirmation')
+      assert.ok(test.rendered().includes('settings.confirmSyncToLocal'))
+      await test.click('settings.syncToLocalProceed')
       assert.deepEqual(test.actions, ['sync:fixture-host'])
+    } finally { await test.dispose() }
+  })
+
+  it('cancels the manual sync confirmation without touching the host', async () => {
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.syncToLocal')
+      await test.click('settings.cancel')
+      assert.deepEqual(test.actions, [])
+      assert.equal(test.rendered().includes('settings.confirmSyncToLocal'), false)
+    } finally { await test.dispose() }
+  })
+
+  it('mirrors only the target workspace before starting a session in an unmirrored row', async () => {
+    const test = await harness({
+      workspaces: [row({ mirror: 'unmirrored', localWorkspaceId: undefined })],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.openWorkspaceMenu()
+      await test.click('settings.workspaceNewSession')
+      await test.succeed([row({ mirror: 'active', localWorkspaceId: 'local-w1' })])
+      await test.succeed([row({ mirror: 'active', localWorkspaceId: 'local-w1' })])
+      assert.deepEqual(test.actions, [
+        'restore:fixture-host:w1',
+        'session:fixture-host:w1',
+        'open:session-new',
+      ])
+    } finally { await test.dispose() }
+  })
+
+  it('loads archived sessions only when the section is opened and renders the grouped fallback', async () => {
+    const test = await harness({
+      workspaces: [row({ mirror: 'removed', localWorkspaceId: undefined })],
+      capabilities: ['session.archived-sessions', 'session.unarchive'],
+      archived: {
+        workspaces: [{
+          workspaceId: 'w1', path: '/srv/project', title: 'project',
+          sessions: [
+            { sessionId: 's1', createdAt: '2026-01-01T00:00:00.000Z', cwd: '/srv/project' },
+            { sessionId: 's2', title: 'Named conversation', cwd: null, origin: 'subagent' },
+          ],
+        }],
+      },
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.equal(test.actions.length, 0, 'the archived list is lazy and not read on card open')
+      await test.click('settings.archivedSessionsShow')
+      const rendered = test.rendered()
+      assert.ok(test.actions.includes('archived:fixture-host'))
+      assert.ok(rendered.includes('Named conversation'))
+      assert.ok(rendered.includes('settings.archivedSessionsUntitled'))
+      assert.ok(rendered.includes('settings.archivedSessionsSubagent'))
+      assert.ok(rendered.includes('settings.archivedSessionsWorkspaceRemoved'))
+    } finally { await test.dispose() }
+  })
+
+  it('unarchives a listed session and refreshes the archive and workspace lists', async () => {
+    const test = await harness({
+      workspaces: [row()],
+      capabilities: ['session.archived-sessions', 'session.unarchive'],
+      archived: {
+        workspaces: [{
+          workspaceId: 'w1', path: '/srv/project', title: 'project',
+          sessions: [{ sessionId: 's1', title: 'Named conversation', cwd: '/srv/project' }],
+        }],
+      },
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.archivedSessionsShow')
+      await test.click('settings.archivedSessionUnarchive')
+      await test.succeed()
+      assert.ok(test.actions.includes('unarchive:fixture-host:s1'))
+      assert.ok(test.actions.filter(action => action === 'archived:fixture-host').length >= 2,
+        'unarchiving reloads the archive list')
+      assert.ok(test.actions.includes('sync:fixture-host') === false, 'the archived action does not trigger a full sync')
+    } finally { await test.dispose() }
+  })
+
+  it('keeps the archived row and shows the localized failure when remote unarchive fails', async () => {
+    const test = await harness({
+      workspaces: [row()],
+      capabilities: ['session.archived-sessions', 'session.unarchive'],
+      archived: {
+        workspaces: [{
+          workspaceId: 'w1', path: '/srv/project', title: 'project',
+          sessions: [{ sessionId: 's1', title: 'Named conversation', cwd: '/srv/project' }],
+        }],
+      },
+      failUnarchive: new Error('remote refused'),
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.archivedSessionsShow')
+      await test.click('settings.archivedSessionUnarchive')
+      assert.ok(test.rendered().includes('settings.archivedSessionUnarchiveFailed'))
+      assert.ok(test.rendered().includes('Named conversation'), 'the row stays in the list for retry')
+    } finally { await test.dispose() }
+  })
+
+  it('explains why archived sessions are unavailable without making a request', async () => {
+    const test = await harness({
+      workspaces: [row()],
+      capabilities: ['session.archive-list'],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.archivedSessionsShow')
+      assert.equal(test.actions.some(action => action.startsWith('archived:')), false)
+      assert.ok(test.rendered().includes('settings.archivedSessionsOutdated'))
     } finally { await test.dispose() }
   })
 

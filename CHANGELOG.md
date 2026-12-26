@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Archived sessions are browsable from Settings and can be unarchived into a fresh shadow.** A host's
+  archived remote Sessions used to be only a count beside each workspace. The new **Archived sessions**
+  section loads them on demand by workspace with their title, creation time and id, and an **Unarchive**
+  action unarchives on the host first and then rebuilds a shadow for mirrorable Sessions. Browsing is
+  read-only and never writes the local archive set.
+
+### Changed
+
+- **Manual "Sync to this machine" now rebuilds every kept workspace from the remote.** It asks for
+  confirmation, then runs **Restore mirror** for every workspace that is not removed locally or hidden,
+  discarding unsent drafts and local view state. It reports rebuilt workspaces and Sessions instead of
+  net additions, skips only removed and hidden workspaces (never locally archived Sessions), and the
+  periodic reconciliation remains incremental. Starting a session in an unmirrored workspace now mirrors
+  only that workspace instead of triggering a host-wide rebuild.
+
 ## 2.2.3
 
 ### Changed

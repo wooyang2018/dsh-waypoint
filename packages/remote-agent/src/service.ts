@@ -71,6 +71,7 @@ import {
   type ForkSessionResult,
   type HostInfo,
   type ListSessionsResult,
+  type ListArchivedSessionsResult,
   type ModelCatalogResult,
   type PromptSessionRequest,
   type RemoteModel,
@@ -85,6 +86,7 @@ import {
   type SelectModelRequest,
   type ListWorkspacesResult,
   type RemoteSessionSummary,
+  type RemoteArchivedSession,
   type RemoteWorkspace,
   type SessionSnapshot,
   type SessionStreamFrame,
@@ -556,6 +558,7 @@ export class RemoteAgentService {
         'session.archive',
         'session.unarchive',
         'session.archive-list',
+        'session.archived-sessions',
         'session.rename',
         'session.preset',
         'approval.follow',
@@ -785,6 +788,125 @@ export class RemoteAgentService {
     // Session no longer exists" — but an archived Session must still stay out of
     // the grouping surface itself.
     return { sessions: summaries, archivedSessionIds: [...archived] }
+  }
+
+  /**
+   * List archived Sessions by workspace for the Settings browser.
+   *
+   * Unlike `listSessions`, this answers from the host's archive set and includes
+   * Sessions that were never mirrored. It is on-demand and read-only: the only
+   * extra work is reading the newest `session/title` from each archived log;
+   * a failed title lookup degrades that row instead of failing the listing.
+   */
+  async listArchivedSessions(): Promise<ListArchivedSessionsResult> {
+    const archived = this.#archivedSessionIds()
+    const workspaces = this.ctx.workspaceRegistry.list()
+    const persisted = await this.#persistedBySession()
+    const entries: Array<{ workspace: (typeof workspaces)[number]; sessionId: string }> = []
+    for (const workspace of workspaces) {
+      for (const sessionId of workspace.sessionIds.map(String)) {
+        if (archived.has(sessionId)) entries.push({ workspace, sessionId })
+      }
+    }
+    const titles = await mapWithConcurrency(entries, 4, async entry => {
+      return await this.#archivedSessionTitle(entry.sessionId)
+    })
+    const byWorkspace = new Map<string, RemoteArchivedSession[]>()
+    entries.forEach((entry, index) => {
+      const id = String(entry.workspace.id)
+      const sessionId = entry.sessionId
+      const live = this.ctx.sessions.get(sessionId as SessionId)
+      const snapshot = persisted.get(sessionId)
+      const header = live?.header ?? snapshot?.header
+      const title = titles[index]
+      const session: RemoteArchivedSession = {
+        sessionId,
+        ...title === undefined ? {} : { title },
+        ...header === undefined ? {} : { createdAt: new Date(header.createdAt).toISOString() },
+        cwd: header?.cwd ?? null,
+        ...header?.origin === undefined ? {} : { origin: header.origin },
+        ...header?.parentSession === undefined ? {} : { parentSession: String(header.parentSession) },
+      }
+      const sessions = byWorkspace.get(id)
+      if (sessions === undefined) byWorkspace.set(id, [session])
+      else sessions.push(session)
+    })
+    const result = []
+    for (const workspace of workspaces) {
+      const id = String(workspace.id)
+      const sessions = byWorkspace.get(id)
+      if (sessions === undefined || sessions.length === 0) continue
+      sessions.sort((left, right) => {
+        if (left.createdAt !== right.createdAt) {
+          if (left.createdAt === undefined) return 1
+          if (right.createdAt === undefined) return -1
+          return right.createdAt.localeCompare(left.createdAt)
+        }
+        return left.sessionId.localeCompare(right.sessionId)
+      })
+      result.push({ workspaceId: id, path: workspace.path, title: workspace.title, sessions })
+    }
+    return { workspaces: result }
+  }
+
+  /**
+   * Read the newest non-empty `session/title` from one Session's log.
+   *
+   * A live Session answers from memory; a cold one is opened read-only and
+   * scanned from the tail in pages so a title near the start is still found
+   * without assuming where renames land. Any failure is logged and omitted.
+   */
+  async #archivedSessionTitle(sessionId: string): Promise<string | undefined> {
+    const newestTitle = (events: readonly SessionEvent[]): string | undefined => {
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index] as unknown as { type?: string; data?: { title?: unknown } }
+        if (event.type !== 'session/title') continue
+        const title = event.data?.title
+        if (typeof title === 'string' && title !== '') return title
+      }
+      return undefined
+    }
+    const live = this.ctx.sessions.get(sessionId as SessionId)
+    if (live !== undefined) {
+      try {
+        const title = newestTitle(live.snapshotEvents())
+        if (title !== undefined) return title
+      } catch {
+        // Fall through to persistence: a detached Session may still have a log.
+      }
+    }
+    try {
+      const snapshot = await this.ctx.sessionPersistence.stat(sessionId as SessionId)
+      if (snapshot === undefined) return undefined
+      const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
+      try {
+        const pageSize = 256
+        if (snapshot.eventCount !== undefined) {
+          let end = snapshot.eventCount
+          while (end > 0) {
+            const from = Math.max(0, end - pageSize)
+            const page = await handle.read(from, end - from)
+            const title = newestTitle(page.events)
+            if (title !== undefined) return title
+            end = from
+          }
+          return undefined
+        }
+        let from = 0
+        for (;;) {
+          const page = await handle.read(from, pageSize)
+          if (page.events.length === 0) return undefined
+          const title = newestTitle(page.events)
+          if (title !== undefined) return title
+          from += page.events.length
+        }
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      this.ctx.logger.warn('dsh-waypoint-agent: could not read title of archived Session %s: %s', sessionId, String(error))
+      return undefined
+    }
   }
 
   /**
@@ -3591,6 +3713,32 @@ function translateForwardedImageError(error: unknown, sessionId: string): unknow
  */
 async function* singleChunk(data: Uint8Array): AsyncIterable<Uint8Array> {
   yield data
+}
+
+/**
+ * Run one async task per item with at most `limit` tasks in flight.
+ *
+ * Archived title reads are independent I/O-bound log scans; this keeps one
+ * archive page from opening every log at once without serialising a list that
+ * may hold several Sessions.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next
+      next += 1
+      if (index >= items.length) return
+      results[index] = await run(items[index]!)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { await worker() }))
+  return results
 }
 
 function toWorkspaceLike(workspace: Workspace, archived: ReadonlySet<string>): WorkspaceLike {

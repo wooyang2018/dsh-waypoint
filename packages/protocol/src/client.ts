@@ -77,6 +77,7 @@ import type {
   ForkSessionRequest,
   ForkSessionResult,
   HostInfo,
+  ListArchivedSessionsResult,
   ListSessionsResult,
   ModelCatalogResult,
   RemoteSessionEvent,
@@ -196,6 +197,7 @@ import {
   isRenameWorkspaceResult,
   isRecord,
   isRemoteWorkspace,
+  isListArchivedSessionsResult,
   isRemoteSessionEventPage,
   isSessionSnapshot,
   isSessionStreamFrame,
@@ -321,6 +323,11 @@ export class RemoteAgentClient {
   listSessions(workspaceId?: string): Promise<ListSessionsResult> {
     const path = workspaceId === undefined ? AGENT_ROUTES.sessions : workspaceSessionsPath(workspaceId)
     return this.#request(path, isListSessionsResult)
+  }
+
+  /** List the host's archived Sessions by workspace, on demand. */
+  listArchivedSessions(): Promise<ListArchivedSessionsResult> {
+    return this.#request(AGENT_ROUTES.archivedSessions, isListArchivedSessionsResult)
   }
 
   /** Read the newest page of a session's event log. */

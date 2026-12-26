@@ -81,6 +81,10 @@ function host(options: {
   workspaces: ReadonlyArray<{ path: string; title: string; sessionIds: readonly string[] }>
   archived?: readonly string[]
   headers?: ReadonlyArray<{ id: string; cwd: string; createdAt: number }>
+  /** Persisted event logs used to resolve the newest `session/title`. */
+  logs?: Readonly<Record<string, ReadonlyArray<{ type: string; data?: unknown }>>>
+  /** Session ids whose archived log cannot be opened. */
+  failingLogs?: readonly string[]
   /**
    * Makes `archiveSession`/`unarchiveSession` reject the way DSH's registry does.
    *
@@ -148,6 +152,28 @@ function host(options: {
     sessionPersistence: {
       async list() {
         return headers.map(header => ({ header, eventCount: 1 }))
+      },
+      async stat(id: string) {
+        const header = headers.find(candidate => candidate.id === id)
+        if (header === undefined) return undefined
+        return { header, eventCount: options.logs?.[id]?.length ?? 0 }
+      },
+      async open(id: string) {
+        if (options.failingLogs?.includes(id) === true) throw new Error('log unreadable')
+        const events = options.logs?.[id] ?? []
+        return {
+          async read(offset = 0, length = events.length - offset) {
+            return {
+              events: events.slice(offset, offset + length).map((event, index) => ({
+                seq: offset + index,
+                time: 0,
+                type: event.type,
+                data: event.data ?? {},
+              })),
+            }
+          },
+          async close() {},
+        }
       },
     },
     logger: { info() {}, warn() {}, debug() {} },
@@ -237,6 +263,55 @@ describe('workspace projection', () => {
     // The ids travel so a mirror already holding s2 can learn it is archived
     // rather than gone; the grouping list itself still leaves it out.
     assert.deepEqual(result.archivedSessionIds, ['s2'])
+  })
+
+  it('lists archived sessions by workspace with the newest title, and degrades unreadable rows', async () => {
+    const h = host({
+      workspaces: [
+        { path: '/srv/project', title: 'project', sessionIds: ['s1', 's2', 's3'] },
+        { path: '/srv/other', title: 'other', sessionIds: ['s4', 's5'] },
+      ],
+      archived: ['s2', 's3', 's5', 'ungrouped-archived'],
+      headers: [
+        { id: 's2', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:01:00.000Z') },
+        { id: 's3', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:02:00.000Z') },
+        { id: 's5', cwd: '/srv/other', createdAt: Date.parse('2026-01-01T00:03:00.000Z') },
+      ],
+      logs: {
+        s2: [
+          { type: 'session/title', data: { title: 'first title' } },
+          { type: 'turn/end', data: {} },
+          { type: 'session/title', data: { title: 'newest title' } },
+          { type: 'session/title', data: { title: '' } },
+        ],
+        s5: [{ type: 'session/title', data: { title: 'other title' } }],
+      },
+      failingLogs: ['s3'],
+    })
+    const service = await agentFor(h)
+    const result = await service.listArchivedSessions()
+    assert.deepEqual(result.workspaces.map(workspace => workspace.workspaceId), ['workspace-0', 'workspace-1'])
+    const project = result.workspaces[0]!
+    assert.deepEqual(project.sessions.map(session => session.sessionId), ['s3', 's2'])
+    const s2 = project.sessions.find(session => session.sessionId === 's2')!
+    assert.equal(s2.title, 'newest title')
+    assert.equal(s2.createdAt, '2026-01-01T00:01:00.000Z')
+    assert.equal(s2.cwd, '/srv/project')
+    const s3 = project.sessions.find(session => session.sessionId === 's3')!
+    assert.equal(s3.title, undefined, 'an unreadable title degrades only that row')
+    assert.equal(result.workspaces[1]!.sessions[0]!.title, 'other title')
+    // The active s1/s4 and the ungrouped archived id are not part of this list.
+    assert.deepEqual(result.workspaces.flatMap(workspace => workspace.sessions.map(session => session.sessionId)).sort(), ['s2', 's3', 's5'])
+  })
+
+  it('keeps an archived id with no persisted header as a row with omitted metadata', async () => {
+    const h = host({
+      workspaces: [{ path: '/srv/project', title: 'project', sessionIds: ['s-gone'] }],
+      archived: ['s-gone'],
+    })
+    const service = await agentFor(h)
+    const result = await service.listArchivedSessions()
+    assert.deepEqual(result.workspaces[0]!.sessions, [{ sessionId: 's-gone', cwd: null }])
   })
 })
 
@@ -383,8 +458,9 @@ describe('workspace capabilities', () => {  it('advertises both registration mut
     const service = await agentFor(h)
     const capabilities = service.hostInfo('h').capabilities
     assert.ok(capabilities.includes('workspace.rename'))
-    assert.ok(capabilities.includes('workspace.delete'))
-    assert.ok(capabilities.includes('session.archive-list'))
+      assert.ok(capabilities.includes('workspace.delete'))
+      assert.ok(capabilities.includes('session.archive-list'))
+      assert.ok(capabilities.includes('session.archived-sessions'))
   })
 })
 
