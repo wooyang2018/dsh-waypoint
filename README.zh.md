@@ -347,6 +347,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [SSE 健康时轮询降为对账频率](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md)——流健康时降低 poll 频率、流异常立即恢复快轮询，并把每 follower 心跳改为每服务共享 ticker
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 - [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理
+- [配置键收敛为每个包一张字段表](docs/specs/2026-12-26-config-fields-table.md)——schema、默认值、数值范围与 `resolveConfig` 全部由每个包唯一的 `CONFIG_FIELDS` 表派生
 
 ## 包结构
 

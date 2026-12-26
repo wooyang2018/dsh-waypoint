@@ -61,3 +61,4 @@
 | [SSE 健康时轮询降为对账频率](specs/2026-12-26-mirror-stream-poll-reconcile.md) | 流健康时 poll 如何降为兜底对账频率、流异常如何立即恢复快轮询，以及多 follower 如何共享一个心跳 ticker | 实施与评审的人 |
 | [移除停机注记、`ask` 主机密钥选项与 `remoteDshVersion`](specs/2026-12-26-agent-discovery-config-cleanup.md) | 状态文件只写绑定事实、发现返回结构化结果与恢复规则表，以及两项配置删除的范围与验收 | 实施者、审查者 |
 | [模型凭据只保留按主机的两种模式](specs/2026-12-26-simplify-model-credential-modes.md) | 删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理 | 实施者、审查者 |
+| [配置键收敛为每个包一张字段表](specs/2026-12-26-config-fields-table.md) | 如何让每个包唯一的 `CONFIG_FIELDS` 表同时派生 schema、默认值、数值范围与 `resolveConfig`，以及两个跨键例外保留在哪 | 实施者、审查者 |
