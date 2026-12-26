@@ -45,6 +45,7 @@
 /** The slice of `ctx.sidebarRight` this plugin calls. */
 interface SidebarRightFace {
   openTab(kind: string, options?: { readonly params?: Record<string, unknown> }): void
+  mounted?: { getSnapshot(): unknown }
 }
 
 /** The slice of `ctx.sidebarRightTabs` this plugin reads. */
@@ -66,6 +67,8 @@ export interface ForwardCarrier {
   readonly tabs: unknown
   /** Whether this click asked for a tab of its own (a modifier, `target=_blank`). */
   readonly newTab: boolean
+  /** The Session on screen when the click started. */
+  readonly expectedSessionId: string
 }
 
 /**
@@ -111,17 +114,14 @@ export function browserTabRegistered(tabs: unknown): boolean {
  *
  * - a click that asked for its own tab always claims — that tab *is* the
  *   delivery, and `window.open` after the publish would be refused;
- * - a sidebar that already watched an `openTab` land claims nothing;
  * - a sidebar whose registry reports the `browser` kind claims nothing, because
  *   the call that would throw is the one the registry just proved exists;
  * - everything else claims: no sidebar, or one whose registry cannot say.
  *
  * @param carrier - what the click read about the sidebar and its own intent.
- * @param sidebarProven - whether an earlier click in this install saw `openTab` land.
  */
-export function forwardNeedsWindow(carrier: ForwardCarrier, sidebarProven: boolean): boolean {
+export function forwardNeedsWindow(carrier: ForwardCarrier): boolean {
   if (carrier.newTab) return true
-  if (sidebarProven) return false
   if (!sidebarCanOpen(carrier.sidebar)) return true
   return !browserTabRegistered(carrier.tabs)
 }
@@ -261,13 +261,17 @@ export function deliverForwardedUrl(options: {
   const { url, carrier, held } = options
   if (carrier.newTab) return deliverNewTab({ url, held })
   if (sidebarCanOpen(carrier.sidebar)) {
-    try {
-      (carrier.sidebar as SidebarRightFace).openTab(BROWSER_KIND, { params: { url } })
-      discardClaimedWindow(held)
-      return 'sidebar'
-    } catch {
-      // A Web profile with the browser row disabled lands here, as does a
-      // Session whose store the column has not adopted yet.
+    const sidebar = carrier.sidebar as SidebarRightFace
+    const mounted = sidebar.mounted?.getSnapshot()
+    if (mounted === carrier.expectedSessionId) {
+      try {
+        sidebar.openTab(BROWSER_KIND, { params: { url } })
+        discardClaimedWindow(held)
+        return 'sidebar'
+      } catch {
+        // A Web profile with the browser row disabled lands here, as does a
+        // Session whose store the column has not adopted yet.
+      }
     }
   }
   return deliverNewTab({ url, held })

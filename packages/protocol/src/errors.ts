@@ -199,6 +199,11 @@ export const PROTOCOL_ERROR_CODES = [
   'workspace-file/not-found',
   'workspace-file/not-regular-file',
   'workspace-file/not-text',
+  'workspace-file/not-directory',
+  'workspace-file/too-large',
+  'workspace-file/outside-workspace',
+  'workspace-file/search-failed',
+  'workspace-file/watch-unsupported',
   'attachment/not-found',
   'directory/unreadable',
   'git/unavailable',
@@ -243,6 +248,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/invalid-time-zone':
       return 400
     case 'request/too-large':
+    case 'workspace-file/too-large':
       return 413
     case 'route/not-found':
     case 'workspace/not-found':
@@ -254,6 +260,8 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'workspace-file/not-found':
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
+    case 'workspace-file/not-directory':
+    case 'workspace-file/outside-workspace':
     case 'subagent/unknown-provider':
     case 'subagent/unknown-child':
     case 'working-directory/not-found':
@@ -283,6 +291,10 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/unsupported':
       return 501
     case 'terminal/error':
+    case 'workspace-file/search-failed':
+      return 500
+    case 'workspace-file/watch-unsupported':
+      return 501
     case 'internal':
       return 500
   }

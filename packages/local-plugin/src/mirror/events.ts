@@ -123,15 +123,16 @@ const BOOKKEEPING_TYPES: readonly string[] = [
   'turn/end',
   'turn/start',
   'web/deepseek-search-llm-request',
+  // Retired in DSH 0.3: still part of this build's known event vocabulary, but
+  // no reader treats it as the current directory. Kept only so the role table
+  // stays exhaustive; attribution and projection use workspace-root/change.
   'working-directory/change',
   /**
    * A workspace root change.
    *
-   * Bookkeeping beside `working-directory/change` and for the same reason: it is
-   * remote fact the panel reads, not a transcript node. The difference is what it
-   * names — the workspace's own root rather than the Session's `cwd` — and the
-   * mirror's attribution reads both, so dropping it would leave a reopened mirror
-   * attributing files to the previous root.
+   * Bookkeeping the panel reads, not a transcript node: it names the Session's
+   * committed directory, and the mirror's attribution records it, so dropping it
+   * would leave a reopened mirror attributing files to the previous root.
    */
   'workspace-root/change',
   'workspace/changes',
@@ -942,9 +943,9 @@ export const INJECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
   // resolves to this side's file tree rather than the remote's.
   'skill-invocation',
   'session-reference',
-  // A committed `working-directory/change`, announced into model history beside
-  // it. The change is the fact and replays as a projection; the sentence is
-  // context the local working-directory projection already states.
+  // A committed directory change, announced into model history beside it. The
+  // change is the fact and replays as a projection; the sentence is context the
+  // local working-directory projection already states.
   'working-directory',
   // Local-view state this side projects or bridges itself.
   'plan-mode',

@@ -102,10 +102,11 @@ const ALLOWED_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'init',
   'merge',
   'restore',
+  'write-tree',
 ])
 
 /** Global flags that take no value. */
-const GLOBAL_FLAGS: ReadonlySet<string> = new Set(['--no-optional-locks'])
+const GLOBAL_FLAGS: ReadonlySet<string> = new Set(['--no-optional-locks', '--literal-pathspecs'])
 
 /**
  * Global options that take the next argv entry as their value.
@@ -234,6 +235,20 @@ const CLIENT_LOCAL_ENV: ReadonlySet<string> = new Set([
   'HOME', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'WINDIR',
 ])
 
+/**
+ * Git environment selectors a caller may clear with either an explicit value or
+ * an unavoidable inherited value. rc5's Forge/worktree commands carry these as
+ * `undefined` tombstones; starting the child from a scrubbed base makes those
+ * tombstones unnecessary over the wire and keeps an ambient selector from
+ * pointing a mirrored command at another repository.
+ */
+const GIT_SELECTOR_ENV = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
+  'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+  'GIT_REPLACE_REF_BASE', 'GIT_ATTR_SOURCE',
+] as const
+
 /** Default and maximum wall clock for one command. */
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 30_000
@@ -309,6 +324,7 @@ export function childEnv(
   for (const [key, value] of Object.entries(ambient)) {
     if (value !== undefined) env[key] = value
   }
+  for (const key of GIT_SELECTOR_ENV) delete env[key]
   // Applied after the ambient copy so these cannot be inherited from the shell:
   // a host whose operator exports `GIT_TERMINAL_PROMPT=1` must still not block on
   // a prompt the bridge cannot answer.

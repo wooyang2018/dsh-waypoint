@@ -105,7 +105,7 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 
 Only the official DSH Desktop client is a verified GUI target. Other DSH GUI plugins, community forks,
 modified clients, and non-DSH GUIs have **not** been tested. This release supports the DSH 0.3 line
-(`>=0.3.0-rc.1 <0.4.0-0`); earlier minor lines are refused by the package's dependency range. New
+(`>=0.3.0-rc.5 <0.4.0-0`); earlier minor lines are refused by the package's dependency range. New
 remote installs follow the local DSH runtime version.
 
 ## What works now

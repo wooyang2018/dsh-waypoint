@@ -258,6 +258,8 @@ export type AgentCapability =
    * machine's catalog.
    */
   | 'session.catalog'
+  /** The agent streams Host-level command/skill catalog invalidation frames. */
+  | 'session.catalog-events'
   /**
    * The agent serves `/commands/execute`.
    *
@@ -334,7 +336,7 @@ export type AgentCapability =
    * directory on the host that runs the Session.
    *
    * A working directory is a fact of the execution world: the process that
-   * runs the Agent commits `working-directory/change`, and the mirror replays
+   * runs the Agent commits `workspace-root/change`, and the mirror replays
    * it. Its own capability because the fallback is a refusal rather than the
    * pre-fix behaviour: a local commit would rewrite this side's projection
    * while the remote Agent keeps executing elsewhere, so an agent that

@@ -63,7 +63,7 @@ describe('remote workspace files over the agent', () => {
     const client = {
       async fileRead(path: string) { calls.push(`read:${path}`); return { absolutePath: path, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'x', eof: true } },
       async fileBytes(path: string) { calls.push(`bytes:${path}`); return { absolutePath: path, version: 'v', bytes: 1, offset: 0, data: 'eA==', eof: true } },
-      async fileStat(path: string) { calls.push(`stat:${path}`); return { absolutePath: path, version: 'v', bytes: 1 } },
+      async fileStat(path: string) { calls.push(`stat:${path}`); return { absolutePath: path, version: 'v', bytes: 1, type: 'file' as const } },
       async fileList(path: string) { calls.push(`list:${path}`); return { path, entries: [{ name: 'a', type: 'file' as const, size: 1 }], truncated: false } },
       async *followFileChanges(path: string) {
         yield { kind: 'ready' as const }
@@ -83,7 +83,7 @@ describe('remote workspace files over the agent', () => {
     assert.equal((await service.stat(scope, 'a.txt', new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
     assert.equal((await service.list(scope, '', new AbortController().signal)).path, '')
     // The agent always sees the remote POSIX root, never the local anchor.
-    assert.deepEqual(calls, ['read:/remote/a.txt', 'bytes:/remote/a.txt', 'stat:/remote/a.txt', 'list:/remote'])
+    assert.deepEqual(calls, ['read:/remote/a.txt', 'stat:/remote/a.txt', 'bytes:/remote/a.txt', 'stat:/remote/a.txt', 'list:/remote'])
     const controller = new AbortController()
     const frames = []
     for await (const frame of service.changes(scope, 'a.txt', controller.signal)) {
@@ -114,6 +114,7 @@ describe('remote workspace files over the agent', () => {
       search: async (_scope: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
     }
     const client = {
+      async fileStat(path: string) { return { absolutePath: path, version: 'v', bytes: 3, type: 'file' as const } },
       async fileBytes(path: string) { return { absolutePath: path, version: 'v', bytes: 3, offset: 0, data: Buffer.from('abc').toString('base64'), eof: true } },
     }
     const hosts = { supportsAgent: () => true, agentFor: () => client }

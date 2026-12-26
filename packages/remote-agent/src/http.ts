@@ -84,6 +84,7 @@ import { entry, type RouteHandlers } from './handler-table.ts'
 import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
+import { followCatalogEvents } from './catalog-events.ts'
 import { listFileReferences } from './file-references.ts'
 import { runGit } from './git.ts'
 import { diffFor, summaryFor } from './workspace-changes.ts'
@@ -585,6 +586,12 @@ const AGENT_HANDLERS = {
       sendJson(res, await service.catalog.commands(asCatalogRequest(body), watchCancellation(req, res)))
     },
   }),
+  'catalog-events': entry('catalog-events', {
+    GET: async (_route, { ctx, req, res, service }) => {
+      await streamFrames(ctx, req, res, 'command and skill catalogs', 'frame', signal =>
+        followCatalogEvents(ctx, signal), service.config.heartbeatMs)
+    },
+  }),
   'catalog-skills': entry('catalog-skills', {
     POST: async (_route, body, { req, res, service }) => {
       sendJson(res, await service.catalog.skills(asCatalogRequest(body), watchCancellation(req, res)))
@@ -657,9 +664,9 @@ const AGENT_HANDLERS = {
     },
   }),
   'file-search': entry('file-search', {
-    POST: async (_route, body, { req, res }) => {
+    POST: async (_route, body, { ctx, req, res }) => {
       const search = asSearchRequest(body)
-      sendJson(res, await searchFiles(search.path, search, watchCancellation(req, res)))
+      sendJson(res, await searchFiles(ctx, search.path, search, watchCancellation(req, res)))
     },
   }),
   'file-references': entry('file-references', {

@@ -30,6 +30,10 @@ async function mounted() {
   return fixture
 }
 
+function rows(fixture: Awaited<ReturnType<typeof mounted>>) {
+  return fixture.service.state().hosts.find(host => host.id === fixture.hostId)?.forwards ?? []
+}
+
 describe('a published port across a reconnect', () => {
   it('is recorded once the tunnel listens, so a reconnect can rebuild it', async () => {
     const fixture = await mounted()
@@ -71,8 +75,7 @@ describe('a published port across a reconnect', () => {
       const after = fixture.service.state().hosts.find(host => host.id === fixture.hostId)
       assert.deepEqual(after?.publishedPorts ?? [], [],
         'a port the user removed must not be rebuilt on the next connect')
-      assert.deepEqual(fixture.service.forwards(fixture.hostId), [],
-        'and its row is gone from the card')
+      assert.deepEqual(rows(fixture), [], 'and its row is gone from the card')
     } finally {
       await fixture.close()
     }
@@ -83,17 +86,22 @@ describe('a published port across a reconnect', () => {
     try {
       await fixture.service.publishPort(fixture.hostId, 5_173)
       // Simulate a reconnect: every child is stopped, and the record is what is
-      // left. `forwards()` is the card's read, which is where the rebuild happens.
+      // left. The card's state read is where the rebuild is triggered.
       await fixture.service.disconnect(fixture.hostId)
       await fixture.service.connect(fixture.hostId)
-      assert.deepEqual(fixture.service.forwards(fixture.hostId), [],
-        'nothing is rebuilt merely by connecting')
+      const connected = fixture.service.view(fixture.hostId)
+      assert.deepEqual(connected.forwards, [], 'nothing is rebuilt merely by connecting')
 
-      // The read schedules the restore; the next read sees it.
-      fixture.service.forwards(fixture.hostId)
-      await new Promise(resolve => setTimeout(resolve, 50))
-      const rows = fixture.service.forwards(fixture.hostId)
-      assert.deepEqual(rows.map(row => row.remotePort), [5_173],
+      // The panel's state read schedules the restore; polling sees it settle.
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const current = rows(fixture)
+        if (current.length > 0) {
+          assert.deepEqual(current.map(row => [row.remotePort, row.phase]), [[5_173, 'listening']])
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert.fail(
         'the recorded port came back when the card looked at its rows')
     } finally {
       await fixture.close()

@@ -438,7 +438,7 @@ export class WorkspaceAttribution {
   }
 
   /**
-   * Remember the directory a replayed `working-directory/change` commits to.
+   * Remember the directory a replayed `workspace-root/change` commits to.
    *
    * The event is the remote's own commit, and the host is the record's, so both
    * halves of the pair are in hand at the moment it is projected. That pair matters
@@ -449,14 +449,14 @@ export class WorkspaceAttribution {
    * `remote/fs.ts` mints.
    *
    * Records and decides nothing: `mintedContextForPath` drops a path outside every
-   * workspace when it is read, so a `/cd` to somewhere unmirrored keeps today's
-   * fallback. Cannot throw — it writes one map entry.
+   * workspace when it is read, so a directory switch outside every mirrored
+   * workspace keeps today's fallback. Cannot throw — it writes one map entry.
    *
    * @param hostId - the host whose Session committed the change.
    * @param event - the remote event about to be projected.
    */
   noteReplayedDirectory(hostId: string, event: RemoteSessionEvent): void {
-    if (event.type !== 'working-directory/change') return
+    if (event.type !== 'workspace-root/change') return
     const cwd = (event.data as { cwd?: unknown } | undefined)?.cwd
     if (typeof cwd !== 'string') return
     this.noteMintedRemotePath(cwd, hostId)

@@ -5,13 +5,13 @@
  * `engines.dsh`, `dsh.compatibility.dsh` and every `@deepseek-ai/dsh*` peer
  * carry the same single range:
  *
- *     >=0.3.0-rc.1 <0.4.0-0
+ *     >=0.3.0-rc.5 <0.4.0-0
  *
  * DSH evaluates it with `semver.satisfies(runtime, range, { includePrerelease: true })`;
  * npm and pnpm use semver's defaults, where a prerelease of `X.Y.Z` is admitted
  * only when a comparator sits on the same `X.Y.Z` tuple and carries a prerelease
- * tag. The lower bound is therefore the 0.3.0 release candidate so both evaluators
- * admit the `0.3.0-rc.*` line, while the upper bound refuses the 0.4 line.
+ * tag. The lower bound is rc.5, the only rc target this tree now supports; both
+ * evaluators refuse older rc builds and the upper bound refuses the 0.4 line.
  *
  * This test pins the shape and both readings, so neither can drift silently.
  * See docs/contributing/adapting-to-dsh-releases.md.
@@ -67,10 +67,10 @@ const VERSIONS: readonly { version: string; dsh: boolean; npm: boolean }[] = [
   { version: '0.2.2-rc.2', dsh: false, npm: false },
   { version: '0.2.2', dsh: false, npm: false },
   { version: '0.2.3-alpha.2', dsh: false, npm: false },
-  { version: '0.3.0-rc.1', dsh: true, npm: true },
-  { version: '0.3.0-rc.2', dsh: true, npm: true },
-  { version: '0.3.0-rc.3', dsh: true, npm: true },
-  { version: '0.3.0-rc.4', dsh: true, npm: true },
+  { version: '0.3.0-rc.1', dsh: false, npm: false },
+  { version: '0.3.0-rc.2', dsh: false, npm: false },
+  { version: '0.3.0-rc.3', dsh: false, npm: false },
+  { version: '0.3.0-rc.4', dsh: false, npm: false },
   { version: '0.3.0-rc.5', dsh: true, npm: true },
   { version: '0.3.0', dsh: true, npm: true },
   { version: '0.3.1', dsh: true, npm: true },
@@ -209,10 +209,10 @@ describe('DSH dependency range', () => {
 
   it('keeps the supported 0.3 line installable', () => {
     const range = PLUGIN.engines.dsh
-    for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.1']) {
+    for (const version of ['0.3.0-rc.5', '0.3.0', '0.3.1']) {
       assert.equal(satisfies(version, range, false), true, `npm must install on ${version}`)
     }
-    for (const version of ['0.2.2-rc.5', '0.2.2']) {
+    for (const version of ['0.2.2-rc.5', '0.2.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']) {
       assert.equal(satisfies(version, range, false), false, `npm must refuse ${version}`)
     }
   })

@@ -395,8 +395,9 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 远端跑它自己的定义并把生命周期写进它自己的日志；两个事件经 [session-events.md](session-events.md#2-前置两条流加一个-poll) 回来，由 `dsh-client-ui-chat` 的命令节点渲染，所以本地侧什么也不合成。两条本地规则随之适用：
 
-- **`export` 对已实体化的镜像被拒绝，`feedback` 转发到宿主机。** 两者都作用于会话日志，而这一侧的副本是一份没有持久化日志在背后的投影：`/export` 的浏览器那一半按**本地**会话 id 从一个读持久化的路由下载（对一个种出来的镜像答 `session not found`），所以它保持拒绝，文案点名远端 DSH web UI；浏览器那一半还拦截标题菜单的 Download 项（`packages/local-plugin/src/client/mirror-command-refusals.ts`）。`/feedback` 现在经 `/commands/execute` 在拥有日志的宿主机上执行，`feedback/record` 随重放回来；标题菜单的 Feedback 项与裸的 `/feedback` 对话框也不再被客户端拦截。草稿的日志仍然是这台机器的，所以两者在那里照常工作。
-- **`command/done` 的 `sourceEventSeq` 在远端编号里**，而命令节点把它采纳为它跟随的那条事件，所以 `remapRemoteEvent` 它改写进这份日志、并在目标未知时丢掉它（`commandDoneData`，`packages/local-plugin/src/mirror/events.ts`）。原样通过会让一条命令引用"本地恰好带那个 seq 的事件"——一个存在的、错误的、且不会被任何检查发现的答案。
+- **`export` 对已实体化的镜像被拒绝，`feedback` 转发到宿主机。** `/export` 的浏览器那一半按**本地**会话 id 下载（对一个种出来的镜像答 `session not found`），所以 Host 侧拒绝名为 `export` 的命令，也拒绝任何 `definitionId` 为 `@deepseek-ai/dsh-session-log-export` 的改名命令；文案点名远端 DSH web UI。标题菜单的 Download 项由 `packages/local-plugin/src/client/mirror-command-refusals.ts` 拦截。`/feedback` 经 `/commands/execute` 在拥有日志的宿主机上执行，`feedback/record` 随重放回来；草稿的日志仍属于这台机器，所以两者在那里照常工作。
+- **超时不等于失败。** rc5 的 composer 只认 `success | error`，而 `mirrorCommandTimeoutMs` 只限制等待；远端仍在运行时，适配器经通知通道发出 `error.mirrorCommandStillRunning`，并向 composer 返回一个成功形的占位结果以消费草稿；真正的 `command/run`/`command/done` 仍从远端日志重放。调用方取消或远端真实错误保持拒绝。
+- **`sourceEventSeq` 在远端编号里**，而命令节点把它采纳为它跟随的那条事件；`command/done` 由 `remapRemoteEvent` 改写、目标未知时丢弃（`commandDoneData`，`packages/local-plugin/src/mirror/events.ts`）。`commands.execute` 的 RPC 结果同样经镜像映射转换，映射不到就不返回该字段。
 
 两条规则共享同一个判据：**凡是指向日志位置的值，都必须翻译；翻译不了就要丢，而不是猜。**
 
@@ -408,10 +409,12 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这一段的行为由四个判断决定，它们按顺序发生，每个只回答一个问题，混起来读会得出错误结论。
 
-- **主机没广告 `session.catalog` 或 `session.command` → 拒绝。** `addressOf` 取到地址后调 `requireCapability`，主机没有广告那个能力就抛 `agent/unavailable`，`ui` 键是 `error.agentOutdated`，文案点名主机与那个能力。一个镜像会话的目录只有一个来源，所以本地注册表不能当替身：一份属于这台机器的菜单挂在远端会话下面，正是这套分类要消灭的分歧；主机掉线到没有健康文档时 `supportsAgent` 同样答否，落进同一个拒绝，因为不确定不是猜测的理由。`/export` 不经过这道门——它在它**之前**就按"日志属于谁"判断：已实体化的镜像拒绝，草稿保持本地。`/feedback` 也走命令路由的转发，因此同样受能力门与开关约束，已实体化镜像没有本地执行的回退。
+- **主机没广告 `session.catalog`、`session.catalog-events` 或 `session.command` → 拒绝。** `addressOf` 取到地址后调 `requireCapability`，缺少任一能力就抛 `agent/unavailable`，`ui` 键是 `error.agentOutdated`，并给出重装提示。目录来源只有远端一个，不能用本地注册表补菜单。目录事件流让 preset、工作目录或远端插件变化时立即清掉本地缓存并触发 `commands/change` / `plugin-manager/changed`。`/export` 在能力门之前按日志归属判断：已实体化镜像拒绝，草稿保持本地。`/feedback` 走命令路由的转发，同样受能力门与开关约束。
 - **`mirrorRemoteCatalog: false` → 委托。** `addressOf` 第一步就返回 `undefined`，三个方法走原装实现（`packages/local-plugin/src/config.ts`，默认 `true`）。这是配置意图而不是能力协商：运维人员关掉的是转发本身，所以连拒绝也不该发生。例外是 `/export`：它在 `addressOf` 之前就判过了，所以关掉开关不会让一个已实体化的镜像重新获得本地执行；`/feedback` 与其它命令一样，开关关闭时委托给本地实现。
 - **没有镜像记录的会话 → 委托。** `catalogAddressFor` 答 `undefined` 时，这条会话的日志就在这台机器上，原装答案本来就是对的。**草稿不在这里。** 草稿有记录，按预设与远端根转发（`requestFor` 在没有 `remoteSessionId` 时发的就是 `agentPreset` 与 `cwd`），远端用它们解析那个预设的常设组合而不创建任何东西——打开一个 `/` 菜单不该在另一台机器上造出一个会话。
 - **能力在、但读取失败 → 原样传播。** `commands.list` 与 `sessionSkillCatalog.list` 的失败都不再被吞掉或替换成原装方法；失败不写入缓存，菜单拿到的是远端的错误，而不是本机注册表造出的列表。`commands.execute` 同样没有回退。（远端答"准入未命中"——这条命令不存在，或那一行解析不了——是另一回事：方法返回 `undefined`，浏览器据此退化成纯文本提示。那不是回退到本地实现，而是转达远端的答案。）
+
+目录缓存以 `definitionId`、`name`、`description`、`input.hint`、`input.attachments` 作为签名；任一展示或准入字段变化都会触发 `commands/change`。技能读取的共享请求不再携带首个调用者的取消信号，冷会话在 preset 已删除或无法租用时按 rc5 回退全局 registry，未知 Session 返回 `session/not-found`。
 
 目录读也遵循同一条规则：本机注册表是另一台机器的答案，不能替远端补一份菜单；一次失败的读取不是主机的终局，所以它不缓存，下一次打开菜单会重新请求。执行同样不落回本地，因为那样只会在错误的地方再跑一次，而用户看到的是成功。
 

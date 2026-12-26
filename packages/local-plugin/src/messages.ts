@@ -105,6 +105,7 @@ export const UI_TEXT_KEYS = [
   'error.mirrorAgentPresetRefused',
   'error.mirrorAgentPresetUnsupported',
   'error.mirrorExportUnsupported',
+  'error.mirrorWorktreeUnsupported',
   'error.mirrorForkFailed',
   'error.agentVersionMismatch',
   'error.agentStartTimeout',
@@ -129,6 +130,7 @@ export const UI_TEXT_KEYS = [
   'toast.mirrorGoalLatched',
   'toast.createSessionFailed',
   'toast.openSessionFailed',
+  'toast.portForwardNotOpened',
 ] as const
 
 export type UiTextKey = (typeof UI_TEXT_KEYS)[number]

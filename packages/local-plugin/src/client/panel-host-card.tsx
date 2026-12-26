@@ -15,13 +15,14 @@
 import type { HostNodeReport, HostView, PortForwardRuntime } from '../hosts/types.ts'
 import { DEFAULT_SECURITY_STATE, type SecurityState } from '../security-settings.ts'
 import type { HostDetail } from '../messages.ts'
-import { formatUiText } from './errors.ts'
+import { formatUiText, localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import type { CopyKey, Translate } from './locale.ts'
 import { GlobeIcon, PlugIcon, PowerIcon, RestartIcon } from './panel-icons.tsx'
 import { DOT_CLASS, FORWARD_DOT_CLASS, withClass } from './panel-classes.ts'
 import { ModelSection } from './panel-models.tsx'
+import { showToast } from './toast.ts'
 
 /**
  * Translation key per host phase, spelled as literals.
@@ -245,7 +246,11 @@ function ForwardedRow(props: ForwardedRowProps): JSX.Element | null {
             >
               {t('ports.unpublish')}
             </button>
-            {forward.error !== null && <span className="dshwp-forward-error">{forward.error}</span>}
+            {forward.error !== null && (
+              <span className="dshwp-forward-error" title={forward.error}>
+                {formatUiText(t, forward.errorUi ?? { key: 'error.portForwardFailed' })}
+              </span>
+            )}
             {/* Only worth a sentence when the two numbers differ: a page whose
                 absolute links name the remote port cannot resolve them through
                 this forward. */}
@@ -274,7 +279,7 @@ export interface HostCardProps {
   readonly expanded: boolean
   readonly busy: string | null
   readonly pendingModelSource: { readonly hostId: string, readonly source: 'proxy' | 'direct' } | null
-  readonly run: (key: string, task: () => Promise<void>) => Promise<void>
+  readonly run: (key: string, task: () => Promise<void>, onError?: (error: unknown) => void) => Promise<void>
   readonly onToggle: (host: HostView) => Promise<void>
   readonly onOpenWebUi: (host: HostView) => Promise<void>
   readonly onRequestModelSource: (host: HostView, source: 'proxy' | 'direct') => void
@@ -584,9 +589,11 @@ export function HostCard({
               onUnpublish={remotePort => {
                 // `run` refreshes the host view on success, like every other action
                 // on this card, so the row disappears without a second call.
-                void run(`unpublish:${String(remotePort)}`, async () => {
-                  await api.unpublishPort(host.id, remotePort)
-                })
+                void run(
+                  `unpublish:${String(remotePort)}`,
+                  async () => { await api.unpublishPort(host.id, remotePort) },
+                  error => { showToast(localizedError(t, error, t('ports.unpublishFailed'))) },
+                )
               }}
             />
           )}

@@ -7,7 +7,7 @@
  * provider — `dsh-file-reference-local` on the Web surface — and that provider
  * walks the *local* directory tree with `node:fs`. A mirrored Session's committed
  * directory is the **remote** absolute path (the mirror replays the remote's own
- * `working-directory/change`), so the local walk either finds nothing or, where
+ * `workspace-root/change`), so the local walk either finds nothing or, where
  * the same spelling happens to exist here, lists this machine's files under a
  * path that only means something on the other host.
  *

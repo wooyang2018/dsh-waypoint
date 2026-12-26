@@ -21,7 +21,7 @@
  * unaffected.
  *
  * SCOPE NOTE: the only command this path carries is Git, and the remote agent
- * narrows that further to a read-only subcommand allowlist. Skipping confinement
+ * narrows that further to the Git subcommand allowlist used by rc5. Skipping confinement
  * does not widen what can run — it stops a local wrapper from being sent to a
  * host that cannot execute it.
  *

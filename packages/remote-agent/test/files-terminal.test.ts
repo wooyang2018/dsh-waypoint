@@ -18,10 +18,27 @@ describe('remote files', () => {
       assert.equal(Buffer.from((await readBytes(file, 0, 4)).data, 'base64').toString(), 'one\n')
       assert.deepEqual((await listFile(dir)).entries[0]?.name, 'sample.txt')
       assert.equal((await listDirectories(dir)).entries.length, 0)
-      const frames = []
-      for await (const frame of watchFile(file, AbortSignal.timeout(3_000))) frames.push(frame)
-      assert.equal(frames[0]?.kind, 'ready')
-      assert.equal(frames[1]?.kind, 'change')
+      const controller = new AbortController()
+      const iterator = watchFile(file, controller.signal)[Symbol.asyncIterator]()
+      try {
+        const ready = await iterator.next()
+        assert.equal(ready.value?.kind, 'ready')
+        const pending = iterator.next()
+        const quiet = await Promise.race([
+          pending.then(() => 'frame'),
+          new Promise<string>(resolve => setTimeout(() => resolve('quiet'), 150)),
+        ])
+        assert.equal(quiet, 'quiet', 'an unchanged target does not synthesize a change after ready')
+        await writeFile(file, 'one\ntwo\nthree\nfour\n')
+        const changed = await Promise.race([
+          pending,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('watch did not report the edit')), 2_000)),
+        ])
+        assert.equal(changed.value?.kind, 'change')
+      } finally {
+        controller.abort()
+        await iterator.return?.(undefined)
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

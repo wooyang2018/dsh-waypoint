@@ -52,6 +52,8 @@ function harness(options: {
    * sharing.
    */
   readonly gate?: Promise<void>
+  /** Make executeCommandOnHost report the still-running result. */
+  readonly executeRunning?: boolean
 } = {}) {
   const host: FakeHost = {
     capabilities: [],
@@ -65,7 +67,9 @@ function harness(options: {
     skillRequests: [],
     executions: [],
   }
-  if (options.capability !== false) host.capabilities.push('session.catalog', 'session.command', 'session.file-attachment')
+  if (options.capability !== false) {
+    host.capabilities.push('session.catalog', 'session.catalog-events', 'session.command', 'session.file-attachment')
+  }
 
   const localListCalls: unknown[] = []
   const localExecuteCalls: string[] = []
@@ -123,6 +127,7 @@ function harness(options: {
   }
 
   const materialized: string[] = []
+  let catalogListener: (() => void) | undefined
   const mirrors = {
     catalogAddressFor(sessionId: string) {
       if ((options.mirror ?? 'live') === 'live' && sessionId === 'local-mirror') {
@@ -147,6 +152,27 @@ function harness(options: {
       materialized.push(sessionId)
       return options.remoteSession ?? 'remote-1'
     },
+    mapRemoteEventSeq() {
+      return undefined
+    },
+    async executeCommandOnHost(
+      localSessionId: string,
+      line: string,
+      signal?: AbortSignal,
+      attachments?: readonly unknown[],
+    ) {
+      if (options.executeRunning === true) return { kind: 'running' as const }
+      const remoteSessionId = await mirrors.remoteSessionForCommand(localSessionId)
+      return await hosts.agentFor().executeCommand(
+        {
+          sessionId: remoteSessionId,
+          line,
+          ...attachments === undefined || attachments.length === 0 ? {} : { attachments },
+        },
+        signal,
+        config.mirrorCommandTimeoutMs,
+      )
+    },
   }
 
   const hosts = {
@@ -165,7 +191,7 @@ function harness(options: {
           return { skills: host.skills }
         },
         async executeCommand(
-          request: { line: string; attachments?: unknown },
+          request: { sessionId?: string; line: string; attachments?: unknown },
           _signal: AbortSignal | undefined,
           timeoutMs: number | undefined,
         ) {
@@ -179,6 +205,26 @@ function harness(options: {
             kind: 'settled' as const,
             commandId: 'remote-1',
             result: { kind: 'success' as const, text: 'remote settled' },
+          }
+        },
+        async *followCatalogEvents(signal: AbortSignal) {
+          let changed = false
+          let wake: (() => void) | undefined
+          catalogListener = () => { changed = true; wake?.() }
+          yield { type: 'ready' as const }
+          for (;;) {
+            if (signal.aborted) return
+            if (changed) {
+              changed = false
+              yield { type: 'changed' as const }
+              continue
+            }
+            await new Promise<void>(resolve => {
+              wake = resolve
+              if (signal.aborted) resolve()
+              else signal.addEventListener('abort', () => resolve(), { once: true })
+            })
+            wake = undefined
           }
         },
       }
@@ -196,6 +242,7 @@ function harness(options: {
     ctx, host, config, commands, sessionSkillCatalog, restore,
     restoreCommands, restoreSkills,
     localListCalls, localExecuteCalls, localSkillCalls, staged, materialized, emitted, warnCalls,
+    emitCatalogChange: () => { catalogListener?.() },
     agent: { id: 'local-mirror' }, localAgent: { id: 'local-plain' },
   }
 }
@@ -316,6 +363,20 @@ describe('remote command execution', () => {
       assert.equal(h.localExecuteCalls.length, 0)
       assert.equal(h.host.executions[0]?.line, '/goal do X')
       assert.equal(h.host.executions[0]?.timeoutMs, h.config.mirrorCommandTimeoutMs)
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('turns a still-running command into a success-shaped result rather than undefined', async () => {
+    const h = harness({ executeRunning: true })
+    try {
+      const result = await h.commands.execute(h.agent, '/compact', [], new AbortController().signal) as
+        | { commandId: string; result: { kind: string } }
+        | undefined
+      assert.equal(result?.commandId, 'running-compact')
+      assert.equal(result?.result.kind, 'success')
+      assert.equal(h.localExecuteCalls.length, 0)
     } finally {
       h.restore()
     }
@@ -541,7 +602,7 @@ describe('remote command execution', () => {
 
   it('refuses a file when the remote agent cannot accept one', async () => {
     const h = harness()
-    h.host.capabilities = ['session.catalog', 'session.command']
+    h.host.capabilities = ['session.catalog', 'session.catalog-events', 'session.command']
     const original = h.ctx.get
     ;(h.ctx as unknown as { get(key: string): unknown }).get = (key: string) => {
       if (key === 'fileUploads') {
@@ -684,6 +745,42 @@ describe('menu freshness', () => {
       const listed = await h.commands.list(h.agent) as { name: string }[]
       assert.ok(listed.some(command => command.name === 'plan'), 'the new command must be offered')
       assert.deepEqual(h.emitted, ['commands/change'], 'the client cache is invalidated exactly once')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('treats definitionId, hint and attachment policy as menu-visible changes', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 0 })
+    const h = harness()
+    try {
+      await h.commands.list(h.agent)
+      h.host.commands = [
+        {
+          name: 'note',
+          description: 'Attach files',
+          definitionId: '@test/custom-note',
+          input: { hint: 'new hint', attachments: true },
+        } as never,
+      ]
+      t.mock.timers.tick(5_001)
+      await h.commands.list(h.agent)
+      assert.deepEqual(h.emitted, ['commands/change'])
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('invalidates an unexpired cache when the remote host reports a catalog change', async () => {
+    const h = harness()
+    try {
+      await h.commands.list(h.agent)
+      h.host.commands = [...h.host.commands, { name: 'plan', description: 'Enter plan mode' }]
+      h.emitCatalogChange()
+      await new Promise(resolve => setImmediate(resolve))
+      const listed = await h.commands.list(h.agent) as { name: string }[]
+      assert.ok(listed.some(command => command.name === 'plan'))
+      assert.ok(h.emitted.includes('commands/change'))
     } finally {
       h.restore()
     }

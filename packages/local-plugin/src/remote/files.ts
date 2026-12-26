@@ -56,7 +56,7 @@ import { LocalError } from '../errors.ts'
 import { MAX_LISTED_ENTRIES } from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
-import { classifyDirectory } from '../mirror/anchor-path.ts'
+import { classifyDirectory, isAnyAbsolute } from '../mirror/anchor-path.ts'
 import {
   resolveClassifiedFileTarget,
   type ClassifiedPathNamespace,
@@ -65,6 +65,18 @@ import {
 } from './remote-path.ts'
 import { installReplacements } from './install.ts'
 import { WORKSPACE_FILE_METHOD_SIGNATURES } from './patch-contract.ts'
+
+/** rc5 `WorkspaceFiles.Config.maxLines` default. */
+const DEFAULT_READ_LINES = 5_000
+
+/** Largest line window one remote `fileRead` request accepts. */
+const READ_PAGE_LINES = 2_000
+
+/** rc5 `WorkspaceFiles.Config.maxBytes` default, used when a range names no length. */
+const DEFAULT_BYTE_WINDOW = 2 * 1024 * 1024
+
+/** rc5 `WorkspaceFiles.Config.maxFileBytes` default for a complete-file read. */
+const MAX_COMPLETE_BYTES = 32 * 1024 * 1024
 
 /** The two path namespaces one mirrored-workspace path is resolved in. */
 export interface RemotePathNamespaces {
@@ -118,25 +130,143 @@ export function installRemoteWorkspaceFiles(
   const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
     const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalRead(scope, path, range, signal)
-    const result = await agentFor(hosts, target.hostId, 'file.read').fileRead(
-      target.remotePath,
-      range.offset ?? 1,
-      range.limit ?? 200,
-      signal,
-    )
-    return { ...result, absolutePath: target.localPath }
+    const offset = range.offset ?? 1
+    const limit = range.limit ?? DEFAULT_READ_LINES
+    if (!Number.isSafeInteger(offset) || offset < 1) {
+      throw new LocalError('request/invalid', 'read offset must be a safe integer of at least 1')
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > DEFAULT_READ_LINES) {
+      throw new LocalError('request/invalid', `read limit must be between 1 and ${String(DEFAULT_READ_LINES)}`)
+    }
+    const client = agentFor(hosts, target.hostId, 'file.read')
+    let cursor = offset
+    let remaining = limit
+    let lines = 0
+    let text = ''
+    let eof = false
+    let first: Awaited<ReturnType<typeof client.fileRead>> | undefined
+    while (remaining > 0) {
+      const page = await client.fileRead(target.remotePath, cursor, Math.min(remaining, READ_PAGE_LINES), signal)
+      first ??= page
+      if (page.lines === 0) {
+        eof = page.eof
+        break
+      }
+      if (lines > 0) text += '\n'
+      text += page.text
+      lines += page.lines
+      remaining -= page.lines
+      cursor += page.lines
+      if (page.eof) {
+        eof = true
+        break
+      }
+      if (remaining === 0) break
+    }
+    return {
+      ...(first as NonNullable<typeof first>),
+      absolutePath: target.localPath,
+      offset,
+      lines,
+      text,
+      eof,
+    }
   }
 
   const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, path, options, signal) => {
-    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
+    let target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalReadBytes(scope, path, options, signal)
-    const result = await agentFor(hosts, target.hostId, 'file.bytes').fileBytes(
-      target.remotePath,
-      options.range?.offset ?? 0,
-      options.range?.length ?? AGENT_PAGE_BYTES,
-      signal,
-    )
-    return { ...result, absolutePath: target.localPath, data: Buffer.from(result.data, 'base64') }
+    if (options.baseFile !== undefined) {
+      const relative = path.replace(/\\/g, '/')
+      if (relative.length === 0 || isAnyAbsolute(relative) || /^[a-z][a-z\d+.-]*:/iu.test(relative) || relative.includes('\0')) {
+        throw new LocalError('request/invalid', 'path must be relative when baseFile is provided')
+      }
+      const base = targetOf(mirrors, paths, platform, scope.workspaceRoot, options.baseFile)
+      if (base === undefined) return originalReadBytes(scope, path, options, signal)
+      const client = agentFor(hosts, base.hostId, 'file.stat')
+      const baseInfo = await client.fileStat(base.remotePath, signal)
+      if (baseInfo.type !== 'file') {
+        throw new LocalError('workspace-file/not-regular-file', `not a regular file: ${base.remotePath}`, {
+          retryable: false,
+          details: { path: path, kind: baseInfo.type ?? 'other' },
+        })
+      }
+      const resolvedRemote = remotePath.resolve(remotePath.dirname(base.remotePath), relative)
+      const localSegments = relative.split('/')
+      target = {
+        hostId: base.hostId,
+        remotePath: resolvedRemote,
+        localPath: localPath.resolve(localPath.dirname(base.localPath), ...localSegments),
+        relativePath: '',
+        workspaceRoot: base.workspaceRoot,
+      }
+    }
+    const client = agentFor(hosts, target.hostId, 'file.bytes')
+    const chunks: Buffer[] = []
+    let cursor = 0
+    let remaining: number
+    let complete = options.range === undefined
+    if (complete) {
+      const info = await agentFor(hosts, target.hostId, 'file.stat').fileStat(target.remotePath, signal)
+      if (info.type !== 'file') {
+        throw new LocalError('workspace-file/not-regular-file', `not a regular file: ${target.remotePath}`, {
+          retryable: false,
+          details: { path, kind: info.type ?? 'other' },
+        })
+      }
+      if (info.bytes !== undefined && info.bytes > MAX_COMPLETE_BYTES) {
+        throw new LocalError('workspace-file/too-large', `"${target.remotePath}" exceeds the ${String(MAX_COMPLETE_BYTES)} byte cap`, {
+          retryable: false,
+          details: { path: target.localPath, limit: MAX_COMPLETE_BYTES },
+        })
+      }
+      remaining = info.bytes ?? Number.POSITIVE_INFINITY
+    } else {
+      const range = options.range as NonNullable<WorkspaceByteReadOptions['range']>
+      cursor = range.offset ?? 0
+      remaining = range.length ?? DEFAULT_BYTE_WINDOW
+      if (!Number.isSafeInteger(cursor) || cursor < 0) {
+        throw new LocalError('request/invalid', 'byte range offset must be a safe integer of at least 0')
+      }
+      if (!Number.isSafeInteger(remaining) || remaining < 1) {
+        throw new LocalError('request/invalid', 'byte range length must be a safe integer of at least 1')
+      }
+    }
+    let first: Awaited<ReturnType<typeof client.fileBytes>> | undefined
+    let eof = false
+    let total = 0
+    while (remaining > 0 || first === undefined) {
+      const step = remaining > 0 ? Math.min(AGENT_PAGE_BYTES, remaining) : 1
+      const page = await client.fileBytes(target.remotePath, cursor, step, signal)
+      first ??= page
+      const bytes = Buffer.from(page.data, 'base64')
+      if (total + bytes.length > MAX_COMPLETE_BYTES) {
+        throw new LocalError('workspace-file/too-large', `"${target.remotePath}" exceeds the ${String(MAX_COMPLETE_BYTES)} byte cap`, {
+          retryable: false,
+          details: { path: target.localPath, limit: MAX_COMPLETE_BYTES },
+        })
+      }
+      chunks.push(bytes)
+      total += bytes.length
+      cursor += bytes.length
+      remaining -= bytes.length
+      if (page.eof || bytes.length === 0) {
+        eof = page.eof || complete
+        break
+      }
+      if (complete && first?.bytes !== undefined && total >= first.bytes) {
+        eof = true
+        break
+      }
+    }
+    const result = first as NonNullable<typeof first>
+    return {
+      ...result,
+      absolutePath: target.localPath,
+      offset: options.range?.offset ?? 0,
+      data: Buffer.concat(chunks),
+      eof: complete ? true : eof,
+    }
   }
 
   const stat: WorkspaceFilesLike['stat'] = async (scope, path, signal) => {
@@ -179,16 +309,19 @@ export function installRemoteWorkspaceFiles(
       { ...request, path: target.remotePath },
       signal,
     ).catch((error: unknown) => {
-      // The agent answers an unlistable search root with `directory/unreadable`.
-      // The host API only preserves a code it recognizes on a `LocalError`, so a
-      // RemoteProtocolError would arrive as `internal`, losing the one sentence
-      // the panel can render for it. Every other failure keeps its own mapping.
-      if ((error as { code?: unknown } | null)?.code !== 'directory/unreadable') throw error
-      throw new LocalError(
-        'directory/unreadable',
-        error instanceof Error ? error.message : String(error),
-        { retryable: false, cause: error },
-      )
+      const code = (error as { code?: unknown } | null)?.code
+      if (code === 'directory/unreadable'
+        || code === 'workspace-file/not-found'
+        || code === 'workspace-file/not-directory'
+        || code === 'workspace-file/outside-workspace'
+        || code === 'workspace-file/search-failed'
+        || code === 'request/invalid') {
+        throw new LocalError(code, error instanceof Error ? error.message : String(error), {
+          retryable: false,
+          cause: error,
+        })
+      }
+      throw error
     })
   }
 
@@ -310,6 +443,7 @@ const PERMANENT_WATCH_CODES = new Set([
   'route/not-found',
   'protocol/version-mismatch',
   'request/invalid',
+  'workspace-file/watch-unsupported',
 ])
 
 /** Whether a watch failure cannot be fixed by trying again. */

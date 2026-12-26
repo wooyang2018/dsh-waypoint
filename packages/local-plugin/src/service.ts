@@ -113,7 +113,6 @@ import { LocalError, asLocalError } from './errors.ts'
 import { outdatedAgent } from './remote/namespace-policy.ts'
 import { decideReconnect, isAwaitingReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
-import { singleFlight } from './mirror/inflight.ts'
 import { HostStore, duplicateHostProblem } from './hosts/store.ts'
 import {
   DEFAULT_MODEL_SOURCE,
@@ -137,7 +136,7 @@ import {
   probeRemoteNode,
   type RemoteNodeStatus,
 } from '@dsh-waypoint/installer'
-import { uiForErrorCode, type UiTextKey } from './messages.ts'
+import { uiForErrorCode, type UiText, type UiTextKey } from './messages.ts'
 import { scanSshConfig } from './ssh/config.ts'
 import { mergeAliasGroups } from './ssh/alias-groups.ts'
 import { discoverAgent, type DiscoveryResult } from './ssh/probe.ts'
@@ -450,6 +449,11 @@ export function remoteFailureFor(error: unknown): LocalError {
   })
 }
 
+function failureUi(error: unknown): UiText {
+  if (error instanceof LocalError && error.ui !== undefined) return error.ui
+  return { key: 'error.portForwardFailed' }
+}
+
 /** One host registry service. */
 export class RemoteHostsService {
   readonly ctx: Context
@@ -510,15 +514,12 @@ export class RemoteHostsService {
    * makes that restart a visible failure rather than a rare one.
    */
   readonly #forwards = new Map<string, Map<number, PortForwardTunnel>>()
-  /**
-   * Publishes in flight, keyed by host and port.
-   *
-   * Two clicks on the same loopback link are one intent. Letting both run
-   * started two ssh children and kept only the second: the first lost its last
-   * reference, kept the local port bound, and its later exit deleted the entry
-   * of the child that was still listening.
-   */
-  readonly #publishInFlight = new Map<string, Promise<PortForwardRuntime>>()
+  /** Per (host, port) serial chains for publish/unpublish races. */
+  readonly #forwardOps = new Map<string, Promise<unknown>>()
+  /** Hosts whose background restore pass has been started for this connection. */
+  readonly #restoreStarted = new Set<string>()
+  /** Failed restore attempts suppressed until reconnect or an explicit publish. */
+  readonly #restoreFailures = new Set<string>()
   readonly #clients = new Map<string, RemoteAgentClient>()
   readonly #connectPromises = new Map<string, Promise<HostView>>()
   readonly #healthTimers = new Map<string, NodeJS.Timeout>()
@@ -643,6 +644,11 @@ export class RemoteHostsService {
 
   /** Browser/tool snapshot. */
   state(): HostsState {
+    if (this.securityState().effective.allowPortForwarding) {
+      for (const id of this.#records.keys()) {
+        if (this.#connected(id) !== undefined) void this.#restoreForwards(id)
+      }
+    }
     return {
       protocolVersion: PROTOCOL_VERSION,
       hosts: this.list(),
@@ -744,6 +750,8 @@ export class RemoteHostsService {
       // Stop every forward child immediately. The persisted port list stays on
       // the host record so enabling the switch later can rebuild it lazily.
       await Promise.all([...this.#forwards.keys()].map(id => this.#stopForwards(id)))
+      this.#restoreStarted.clear()
+      this.#restoreFailures.clear()
     }
     if (state.effective.allowLocalModelCredentials) return
     await this.#proxy?.stop()
@@ -1895,8 +1903,13 @@ export class RemoteHostsService {
     line: string,
     signal?: AbortSignal,
     timeoutMs?: number,
+    attachments?: readonly import('@dsh-waypoint/protocol').RemoteCommandAttachment[],
   ): Promise<import('@dsh-waypoint/protocol').RemoteCommandExecuteResult> {
-    return this.#withClient(id, client => client.executeCommand({ sessionId, line }, signal, timeoutMs))
+    return this.#withClient(id, client => client.executeCommand({
+      sessionId,
+      line,
+      ...attachments === undefined || attachments.length === 0 ? {} : { attachments },
+    }, signal, timeoutMs))
   }
 
   /**
@@ -1943,7 +1956,7 @@ export class RemoteHostsService {
    * Change one remote Session's working directory on its owning host.
    *
    * The host resolves and validates the path and appends
-   * `working-directory/change`; the mirror replays that event, so nothing is
+   * `workspace-root/change`; the mirror replays that event, so nothing is
    * written locally. The returned directory is the owner's canonical value,
    * suitable for the caller's immediate answer.
    * @param id - host id.
@@ -2185,8 +2198,8 @@ export class RemoteHostsService {
   }
 
   /** Record one forward failure row and return the row the caller renders. */
-  #forwardFailure(id: string, remotePort: number, reason: string): PortForwardRuntime {
-    this.#setForwardRow(id, idleForward(remotePort, reason))
+  #forwardFailure(id: string, remotePort: number, reason: string, ui: UiText | null = null): PortForwardRuntime {
+    this.#setForwardRow(id, idleForward(remotePort, reason, ui))
     return this.#forwardRow(id, remotePort)
   }
 
@@ -2310,21 +2323,27 @@ export class RemoteHostsService {
     if (this.#connected(id) === undefined) {
       throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
     }
-
-    const children = this.#forwards.get(id)
-    const existing = this.#runtimeFor(id).forwards.find(forward => forward.remotePort === remotePort)
-    if (existing?.phase === 'listening' && children?.has(remotePort) === true) return existing
-
-    const forward = await singleFlight(
-      this.#publishInFlight,
-      `${id}\u0000${String(remotePort)}`,
-      () => this.#publishPortOnce(id, remotePort),
-    )
-    // Recorded only once the tunnel is actually listening: a port whose forward
-    // failed is not something to rebuild on the next connect, and remembering it
-    // would turn one busy local port into a row that reappears forever.
-    if (forward.phase === 'listening') await this.#rememberPublishedPort(id, remotePort)
-    return forward
+    const key = this.#forwardKey(id, remotePort)
+    this.#restoreFailures.delete(key)
+    return await this.#serializeForward(key, async () => {
+      this.#assertAlive()
+      this.#assertPortForwardingAllowed()
+      this.#requireRecord(id)
+      if (this.#connected(id) === undefined) {
+        throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
+      }
+      const children = this.#forwards.get(id)
+      const existing = this.#runtimeFor(id).forwards.find(forward => forward.remotePort === remotePort)
+      if (existing?.phase === 'listening' && children?.has(remotePort) === true) return existing
+      const forward = await this.#publishPortOnce(id, remotePort)
+      if (forward.phase === 'listening') {
+        await this.#rememberPublishedPort(id, remotePort)
+        this.#restoreFailures.delete(key)
+      } else {
+        this.#restoreFailures.add(key)
+      }
+      return forward
+    })
   }
 
   /**
@@ -2342,15 +2361,33 @@ export class RemoteHostsService {
   async unpublishPort(id: string, remotePort: number): Promise<HostView> {
     this.#assertAlive()
     this.#requireRecord(id)
-    await this.#stopForward(id, remotePort)
-    await this.#forgetPublishedPort(id, remotePort)
-    // Remove the runtime row; the intent is gone from the record too, so a
-    // reconnect no longer rebuilds this port.
-    this.#setRuntime(id, {
-      ...this.#runtimeFor(id),
-      forwards: this.#runtimeFor(id).forwards.filter(forward => forward.remotePort !== remotePort),
+    const key = this.#forwardKey(id, remotePort)
+    return await this.#serializeForward(key, async () => {
+      await this.#stopForward(id, remotePort)
+      await this.#forgetPublishedPort(id, remotePort)
+      this.#restoreFailures.delete(key)
+      this.#setRuntime(id, {
+        ...this.#runtimeFor(id),
+        forwards: this.#runtimeFor(id).forwards.filter(forward => forward.remotePort !== remotePort),
+      })
+      return this.view(id)
     })
-    return this.view(id)
+  }
+
+  #forwardKey(id: string, remotePort: number): string {
+    return `${id}\u0000${String(remotePort)}`
+  }
+
+  async #serializeForward<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.#forwardOps.get(key) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(task)
+    const tail = run.then(() => {}, () => {})
+    this.#forwardOps.set(key, tail)
+    try {
+      return await run
+    } finally {
+      if (this.#forwardOps.get(key) === tail) this.#forwardOps.delete(key)
+    }
   }
 
   /**
@@ -2386,7 +2423,7 @@ export class RemoteHostsService {
   }
 
   /**
-   * Rebuild the tunnels a previous session published, one at a time.
+   * Rebuild the tunnels a previous session published, once per connection.
    *
    * Deliberately **not** done during `#doConnect`: a host with thirty recorded
    * ports would spawn thirty `ssh` children the moment it connected, on every
@@ -2395,34 +2432,31 @@ export class RemoteHostsService {
    * uses for everything else it shows.
    *
    * A failure is per-port and non-fatal: the row carries the reason and the host
-   * stays connected, exactly as a manual publish does.
+   * stays connected. The failed key is suppressed until reconnect or an explicit
+   * publish so a Settings poll cannot respawn a bad port forever.
    *
    * @param id - host id.
-   * @param limit - how many to rebuild in this pass.
-   * @returns how many were attempted.
    */
-  async #restoreForwards(id: string, limit = 2): Promise<number> {
-    if (!this.securityState().effective.allowPortForwarding) return 0
+  async #restoreForwards(id: string): Promise<void> {
+    if (!this.securityState().effective.allowPortForwarding || this.#restoreStarted.has(id)) return
+    if (this.#connected(id) === undefined) return
     const record = this.#records.get(id)
-    const wanted = record?.publishedPorts ?? []
-    if (wanted.length === 0) return 0
-    const live = this.#forwards.get(id)
-    const missing = wanted.filter(port => live?.has(port) !== true).slice(0, limit)
-    for (const remotePort of missing) {
+    const wanted = (record?.publishedPorts ?? []).filter(port => !this.#restoreFailures.has(this.#forwardKey(id, port)))
+    if (wanted.length === 0) return
+    this.#restoreStarted.add(id)
+    for (const remotePort of wanted) {
+      if (this.#disposed || this.#connected(id) === undefined || !this.securityState().effective.allowPortForwarding) break
       try {
-        await this.publishPort(id, remotePort)
+        const row = await this.publishPort(id, remotePort)
+        if (row.phase !== 'listening') this.#restoreFailures.add(this.#forwardKey(id, remotePort))
       } catch (error) {
-        // `publishPort` already writes the row; this is only about not aborting
-        // the rest of the batch because one port's local number is busy.
+        this.#restoreFailures.add(this.#forwardKey(id, remotePort))
         this.ctx.logger.debug(
           'dsh-waypoint: could not restore the published port %s on %s: %s',
-          String(remotePort),
-          id,
-          error instanceof Error ? error.message : String(error),
+          String(remotePort), id, error instanceof Error ? error.message : String(error),
         )
       }
     }
-    return missing.length
   }
 
   /** The body of one publication, run once per (host, port) while it is unsettled. */
@@ -2464,7 +2498,7 @@ export class RemoteHostsService {
       // `listening` row unexpectedly turns out idle, this line is what says
       // whether the planning step or the child was responsible.
       this.ctx.logger.debug('dsh-waypoint: port planning for %s failed on %s: %s', remotePort, id, reason)
-      return this.#forwardFailure(id, remotePort, reason)
+      return this.#forwardFailure(id, remotePort, reason, failureUi(error))
     }
 
     const record = this.#requireRecord(id)
@@ -2494,7 +2528,7 @@ export class RemoteHostsService {
           return this.#forwardRow(id, remotePort)
         }
         if (launched.exited !== undefined) {
-          return this.#forwardFailure(id, remotePort, describeForwardExit(launched.exited))
+          return this.#forwardFailure(id, remotePort, describeForwardExit(launched.exited), { key: 'error.portForwardFailed' })
         }
         const bound = tunnel.localPort
         const boundHost = tunnel.localHost
@@ -2522,7 +2556,7 @@ export class RemoteHostsService {
             id,
             error instanceof Error ? error.message : String(error),
           )
-          return this.#forwardFailure(id, remotePort, error instanceof Error ? error.message : String(error))
+          return this.#forwardFailure(id, remotePort, error instanceof Error ? error.message : String(error), failureUi(error))
         }
         taken.add(localPort)
         this.ctx.logger.debug(
@@ -2537,7 +2571,7 @@ export class RemoteHostsService {
           localPort = endpoint.port
         } catch (planError) {
           const reason = planError instanceof Error ? planError.message : String(planError)
-          return this.#forwardFailure(id, remotePort, reason)
+          return this.#forwardFailure(id, remotePort, reason, failureUi(planError))
         }
       }
     }
@@ -2578,26 +2612,6 @@ export class RemoteHostsService {
       )
       if (!taken.has(candidate)) return { host: endpoint.host, bindHost: endpoint.bindHost, port: candidate }
     }
-  }
-
-  /**
-   * Current forward state for one host.
-   *
-   * Reading is also where a reconnect's recorded ports come back: the card asks
-   * this once when it renders, which is exactly "the user is looking at them".
-   * Restoring on connect instead would spawn one `ssh` child per recorded port on
-   * every reconnect, including the ones provisioning triggers.
-   *
-   * The rebuild is fire-and-forget by design — this method is synchronous and the
-   * card renders whatever rows exist now — and the next read shows the result.
-   *
-   * @param id - host id.
-   * @returns the host's forward rows.
-   */
-  forwards(id: string): readonly PortForwardRuntime[] {
-    this.#requireRecord(id)
-    if (this.#connected(id) !== undefined && this.securityState().effective.allowPortForwarding) void this.#restoreForwards(id)
-    return this.#runtimeFor(id).forwards
   }
 
   /** The row for one remote port, or a synthesized idle row if it vanished. */
@@ -2662,6 +2676,7 @@ export class RemoteHostsService {
     map.delete(remotePort)
     if (map.size === 0) this.#forwards.delete(id)
     if (this.#disposed) return
+    this.#restoreFailures.add(this.#forwardKey(id, remotePort))
     const detail = info.stderr.trim()
     this.ctx.logger.warn(
       'dsh-waypoint: port forward %s for %s exited (code %s, signal %s)%s',
@@ -2671,7 +2686,7 @@ export class RemoteHostsService {
       String(info.signal),
       detail === '' ? '' : `: ${detail.split('\n')[0]}`,
     )
-    this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(info)))
+    this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(info), { key: 'error.portForwardFailed' }))
   }
 
   /**
@@ -3549,6 +3564,7 @@ export class RemoteHostsService {
         url: null,
         phase: 'idle' as const,
         error: null,
+        errorUi: null,
       })),
     })
     this.#scheduleReconnect(id)
@@ -3909,6 +3925,10 @@ export class RemoteHostsService {
   }
 
   #setConnected(id: string, health: HostInfo): void {
+    this.#restoreStarted.delete(id)
+    for (const key of [...this.#restoreFailures]) {
+      if (key.startsWith(`${id}\u0000`)) this.#restoreFailures.delete(key)
+    }
     const existing = this.#connected(id)
     const bundledVersion = bundledAgentVersion()
     this.#setRuntime(id, {

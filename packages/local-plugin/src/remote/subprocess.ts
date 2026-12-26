@@ -16,9 +16,10 @@
  * WHY A GIT-ONLY NARROWNESS
  * `spawn` here does not become a general remote exec. A spec whose `cwd` names a
  * mirrored workspace is refused unless `argv[0]` is Git, and the remote agent
- * further narrows Git to a read-only subcommand allowlist. Both refusals are
- * deliberate: this adapter exists to let one panel read a repository, and a
- * wider surface would be a much larger change than the panel needs.
+ * further narrows Git to the subcommands rc5 Forge and the change recorder issue
+ * (including staging, restoring and reindex). Both refusals are deliberate: this
+ * adapter exists for the Git panel, and a wider surface would be a much larger
+ * change than the panel needs.
  *
  * WHY THE INSTANCE ASSIGNMENT WORKS
  * This service is read through `ctx.get`, which returns the provided object

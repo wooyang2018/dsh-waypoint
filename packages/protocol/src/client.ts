@@ -55,6 +55,7 @@ import {
 import { parseSseStream } from './sse.ts'
 import type {
   RemoteCatalogRequest,
+  RemoteCatalogEventFrame,
   RemoteCommandCatalogResult,
   RemoteCommandExecuteRequest,
   RemoteCommandExecuteResult,
@@ -204,6 +205,7 @@ import {
   isModelCatalogResult,
   isAttachmentReadResult,
   isRemoteCommandCatalogResult,
+  isRemoteCatalogEventFrame,
   isRemoteCommandExecuteResult,
   isRemoteSkillCatalogResult,
   isWebUrlResult,
@@ -447,6 +449,11 @@ export class RemoteAgentClient {
   /** Follow Schedule invalidation frames for the remote Host's registry. */
   async *followSchedule(signal: AbortSignal): AsyncGenerator<RemoteScheduleEventFrame> {
     yield* this.#openFrames(AGENT_ROUTES.scheduleEvents, signal, isRemoteScheduleEventFrame, 'Schedule', true)
+  }
+
+  /** Follow remote command/plugin catalog invalidations. */
+  async *followCatalogEvents(signal: AbortSignal): AsyncGenerator<RemoteCatalogEventFrame> {
+    yield* this.#openFrames(AGENT_ROUTES.catalogEvents, signal, isRemoteCatalogEventFrame, 'catalog events', true)
   }
 
   /** Create a remote session in a workspace or directory. */
@@ -817,7 +824,7 @@ export class RemoteAgentClient {
    * Commit one new working directory on the Session's owning host.
    *
    * The host resolves and validates the path and appends
-   * `working-directory/change`; the mirror replays that event, so this side
+   * `workspace-root/change`; the mirror replays that event, so this side
    * writes nothing and a later projection read is the replayed value.
    * @param sessionId - remote Session whose directory changes.
    * @param path - directory the owner resolves; a relative one is resolved

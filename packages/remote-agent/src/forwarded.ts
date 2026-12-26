@@ -152,7 +152,7 @@ export interface ForwardedPlanModeService {
  *
  * `set` is the only entry point that matters here: the service resolves the
  * path against the Session's current directory, validates it, and appends
- * `working-directory/change`, which the mirror replays.
+ * `workspace-root/change`, which the mirror replays.
  */
 export interface ForwardedWorkingDirectoryService {
   set(agent: unknown, path: string, signal?: AbortSignal): Promise<string>

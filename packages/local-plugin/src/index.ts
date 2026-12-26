@@ -28,6 +28,7 @@ import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './rem
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
 import { installRemoteFileReferences } from './remote/file-references.ts'
+import { installMirroredWorktreeRefusal } from './remote/worktree.ts'
 import { installRemoteSessionQueue } from './remote/session-queue.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import {
@@ -96,7 +97,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       }
     },
   })
+  const catalogInvalidators = new Set<(sessionId?: string, hostId?: string) => void>()
   const mirrors = new RemoteMirrorService(ctx, service, resolved)
+  mirrors.setCatalogInvalidator((sessionId, hostId) => {
+    for (const invalidate of catalogInvalidators) invalidate(sessionId, hostId)
+  })
   // Shared between the mirror's prefetch hook and the workspaceChanges
   // replacement, so the summary is already cached when the event lands.
   const changesCache = new RemoteChangesCache()
@@ -172,7 +177,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     signatures: FS_METHOD_SIGNATURES,
   }, child => installRemoteFileSystem(child, mirrors, service, platform))
   // A mirrored Session's committed directory is the *remote* absolute path: the
-  // mirror replays the remote's own `working-directory/change` events. The stock
+  // mirror replays the remote's own `workspace-root/change` events. The stock
   // `ensure` then validates that path with this machine's `ctx.fs`, and it is on
   // the path of every tool that resolves a cwd, of the `@` menu and of the `/`
   // skill list. The adapter answers from the owning host instead, and is skipped
@@ -271,7 +276,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
           }
           if (moved.length > 0) return () => {}
         }
-        return installRemoteCatalog(child, mirrors, service, resolved, serviceName)
+        return installRemoteCatalog(child, mirrors, service, resolved, serviceName, invalidate => {
+          catalogInvalidators.add(invalidate)
+          return () => { catalogInvalidators.delete(invalidate) }
+        })
       }, `dsh-waypoint: remote ${what} catalog`)
     })
   }
@@ -327,6 +335,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       child.effect(() => install(child, mirrors), `dsh-waypoint: mirrored Session ${what}`)
     })
   }
+  // The rc5 worktree service prepares directories with a local `node` child and
+  // streams Git stdout; that chain has no remote counterpart yet. Refuse the
+  // operation explicitly instead of failing halfway against the local anchor.
+  ctx.inject(['worktrees'], child => {
+    child.effect(() => installMirroredWorktreeRefusal(child, mirrors), 'dsh-waypoint: mirrored Session worktree refusal')
+  })
   ctx.effect(() => {
     reportUnclassifiedNamespaces(ctx)
     return () => {}

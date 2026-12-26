@@ -89,6 +89,7 @@ import type {
   RemoteWorkingDirectoryResult,
 } from './session-state.ts'
 import type { RemoteJobFollowFrame, RemoteJobListFrame } from './jobs.ts'
+import type { RemoteCatalogEventFrame } from './catalog.ts'
 import type {
   RemoteTerminalFrame,
   RemoteTerminalInfo,
@@ -1149,6 +1150,11 @@ export function isRemoteScheduleHistoryResult(value: unknown): value is RemoteSc
 
 /** Guard for the Schedule invalidation stream. */
 export function isRemoteScheduleEventFrame(value: unknown): value is RemoteScheduleEventFrame {
+  return isRecord(value) && (value.type === 'ready' || value.type === 'changed')
+}
+
+/** Guard for the remote catalog invalidation stream. */
+export function isRemoteCatalogEventFrame(value: unknown): value is RemoteCatalogEventFrame {
   return isRecord(value) && (value.type === 'ready' || value.type === 'changed')
 }
 

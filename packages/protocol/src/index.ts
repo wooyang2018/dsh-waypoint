@@ -63,6 +63,7 @@ export { AGENT_STREAM_BYTES } from './git.ts'
 export type { RemoteGitRequest, RemoteGitResult } from './git.ts'
 export type {
   RemoteCatalogRequest,
+  RemoteCatalogEventFrame,
   RemoteCommandAttachment,
   RemoteCommandCatalogResult,
   RemoteCommandDescriptor,
@@ -298,6 +299,7 @@ export {
   isAttachmentReadResult,
   isRemoteCommandAttachmentList,
   isRemoteCommandCatalogResult,
+  isRemoteCatalogEventFrame,
   isRemoteCommandExecuteResult,
   isRemoteSkillCatalogResult,
   isRecord,

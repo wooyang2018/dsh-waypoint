@@ -204,16 +204,12 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal((await client.fileList(dir)).entries[0]?.name, 'a.txt')
     assert.equal((await client.listDirectories(dir)).entries.length, 0)
     const controller = new AbortController()
-    const frames = []
-    for await (const frame of client.followFileChanges(file, controller.signal)) {
-      frames.push(frame)
-      if (frames.length === 2) {
-        controller.abort()
-        break
-      }
-    }
-    assert.equal(frames[0]?.kind, 'ready')
-    assert.equal(frames[1]?.kind, 'change')
+    const iterator = client.followFileChanges(file, controller.signal)[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value?.kind, 'ready')
+    await writeFile(file, 'changed\n')
+    assert.equal((await iterator.next()).value?.kind, 'change')
+    controller.abort()
+    await iterator.return?.(undefined)
   })
 
   it('archives a session through the agent route', async () => {
@@ -1154,6 +1150,7 @@ describe('every agent route answers its own method', () => {
     'attachment-read': { path: AGENT_ROUTES.attachmentRead, method: 'POST' },
     'catalog-commands': { path: AGENT_ROUTES.catalogCommands, method: 'POST' },
     'catalog-skills': { path: AGENT_ROUTES.catalogSkills, method: 'POST' },
+    'catalog-events': { path: AGENT_ROUTES.catalogEvents, method: 'GET' },
     'command-execute': { path: AGENT_ROUTES.commandExecute, method: 'POST' },
     terminals: { path: AGENT_ROUTES.terminals, method: 'GET' },
     'terminal-attach': { path: terminalAttachPath('t1'), method: 'GET' },

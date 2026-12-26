@@ -50,6 +50,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { HostsApi } from './api.ts'
+import { formatUiText, localizedError } from './errors.ts'
+import type { Translate } from './locale.ts'
 import { isSameOrigin, parseLoopbackUrl, rewriteToLocal } from './loopback-url.ts'
 import {
   claimForwardWindow,
@@ -59,6 +61,7 @@ import {
   forwardNeedsWindow,
   type ForwardCarrier,
 } from './open-browser.ts'
+import { showToast } from './toast.ts'
 
 /** How often the visible Session's mirror target is re-read. */
 const REFRESH_MS = 1_000
@@ -67,28 +70,16 @@ const REFRESH_MS = 1_000
 type MirrorTarget = string | null
 
 /**
- * What this install has learned about the sidebar, kept for its lifetime.
- *
- * A profile whose tab registry cannot answer needs one successful open before
- * the next click may trust the sidebar — until then each click claims a window
- * it may have to close.
- */
-interface SidebarGuard {
-  sidebarProven: boolean
-}
-
-/**
  * Install the interceptor once per client mount.
  *
  * @returns the disposer Cordis runs on unload.
  */
-export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
+export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Translate): void {
   if (typeof document === 'undefined') return
 
   /** Session id → host id (mirrored) or null (local). Absent means unknown. */
   const targets = new Map<string, MirrorTarget>()
   const inFlight = new Map<string, Promise<MirrorTarget>>()
-  const guard: SidebarGuard = { sidebarProven: false }
   // Fail open until the Host answers: existing tests and older hosts that do
   // not expose the capability snapshot keep the pre-existing forwarding path.
   let forwardingAllowed = true
@@ -176,8 +167,8 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
       // the only moment `window.open` is allowed, so both the carrier decision
       // and the claim have to happen here. `open()` only steers, closes, or
       // hands the address to the sidebar afterwards.
-      const carrier = readCarrier(ctx, opensOwnTab(event, anchor))
-      const claim = forwardNeedsWindow(carrier, guard.sidebarProven)
+      const carrier = readCarrier(ctx, opensOwnTab(event, anchor), sessionId)
+      const claim = forwardNeedsWindow(carrier)
       const held = claim ? claimForwardWindow() : undefined
 
       // `preventDefault()` only counts while the event is dispatching, so the
@@ -191,14 +182,14 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
         event.stopImmediatePropagation()
         void lookup(sessionId).then(hostId => {
           if (hostId === null) { navigate(); return }
-          return open(api, hostId, parsed.remotePort, parsed.url, carrier, held, guard)
+          return open(api, hostId, parsed.remotePort, parsed.url, carrier, held, t)
         })
         return
       }
 
       event.preventDefault()
       event.stopImmediatePropagation()
-      void open(api, known, parsed.remotePort, parsed.url, carrier, held, guard)
+      void open(api, known, parsed.remotePort, parsed.url, carrier, held, t)
     }
 
     document.addEventListener('click', onClick, true)
@@ -263,7 +254,7 @@ function anchorFrom(event: MouseEvent): Element | null {
  * The tab registry is read alongside the face because it is the cheap way to
  * know whether `openTab` will find a `browser` type in this profile.
  */
-function readCarrier(ctx: Context, newTab: boolean): ForwardCarrier {
+function readCarrier(ctx: Context, newTab: boolean, expectedSessionId: string): ForwardCarrier {
   // `sidebarRight` is not in this plugin's inject list, and Cordis throws on a
   // property read of an uninjected service ("cannot get property ... without
   // inject"). That throw was the whole click: it happened before
@@ -273,6 +264,7 @@ function readCarrier(ctx: Context, newTab: boolean): ForwardCarrier {
     sidebar: ctx.get('sidebarRight'),
     tabs: ctx.get('sidebarRightTabs'),
     newTab,
+    expectedSessionId,
   }
 }
 
@@ -324,42 +316,34 @@ async function open(
   url: URL,
   carrier: ForwardCarrier,
   held: Window | null | undefined,
-  guard: SidebarGuard,
+  t: Translate,
 ): Promise<void> {
   try {
     const { forward } = await api.publishPort(hostId, remotePort)
-    if (forward.localPort === null) {
+    if (forward.phase !== 'listening' || forward.localPort === null || forward.localHost === null) {
       discardClaimedWindow(held)
-      return
-    }
-    if (forward.localHost === null) {
-      discardClaimedWindow(held)
+      showToast(formatUiText(t, forward.errorUi ?? { key: 'error.portForwardFailed' }))
       return
     }
     const rewritten = rewriteToLocal(url, forward.localHost, forward.localPort)
-    if (deliverForwardedUrl({ url: rewritten, carrier, held }) === 'sidebar') {
-      guard.sidebarProven = true
+    if (deliverForwardedUrl({ url: rewritten, carrier, held }) === 'none') {
+      showToast(formatUiText(t, { key: 'toast.portForwardNotOpened' }))
     }
-  } catch {
+  } catch (error) {
     // The panel's host row carries the reason. Sending the user to
     // `127.0.0.1:<remotePort>` on this machine would land on an unrelated
     // service or a blank page with no explanation.
     discardClaimedWindow(held)
+    showToast(localizedError(t, error, t('error.portForwardFailed')))
   }
 }
 
 /** The Session the conversation surface currently shows. */
 function currentSessionId(ctx: Context): string | undefined {
   try {
-    const adapter = (ctx as unknown as {
-      uiSession?: { adapter?: { current?: { getSnapshot(): { key?: unknown } } } }
-    }).uiSession?.adapter?.current
-    const key = adapter?.getSnapshot().key
-    if (key === undefined || key === null) return undefined
-    const id = String(key)
-    // An empty key names no Session. Treating it as one would look up a mirror
-    // that cannot exist on every click.
-    return id === '' ? undefined : id
+    const sidebar = ctx.get('sidebarRight') as { mounted?: { getSnapshot?: () => unknown } } | undefined
+    const id = sidebar?.mounted?.getSnapshot?.()
+    return typeof id === 'string' && id !== '' ? id : undefined
   } catch {
     return undefined
   }

@@ -2,7 +2,7 @@
  * Remote-backed `ctx.workingDirectory` for a mirrored Session.
  *
  * `dsh-working-directory` commits the effective directory with
- * `working-directory/change`, and the mirror replays every remote event, so a
+ * `workspace-root/change`, and the mirror replays every remote event, so a
  * mirrored Session's projection becomes the **remote absolute path** as soon as
  * the remote runs anything that touches it. The stock service then validates
  * that value against `ctx.fs`, which for a mirrored Session is this machine's
@@ -13,12 +13,12 @@
  *
  * This adapter answers `ensure()` from the host that owns the directory, and
  * forwards `set()` to that host — the owner resolves and validates the path and
- * appends `working-directory/change` itself, so the change stays a fact of the
+ * appends `workspace-root/change` itself, so the change stays a fact of the
  * execution world. A draft mirror (no remote Session yet) and an agent too old
  * to serve the route are refused instead.
  *
  * WHY IT WRITES NO PROJECTION
- * The stock `ensure()` appends `working-directory/change` when the projection is
+ * The stock `ensure()` appends `workspace-root/change` when the projection is
  * null, and commits a *recovery* when validation fails. Both would be a second
  * writer for an event the remote already owns, so the local log would disagree
  * with the remote's. This adapter never appends.
@@ -316,7 +316,7 @@ export function installRemoteWorkingDirectory(
    *
    * The directory belongs to the remote execution world: the owner resolves the
    * path against its own current directory, validates it, and appends
-   * `working-directory/change`, which the mirror replays. A local commit would
+   * `workspace-root/change`, which the mirror replays. A local commit would
    * fork the two logs, so this adapter forwards and writes nothing. A draft
    * mirror has no remote Session to change yet, and an agent too old to serve
    * the route is refused rather than fallen back to a local write.

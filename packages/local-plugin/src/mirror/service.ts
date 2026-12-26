@@ -1375,6 +1375,8 @@ export class RemoteMirrorService {
    * and lets this process rebuild.
    */
   #refuseRebuild = false
+  /** Catalog cache invalidator installed by the plugin's catalog adapters. */
+  #catalogInvalidate: ((sessionId?: string, hostId?: string) => void) | undefined
 
 
   constructor(
@@ -1955,6 +1957,16 @@ export class RemoteMirrorService {
    */
   setChangesPrefetch(hook: (sessionId: string, target: RemoteChangeTarget) => Promise<void>): void {
     this.#changesPrefetch = hook
+  }
+
+  /** Install the hook that clears remote command/skill caches. */
+  setCatalogInvalidator(hook: (sessionId?: string, hostId?: string) => void): void {
+    this.#catalogInvalidate = hook
+  }
+
+  /** Map a remote sequence into this mirror's local numbering. */
+  mapRemoteEventSeq(localSessionId: string, remoteSeq: number): number | undefined {
+    return this.runtimeForLocalSession(localSessionId)?.replay.remoteToLocalSeq.get(remoteSeq)
   }
 
   /**
@@ -4223,6 +4235,7 @@ export class RemoteMirrorService {
     localSessionId: string,
     line: string,
     signal?: AbortSignal,
+    attachments?: readonly import('@dsh-waypoint/protocol').RemoteCommandAttachment[],
   ): Promise<RemoteCommandExecuteResult> {
     const address = this.catalogAddressFor(localSessionId)
     if (address === undefined) throw new Error('this Session is not a remote mirror')
@@ -4234,6 +4247,7 @@ export class RemoteMirrorService {
         line,
         signal,
         this.#config.mirrorCommandTimeoutMs,
+        attachments,
       )
     } catch (error) {
       // The per-call bound limits *waiting*, not running. Reaching it while the
@@ -8201,6 +8215,13 @@ export class RemoteMirrorService {
     // Recorded before the projection below: the pair describes the remote, not this
     // log, so it stays correct even if the append is rejected.
     this.#attribution.noteReplayedDirectory(runtime.record.hostId, event)
+    if (event.type === 'agent-preset/selected' || event.type === 'workspace-root/change') {
+      try {
+        this.#catalogInvalidate?.(runtime.record.localSessionId, runtime.record.hostId)
+      } catch (error) {
+        this.#log.debug('dsh-waypoint: catalog invalidation failed: %s', String(error))
+      }
+    }
     // A browser answering a card this side is also showing. The decision is a
     // Remote Session fact, so the replay is how it reaches this mirror; the
     // listener has to run before the append so a card closed here cannot be

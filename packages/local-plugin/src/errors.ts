@@ -80,6 +80,13 @@ export type LocalErrorCode =
    */
   | 'subagent/receipt-lost'
   | 'directory/unreadable'
+  | 'workspace-file/not-found'
+  | 'workspace-file/not-regular-file'
+  | 'workspace-file/too-large'
+  | 'workspace-file/not-directory'
+  | 'workspace-file/outside-workspace'
+  | 'workspace-file/watch-unsupported'
+  | 'workspace-file/search-failed'
   | 'port/invalid'
   | 'port/disabled'
   | 'port/forward-failed'
