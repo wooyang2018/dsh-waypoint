@@ -170,14 +170,15 @@ export type AgentCapability =
    */
   | 'session.archive-list'
   /**
-   * The agent serves the on-demand list of archived sessions by workspace.
+   * The agent serves the on-demand list of every Session in one workspace,
+   * including archived ones, with titles and creation times.
    *
    * `session.archive-list` only travels ids beside the active list; turning
    * those ids into browsable rows needs the title and creation time, which this
-   * endpoint reads lazily. It is a capability of its own so an older agent is
-   * told to update instead of answering 404 or an empty list.
+   * endpoint reads lazily per workspace. It is a capability of its own so an
+   * older agent is told to update instead of answering 404 or an empty list.
    */
-  | 'session.archived-sessions'
+  | 'session.workspace-sessions'
   /**
    * The agent serves `/sessions/:id/rename`, which writes the remote
    * `session/title`.
@@ -694,8 +695,8 @@ export interface ListSessionsResult {
   readonly archivedSessionIds: readonly string[]
 }
 
-/** One archived Session as Settings shows it, without ever mounting a shadow. */
-export interface RemoteArchivedSession {
+/** One Session in the Settings workspace browser, without ever mounting a shadow. */
+export interface RemoteWorkspaceSession {
   readonly sessionId: string
   /** Latest non-empty `session/title`; omitted when no title could be read. */
   readonly title?: string
@@ -704,20 +705,17 @@ export interface RemoteArchivedSession {
   readonly cwd: string | null
   readonly origin?: 'subagent' | 'side' | 'rewind'
   readonly parentSession?: string
+  /** Whether the host's archive set contains this Session right now. */
+  readonly archived: boolean
 }
 
-/** One remote workspace's archived Sessions, in registry order. */
-export interface RemoteArchivedWorkspace {
+/** Result of the on-demand listing of every Session in one workspace. */
+export interface WorkspaceSessionsResult {
   readonly workspaceId: string
   readonly path: string
   readonly title: string
-  readonly sessions: readonly RemoteArchivedSession[]
-}
-
-/** Result of the on-demand archived-sessions listing. */
-export interface ListArchivedSessionsResult {
-  /** Only workspaces with at least one archived Session, in registry order. */
-  readonly workspaces: readonly RemoteArchivedWorkspace[]
+  /** Active Sessions first, then archived; each group newest first. */
+  readonly sessions: readonly RemoteWorkspaceSession[]
 }
 
 /**

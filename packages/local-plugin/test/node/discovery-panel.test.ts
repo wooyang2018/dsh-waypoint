@@ -514,7 +514,7 @@ describe('SSH config discovery in the Settings panel', () => {
     // The hosts you keep come first, then the scanned list: setup, not routine,
     // stays last. There is no ports card any more; publishing a dev-server port
     // is initiated by clicking a loopback link in a mirrored Session.
-    assert.deepEqual(headings, ['settings.hosts', 'settings.discovered.title'])
+    assert.deepEqual(headings, ['settings.hosts', 'settings.workspaces', 'settings.discovered.title'])
   })
 
   it('draws the row icons as SVG rather than font glyphs', async () => {
@@ -1357,4 +1357,3 @@ describe('SSH config discovery in the Settings panel', () => {
     assert.equal(api.discover instanceof Function, true)
   })
 })
-

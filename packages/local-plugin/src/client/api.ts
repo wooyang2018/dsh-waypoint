@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   AcceptedResult,
-  ListArchivedSessionsResult,
+  WorkspaceSessionsResult,
   ModelCatalogResult,
   PromptDeliveryMode,
   RemoteScheduleCreateRequest,
@@ -24,6 +24,7 @@ import type {
 import {
   HOST_API_PATH,
   type HostCreateSessionResult,
+  type ArchiveWorkspaceSessionResult,
   type HostApiPayloads,
   type HostApiValues,
   type HostNotice,
@@ -138,8 +139,10 @@ export interface HostsApi {
    * remote snapshots.
    */
   readonly restoreMirror: (hostId: string, workspaceId: string) => Promise<SyncHostResult>
-  /** List the host's archived Sessions by workspace, on demand. */
-  readonly archivedSessions: (hostId: string) => Promise<ListArchivedSessionsResult>
+  /** List every Session in one workspace (active + archived), on demand. */
+  readonly workspaceSessions: (hostId: string, workspaceId: string) => Promise<WorkspaceSessionsResult>
+  /** Archive one active remote Session, then delete its local shadow if any. */
+  readonly archiveWorkspaceSession: (hostId: string, sessionId: string) => Promise<ArchiveWorkspaceSessionResult>
   /** Unarchive one remote Session, then recreate its shadow when it is mirrorable. */
   readonly unarchiveSession: (hostId: string, sessionId: string) => Promise<UnarchiveArchivedResult>
 
@@ -284,7 +287,8 @@ export function createHostsApi(ctx: Context): HostsApi {
     renameWorkspace: (hostId, workspaceId, title) => call('host/workspace/rename', { hostId, workspaceId, title }),
   deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
     restoreMirror: (hostId, workspaceId) => call('host/workspace/restore-mirror', { hostId, workspaceId }),
-    archivedSessions: hostId => call('host/sessions/archived', { hostId }),
+    workspaceSessions: (hostId, workspaceId) => call('host/workspace/sessions', { hostId, workspaceId }),
+    archiveWorkspaceSession: (hostId, sessionId) => call('host/session/archive', { hostId, sessionId }),
     unarchiveSession: (hostId, sessionId) => call('host/session/unarchive', { hostId, sessionId }),
     sessions: (hostId, workspaceId) => call('host/sessions', {
       hostId,

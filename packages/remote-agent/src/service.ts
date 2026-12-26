@@ -71,7 +71,7 @@ import {
   type ForkSessionResult,
   type HostInfo,
   type ListSessionsResult,
-  type ListArchivedSessionsResult,
+  type WorkspaceSessionsResult,
   type ModelCatalogResult,
   type PromptSessionRequest,
   type RemoteModel,
@@ -86,7 +86,7 @@ import {
   type SelectModelRequest,
   type ListWorkspacesResult,
   type RemoteSessionSummary,
-  type RemoteArchivedSession,
+  type RemoteWorkspaceSession,
   type RemoteWorkspace,
   type SessionSnapshot,
   type SessionStreamFrame,
@@ -558,7 +558,7 @@ export class RemoteAgentService {
         'session.archive',
         'session.unarchive',
         'session.archive-list',
-        'session.archived-sessions',
+        'session.workspace-sessions',
         'session.rename',
         'session.preset',
         'approval.follow',
@@ -791,62 +791,53 @@ export class RemoteAgentService {
   }
 
   /**
-   * List archived Sessions by workspace for the Settings browser.
+   * List every Session in one workspace for the Settings browser.
    *
-   * Unlike `listSessions`, this answers from the host's archive set and includes
-   * Sessions that were never mirrored. It is on-demand and read-only: the only
-   * extra work is reading the newest `session/title` from each archived log;
-   * a failed title lookup degrades that row instead of failing the listing.
+   * Membership is the registry account itself, so archived Sessions are
+   * included and tagged instead of filtered out. The call is on-demand and
+   * read-only: the only extra work is reading the newest `session/title` from
+   * each Session log; a failed title lookup degrades that row instead of
+   * failing the listing.
    */
-  async listArchivedSessions(): Promise<ListArchivedSessionsResult> {
-    const archived = this.#archivedSessionIds()
-    const workspaces = this.ctx.workspaceRegistry.list()
-    const persisted = await this.#persistedBySession()
-    const entries: Array<{ workspace: (typeof workspaces)[number]; sessionId: string }> = []
-    for (const workspace of workspaces) {
-      for (const sessionId of workspace.sessionIds.map(String)) {
-        if (archived.has(sessionId)) entries.push({ workspace, sessionId })
-      }
+  async listWorkspaceSessions(workspaceId: string): Promise<WorkspaceSessionsResult> {
+    const workspace = this.ctx.workspaceRegistry.list().find(item => String(item.id) === workspaceId)
+    if (workspace === undefined) {
+      throw new RemoteProtocolError({
+        code: 'workspace/not-found',
+        message: `workspace ${workspaceId} is not registered on this host`,
+        details: { workspaceId },
+      })
     }
-    const titles = await mapWithConcurrency(entries, 4, async entry => {
-      return await this.#archivedSessionTitle(entry.sessionId)
+    const archived = this.#archivedSessionIds()
+    const persisted = await this.#persistedBySession()
+    const sessionIds = [...new Set(workspace.sessionIds.map(String))]
+    const titles = await mapWithConcurrency(sessionIds, 4, async sessionId => {
+      return await this.#sessionTitle(sessionId)
     })
-    const byWorkspace = new Map<string, RemoteArchivedSession[]>()
-    entries.forEach((entry, index) => {
-      const id = String(entry.workspace.id)
-      const sessionId = entry.sessionId
+    const sessions: RemoteWorkspaceSession[] = sessionIds.map((sessionId, index) => {
       const live = this.ctx.sessions.get(sessionId as SessionId)
-      const snapshot = persisted.get(sessionId)
-      const header = live?.header ?? snapshot?.header
+      const header = live?.header ?? persisted.get(sessionId)?.header
       const title = titles[index]
-      const session: RemoteArchivedSession = {
+      return {
         sessionId,
         ...title === undefined ? {} : { title },
         ...header === undefined ? {} : { createdAt: new Date(header.createdAt).toISOString() },
         cwd: header?.cwd ?? null,
         ...header?.origin === undefined ? {} : { origin: header.origin },
         ...header?.parentSession === undefined ? {} : { parentSession: String(header.parentSession) },
+        archived: archived.has(sessionId),
       }
-      const sessions = byWorkspace.get(id)
-      if (sessions === undefined) byWorkspace.set(id, [session])
-      else sessions.push(session)
     })
-    const result = []
-    for (const workspace of workspaces) {
-      const id = String(workspace.id)
-      const sessions = byWorkspace.get(id)
-      if (sessions === undefined || sessions.length === 0) continue
-      sessions.sort((left, right) => {
-        if (left.createdAt !== right.createdAt) {
-          if (left.createdAt === undefined) return 1
-          if (right.createdAt === undefined) return -1
-          return right.createdAt.localeCompare(left.createdAt)
-        }
-        return left.sessionId.localeCompare(right.sessionId)
-      })
-      result.push({ workspaceId: id, path: workspace.path, title: workspace.title, sessions })
-    }
-    return { workspaces: result }
+    sessions.sort((left, right) => {
+      if (left.archived !== right.archived) return left.archived ? 1 : -1
+      if (left.createdAt !== right.createdAt) {
+        if (left.createdAt === undefined) return 1
+        if (right.createdAt === undefined) return -1
+        return right.createdAt.localeCompare(left.createdAt)
+      }
+      return left.sessionId.localeCompare(right.sessionId)
+    })
+    return { workspaceId: String(workspace.id), path: workspace.path, title: workspace.title, sessions }
   }
 
   /**
@@ -856,7 +847,7 @@ export class RemoteAgentService {
    * scanned from the tail in pages so a title near the start is still found
    * without assuming where renames land. Any failure is logged and omitted.
    */
-  async #archivedSessionTitle(sessionId: string): Promise<string | undefined> {
+  async #sessionTitle(sessionId: string): Promise<string | undefined> {
     const newestTitle = (events: readonly SessionEvent[]): string | undefined => {
       for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index] as unknown as { type?: string; data?: { title?: unknown } }
@@ -904,7 +895,7 @@ export class RemoteAgentService {
         await handle.close()
       }
     } catch (error) {
-      this.ctx.logger.warn('dsh-waypoint-agent: could not read title of archived Session %s: %s', sessionId, String(error))
+      this.ctx.logger.warn('dsh-waypoint-agent: could not read title of Session %s: %s', sessionId, String(error))
       return undefined
     }
   }

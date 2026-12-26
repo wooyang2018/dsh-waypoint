@@ -1,22 +1,18 @@
 /**
- * The workspace list of one host.
+ * The Settings page's top-level Workspaces card.
  *
- * It owns the seven pieces of state that describe that list — the rows, whether the
- * last read failed, the add-field draft, which row is being renamed and what the
- * draft says, which row awaits its delete confirmation, the last row-action error,
- * and the last manual-sync report. All of it used to live on the page alongside the
- * host registry and two other regions, so editing "rename a workspace" touched the
- * same 25-hook component that draws the discovery list.
- *
- * The one page-level fact it needs is `busy`: a workspace action parks the whole
- * page's buttons, because a second click while a row is being deleted would work on
- * a registration the first click is already removing.
+ * Every host gets one section inside a single card; each workspace row is a real
+ * toggle that expands every Session of that workspace (active first, archived
+ * after, archived rows visibly muted). Workspace management actions and manual
+ * sync still live beside the rows they act on, but no longer inside the Hosts
+ * card.
  *
  * @module dsh-waypoint/client/panel-workspaces
  */
 import { useEffect, useRef, useState } from 'react'
 import type { HostView } from '../hosts/types.ts'
 import type { HostWorkspace } from '../host-api/contract.ts'
+import type { RemoteWorkspaceSession, WorkspaceSessionsResult } from '@dsh-waypoint/protocol'
 import type { HostsApi } from './api.ts'
 import { copyText } from './clipboard.ts'
 import { reloadUntil as waitForReload } from './reload-until.ts'
@@ -24,7 +20,6 @@ import { localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import type { Translate } from './locale.ts'
-import { ArchivedSessionsSection } from './panel-archived-sessions.tsx'
 import { ArchivedIcon, SessionsIcon } from './panel-icons.tsx'
 import { WORKSPACE_DOT_CLASS, WORKSPACE_ROW_CLASS, WORKSPACE_STATE_CLASS, withClass } from './panel-classes.ts'
 import { showToast } from './toast.ts'
@@ -71,14 +66,58 @@ interface SyncReport {
   readonly rebuiltSessions: number
 }
 
+/** Per-workspace cache of the on-demand all-sessions read. */
+type WorkspaceSessionsState =
+  | { readonly status: 'loading' }
+  | { readonly status: 'ready'; readonly result: WorkspaceSessionsResult }
+  | { readonly status: 'error'; readonly message: string }
+
+/** Format one Session row's creation time, or say it was not reported. */
+function sessionTime(t: Translate, session: RemoteWorkspaceSession): string {
+  if (session.createdAt === undefined) return t('settings.workspaceSessionsUnknownTime')
+  const date = new Date(session.createdAt)
+  return Number.isNaN(date.getTime()) ? t('settings.workspaceSessionsUnknownTime') : date.toLocaleString()
+}
+
 /**
- * Render one host's workspaces and everything that acts on them.
+ * Render the single top-level Workspaces card with one section per host.
  *
- * @param props - the host, its API, the translator, the page's busy flag and setter,
- *   and the page's refresh callback (a sync feeds new rows back into the card).
- * @returns the band.
+ * @param props - the host API, translator, hosts, page busy lock and refresh callback.
+ * @returns the card.
  */
-export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }: {
+export function WorkspacesCard({ api, t, hosts, busy, setBusy, onHostChanged }: {
+  readonly api: HostsApi
+  readonly t: Translate
+  readonly hosts: readonly HostView[]
+  readonly busy: string | null
+  readonly setBusy: (value: string | null) => void
+  readonly onHostChanged: () => Promise<void>
+}): JSX.Element {
+  return (
+    <section className="dshwp-card dshwp-workspaces-card">
+      <div className="dshwp-section-title">
+        <h3>{t('settings.workspaces')}</h3>
+      </div>
+      <p className="dshwp-hint">{t('settings.workspacesHint')}</p>
+      {hosts.length === 0
+        ? <p className="dshwp-empty">{t('settings.workspacesEmptyHosts')}</p>
+        : hosts.map(host => (
+          <WorkspaceHostSection
+            key={host.id}
+            api={api}
+            t={t}
+            host={host}
+            busy={busy}
+            setBusy={setBusy}
+            onHostChanged={onHostChanged}
+          />
+        ))}
+    </section>
+  )
+}
+
+/** One host's workspace section inside the Workspaces card. */
+function WorkspaceHostSection({ api, t, host, busy, setBusy, onHostChanged }: {
   readonly api: HostsApi
   readonly t: Translate
   readonly host: HostView
@@ -88,6 +127,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
 }): JSX.Element {
   const [rows, setRows] = useState<readonly HostWorkspace[] | undefined>(undefined)
   const [failed, setFailed] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [draft, setDraft] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -96,12 +136,44 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   const [pendingSync, setPendingSync] = useState(false)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const [sync, setSync] = useState<SyncReport | undefined>(undefined)
+  const [expandedWorkspaceId, setExpandedWorkspaceId] = useState<string | null>(null)
+  const [sessionStates, setSessionStates] = useState<Record<string, WorkspaceSessionsState>>({})
+  const [pendingSessionId, setPendingSessionId] = useState<string | null>(null)
+  const [sessionError, setSessionError] = useState<string | undefined>(undefined)
   const loading = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
   const mounted = useRef(true)
+  const sessionStatesRef = useRef<Record<string, WorkspaceSessionsState>>({})
+  const expandedWorkspaceRef = useRef<string | null>(null)
+  const sessionGeneration = useRef(0)
+  const actionButtons = useRef(new Map<string, HTMLButtonElement>())
+  const focusAfterAction = useRef<string | null>(null)
+
+  const capabilities = host.hostInfo?.capabilities ?? []
+  const canWrite = capabilities.includes('workspace.rename')
+  const canDelete = capabilities.includes('workspace.delete')
+  const canBrowseSessions = capabilities.includes('session.workspace-sessions')
+  const canArchive = capabilities.includes('session.archive') && capabilities.includes('session.unarchive')
+  const canUnarchive = capabilities.includes('session.unarchive')
+
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
+  useEffect(() => {
+    expandedWorkspaceRef.current = expandedWorkspaceId
+  }, [expandedWorkspaceId])
+
+  useEffect(() => {
+    sessionStatesRef.current = sessionStates
+  }, [sessionStates])
+
+  useEffect(() => {
+    if (pendingSessionId !== null || focusAfterAction.current === null) return
+    const sessionId = focusAfterAction.current
+    focusAfterAction.current = null
+    actionButtons.current.get(sessionId)?.focus()
+  }, [pendingSessionId, sessionStates])
 
   /**
    * Read this host's workspace list.
@@ -112,8 +184,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
    */
   async function load(refresh = true): Promise<readonly HostWorkspace[] | undefined> {
     // Automatic loads share pending work; explicit refreshes need a later snapshot,
-    // so they wait the pending request out and then issue their own. Sharing a stale
-    // listing after an add made the new row appear only on the next poll.
+    // so they wait the pending request out and then issue their own.
     let pending: Promise<readonly HostWorkspace[] | undefined> | undefined
     while ((pending = loading.current.get(host.id)) !== undefined) {
       const settled = await pending
@@ -143,22 +214,8 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
 
   /**
    * Re-read the list until the host's answer has caught up with the action.
-   *
-   * The waiting rule itself lives in `reload-until.ts`, where it can be tested
-   * without a DOM; this is only the panel's binding of it to `load`. It used to be
-   * an inline four-attempt loop whose total window (~1.6 s) was shorter than the
-   * reconcile pass it waited for, so a restore reported success while the row above
-   * it still read `removed`.
-   *
-   * @param settled - predicate the listing must satisfy.
-   * @returns whether the listing caught up before the deadline.
    */
   async function reloadUntil(settled: (current: readonly HostWorkspace[]) => boolean): Promise<boolean> {
-    // `load()` answers `undefined` when the read failed rather than throwing, so the
-    // adapter turns that into the failure the waiting rule understands instead of
-    // handing it a list to test. Without this a failed read would reach `settled`
-    // as `undefined` and either throw inside it or be read as "not caught up" by
-    // accident rather than by intent.
     return await waitForReload(async () => {
       const current = await load()
       if (current === undefined) throw new Error('the workspace list could not be read')
@@ -166,41 +223,66 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     }, settled)
   }
 
+  /** Reset every cached Session list for the next read. */
+  function invalidateSessions(): void {
+    sessionGeneration.current += 1
+    sessionStatesRef.current = {}
+    setSessionStates({})
+  }
+
+  /**
+   * Read every Session of one workspace into the per-host cache.
+   *
+   * Only the newest generation may write; a refresh that starts after this
+   * request drops its answer. Concurrent reads for the same workspace share the
+   * loading state and are not started twice.
+   */
+  async function loadSessions(workspaceId: string, force = false): Promise<void> {
+    if (host.phase !== 'connected' || !canBrowseSessions) return
+    const current = sessionStatesRef.current[workspaceId]
+    if (!force && (current?.status === 'ready' || current?.status === 'loading')) return
+    const generation = sessionGeneration.current
+    const loadingState: WorkspaceSessionsState = { status: 'loading' }
+    sessionStatesRef.current = { ...sessionStatesRef.current, [workspaceId]: loadingState }
+    setSessionStates(prev => ({ ...prev, [workspaceId]: loadingState }))
+    try {
+      const result = await api.workspaceSessions(host.id, workspaceId)
+      if (!mounted.current || generation !== sessionGeneration.current) return
+      const ready: WorkspaceSessionsState = { status: 'ready', result }
+      sessionStatesRef.current = { ...sessionStatesRef.current, [workspaceId]: ready }
+      setSessionStates(prev => ({ ...prev, [workspaceId]: ready }))
+    } catch (failure) {
+      if (!mounted.current || generation !== sessionGeneration.current) return
+      const error: WorkspaceSessionsState = {
+        status: 'error',
+        message: localizedError(t, failure, t('settings.workspaceSessionsFailed')),
+      }
+      sessionStatesRef.current = { ...sessionStatesRef.current, [workspaceId]: error }
+      setSessionStates(prev => ({ ...prev, [workspaceId]: error }))
+    }
+  }
+
   /**
    * Pick a workspace folder on the remote host.
-   *
-   * Uses the sidebar dialog's folder browser, so both entry points behave the same;
-   * the chosen path also names the workspace.
    */
   async function browse(): Promise<void> {
     const start = draft.trim() === '' ? '~' : draft.trim()
     await pickRemoteDirectory({ api, t, host, initialPath: start }, path => { setDraft(path) }).catch(() => {
-      // A cancelled or failed browse leaves the field as it was; the picker reports
-      // its own failures inline.
+      // A cancelled or failed browse leaves the field as it was.
     })
   }
 
   async function add(): Promise<void> {
-    // The single busy slot is the page's one lock, and the button is only its
-    // visible half. The path field's Enter calls this directly and the field
-    // cannot be disabled — a disabled input loses the draft the user is typing —
-    // so the guard has to live here. Without it, Enter during any row action
-    // started a second create, overwrote the first action's busy key, and the
-    // first action's `finally` then unlocked the page while the create was
-    // still running.
     if (busy !== null) return
     const path = draft.trim()
     if (path === '') return
     setActionError(undefined)
     setBusy(`workspace:${host.id}`)
     try {
-      // Name the workspace after the folder unless the agent already has one.
       await api.createWorkspace(host.id, { path, title: folderName(path) })
       setDraft('')
       await load()
     } catch (failure) {
-      // Keep the draft so the path can be corrected and retried, and say what the
-      // host refused: the banner sits directly under the field.
       if (mounted.current) setActionError(localizedError(t, failure, t('settings.workspaceAddFailed')))
     } finally {
       setBusy(null)
@@ -209,9 +291,6 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
 
   /**
    * Run one workspace-row action.
-   *
-   * Unlike the page's `run`, failures are surfaced here: a workspace-level request is
-   * not recorded on the host runtime, so nothing else on the card would show it.
    */
   async function action(key: string, task: () => Promise<void>): Promise<void> {
     setActionError(undefined)
@@ -227,35 +306,25 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
 
   /**
    * Rebuild every kept workspace mirror on this host, and say what the pass did.
-   *
-   * Manual sync is restore-mirror for every remote workspace that is neither
-   * locally removed nor hidden: the host returns how many mirrors it rebuilt and
-   * how many top-level shadows it seeded, plus the removed/hidden skips. The
-   * caller has already confirmed that local drafts and view state will be
-   * discarded.
    */
   async function syncWorkspaces(): Promise<void> {
     setPendingSync(false)
     await action(`sync:${host.id}`, async () => {
       const result = await api.syncHost(host.id)
-      // The report is recorded before the page refreshes, not after it.
-      //
-      // It used to sit behind `await Promise.all([load(), onHostChanged()])`, so the
-      // line under the button appeared only once both had settled. `onHostChanged`
-      // re-reads the whole panel state, and on a host with fourteen workspaces that
-      // read is the slow half: measured on a real run, the sync itself had finished —
-      // its toast was on screen — while the line was still absent 90 s later, and the
-      // scenario read that absence as "the sync never ran".
-      //
-      // The toast lasts a few seconds; the line keeps the answer on screen, because
-      // "did that do anything" is asked minutes later. Putting it behind the refresh
-      // made the durable answer the slow one.
       setSync({
         at: Date.now(),
         rebuiltWorkspaces: result.rebuiltWorkspaces,
         rebuiltSessions: result.rebuiltSessions,
       })
-      await Promise.all([load(), onHostChanged()])
+      invalidateSessions()
+      const loaded = await load()
+      await onHostChanged()
+      const open = expandedWorkspaceRef.current
+      if (open !== null && loaded?.some(row => row.workspaceId === open) === true) {
+        void loadSessions(open, true)
+      } else if (loaded !== undefined) {
+        setExpandedWorkspaceId(null)
+      }
       const skipped = result.skipped
       const parts = [
         fill(t, 'toast.synced', {
@@ -273,6 +342,27 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     })
   }
 
+  /** Refresh the workspace list and the currently expanded Session list. */
+  async function refreshHost(): Promise<void> {
+    if (busy !== null || pendingSessionId !== null || refreshing) return
+    setRefreshing(true)
+    setSessionError(undefined)
+    invalidateSessions()
+    try {
+      const loaded = await load()
+      const open = expandedWorkspaceRef.current
+      if (loaded === undefined) return
+      if (open !== null && loaded.some(row => row.workspaceId === open)) {
+        await loadSessions(open, true)
+      } else {
+        setExpandedWorkspaceId(null)
+      }
+      await onHostChanged()
+    } finally {
+      if (mounted.current) setRefreshing(false)
+    }
+  }
+
   /** Rename one workspace registration on the host that owns it. */
   async function rename(workspace: HostWorkspace): Promise<void> {
     const title = renameDraft.trim()
@@ -284,37 +374,19 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       await api.renameWorkspace(host.id, workspace.workspaceId, title)
       setRenaming(null)
       setRenameDraft('')
-      // The re-read is not what the user asked for, so it does not hold the busy slot.
-      //
-      // `action()` clears that slot in its `finally`, which meant a slow `load()` kept
-      // every row action disabled for as long as it ran — measured as a delete menu
-      // item that stayed `disabled` for the whole 30 s a click waits. The rename had
-      // already succeeded; the panel was only catching up.
       void load()
       showToast(t('toast.workspaceRenamed'))
     })
   }
 
-  /**
-   * Remove one workspace registration on the host.
-   *
-   * DSH's semantics: the directory and every session log stay, and the host's
-   * sessions show under Ungrouped there. This side does not mirror unattributed
-   * sessions, so the local row and its mirrors are archived instead — the same
-   * recoverable path a locally deleted mirror takes.
-   */
+  /** Remove one workspace registration on the host. */
   async function remove(workspace: HostWorkspace): Promise<void> {
     setPendingDelete(null)
     await action(`delete:${workspace.workspaceId}`, async () => {
       await api.deleteWorkspace(host.id, workspace.workspaceId)
-      // The row has to be gone from the list that renders next: a host that keeps
-      // answering with the registration it just dropped would read as a failed
-      // delete.
       const caughtUp = await reloadUntil(current => !current.some(row => row.workspaceId === workspace.workspaceId))
+      if (expandedWorkspaceRef.current === workspace.workspaceId) setExpandedWorkspaceId(null)
       await onHostChanged()
-      // The delete itself succeeded either way; saying so is what the message is
-      // for. Saying nothing extra would leave a row that still shows the workspace
-      // with no explanation of why.
       showToast(caughtUp ? t('toast.workspaceDeleted') : t('toast.workspaceDeletedStale'))
     })
   }
@@ -324,26 +396,16 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     setPendingRestore(null)
     await action(`restore:${workspace.workspaceId}`, async () => {
       await api.restoreMirror(host.id, workspace.workspaceId)
-      // Require the thing we are waiting for: this row, active and backed by a
-      // local workspace. A list without the row must not satisfy the wait.
       const caughtUp = await reloadUntil(
         current => current.some(row =>
           row.workspaceId === workspace.workspaceId && row.mirror === 'active' && row.localWorkspaceId !== undefined))
       await onHostChanged()
-      // A registration that landed but whose row has not flipped yet is not a
-      // failure, and it is not the plain success message either: the row on screen
-      // still says "removed", and the message is the only thing that can explain why.
       showToast(caughtUp ? t('toast.workspaceRestored') : t('toast.workspaceRestoredStale'))
     })
   }
 
   /**
    * Start a session in one remote workspace and open its mirror.
-   *
-   * A row that has not been mirrored yet has no local workspace to attach to, so
-   * that one workspace is rebuilt/mirrored first: the sidebar row has to exist
-   * before a blank can be placed under it. This must not call the host-wide manual
-   * sync, which would reset every kept workspace's shadows and drafts.
    */
   async function newSession(workspace: HostWorkspace): Promise<void> {
     await action(`session:${workspace.workspaceId}`, async () => {
@@ -363,332 +425,511 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     })
   }
 
-  /**
-   * Copy one remote path, the value people paste into a shell or an editor.
-   *
-   * The refusal is reported: this menu entry's whole visible result is the
-   * toast, so a swallowed rejection reads as a dead menu item. `session-id-copy`
-   * had always said so; this one had not.
-   */
+  /** Copy one remote path. */
   function copyPath(path: string): void {
     void copyText(path).then(
       copied => { showToast(t(copied ? 'toast.workspacePathCopied' : 'toast.sessionIdCopyFailed')) },
     )
   }
 
+  /** Expand or collapse one workspace and lazily read its Sessions. */
+  function toggleWorkspace(workspace: HostWorkspace): void {
+    setSessionError(undefined)
+    if (expandedWorkspaceId === workspace.workspaceId) {
+      expandedWorkspaceRef.current = null
+      setExpandedWorkspaceId(null)
+      return
+    }
+    expandedWorkspaceRef.current = workspace.workspaceId
+    setExpandedWorkspaceId(workspace.workspaceId)
+    void loadSessions(workspace.workspaceId)
+  }
+
+  /**
+   * Archive or unarchive one Session, then reload the workspace and its list.
+   */
+  async function runSessionAction(
+    workspace: HostWorkspace,
+    session: RemoteWorkspaceSession,
+    kind: 'archive' | 'unarchive',
+  ): Promise<void> {
+    if (pendingSessionId !== null || busy !== null) return
+    if (kind === 'archive' ? !canArchive : !canUnarchive) return
+    setPendingSessionId(session.sessionId)
+    setSessionError(undefined)
+    setBusy(`ws:session:${kind}:${session.sessionId}`)
+    try {
+      if (kind === 'archive') {
+        const result = await api.archiveWorkspaceSession(host.id, session.sessionId)
+        showToast(t(result.shadow === 'deleted'
+          ? 'settings.workspaceSessionArchivedToast'
+          : result.shadow === 'none'
+            ? 'settings.workspaceSessionArchivedNoShadowToast'
+            : 'settings.workspaceSessionArchiveCleanupFailedToast'))
+      } else {
+        const result = await api.unarchiveSession(host.id, session.sessionId)
+        showToast(t(result.rebuild === 'rebuilt'
+          ? 'settings.workspaceSessionUnarchivedToast'
+          : result.rebuild === 'unavailable'
+            ? 'settings.workspaceSessionUnarchivedNoMirrorToast'
+            : 'settings.workspaceSessionUnarchivedRebuildFailedToast'))
+      }
+      focusAfterAction.current = session.sessionId
+      const loaded = await load()
+      if (loaded !== undefined) {
+        if (loaded.some(row => row.workspaceId === workspace.workspaceId)) {
+          if (expandedWorkspaceRef.current === workspace.workspaceId) await loadSessions(workspace.workspaceId, true)
+        } else if (expandedWorkspaceRef.current === workspace.workspaceId) {
+          setExpandedWorkspaceId(null)
+        }
+      }
+      await onHostChanged()
+    } catch (failure) {
+      if (mounted.current) {
+        setSessionError(localizedError(t, failure, t(kind === 'archive'
+          ? 'settings.workspaceSessionArchiveFailed'
+          : 'settings.workspaceSessionUnarchiveFailed')))
+      }
+    } finally {
+      if (mounted.current) setPendingSessionId(null)
+      setBusy(null)
+    }
+  }
+
   useEffect(() => {
-    // Only a connected host has an agent to ask; asking anyway fails with "host is
-    // not connected" and shows a banner for something nobody clicked.
-    if (host.phase !== 'connected') return
-    void load(false)
-    // `host.id` is the identity of this section: a card for another host is another
-    // mount, and reopening a card remounts this one, which is the explicit retry.
+    // A card for another host is another mount conceptually; clear stale state
+    // when this section switches host or loses its connection.
+    setRows(undefined)
+    setFailed(false)
+    setRefreshing(false)
+    setExpandedWorkspaceId(null)
+    setPendingSessionId(null)
+    setSessionError(undefined)
+    invalidateSessions()
+    if (host.phase === 'connected') void load(false)
+    // `host.id` and `host.phase` define this section's data source.
   }, [host.id, host.phase])
 
-  const capabilities = host.hostInfo?.capabilities ?? []
-  const canWrite = capabilities.includes('workspace.rename')
-  const canDelete = capabilities.includes('workspace.delete')
+  useEffect(() => {
+    if (expandedWorkspaceId === null || rows === undefined) return
+    if (rows.some(row => row.workspaceId === expandedWorkspaceId)) return
+    setExpandedWorkspaceId(null)
+    setSessionError(undefined)
+  }, [rows, expandedWorkspaceId])
+
   const notice = workspaceNotice(t, host, rows, failed)
+  const hostArchived = rows?.reduce((total, row) => total + row.archivedSessionCount, 0) ?? 0
 
   return (
-<>
-<section className="dshwp-group dshwp-workspaces">
-  <div className="dshwp-group-head">
-    <h4 className="dshwp-group-title">{t('settings.workspaces')}</h4>
-    {/* The manual pass lives beside the list it
-        reconciles, not in the host menu: "nothing
-        appeared" is exactly the question it answers. */}
-    <button
-      type="button"
-      className="dshwp-button dshwp-button-small"
-      title={t('settings.syncToLocalHint')}
-      disabled={busy !== null || host.phase !== 'connected'}
-      onClick={() => { setPendingSync(true) }}
-    >
-      {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
-    </button>
-  </div>
-  {pendingSync && (
-    <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.syncToLocal')}>
-      <span>{t('settings.confirmSyncToLocal')}</span>
-      <button
-        type="button"
-        className="dshwp-button dshwp-button-small dshwp-button-danger"
-        disabled={busy !== null || host.phase !== 'connected'}
-        onClick={() => { void syncWorkspaces() }}
-      >
-        {t('settings.syncToLocalProceed')}
-      </button>
-      <button
-        type="button"
-        className="dshwp-button dshwp-button-small"
-        onClick={() => { setPendingSync(false) }}
-      >
-        {t('settings.cancel')}
-      </button>
-    </div>
-  )}
-  {sync !== undefined && (
-    <p className="dshwp-hint dshwp-sync-line">
-      {fill(t, 'settings.lastSync', { time: clockTime(sync.at) })}
-      {' · '}
-      {sync.rebuiltWorkspaces === 0
-        ? t('settings.lastSyncNothing')
-        : fill(t, 'settings.lastSyncRebuilt', {
-          workspaces: String(sync.rebuiltWorkspaces),
-          sessions: String(sync.rebuiltSessions),
-        })}
-    </p>
-  )}
-  <div className="dshwp-group-body">
-    {host.phase === 'connected' && (!canWrite || !canDelete) && (
-      <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
-    )}
-    <div className="dshwp-workspace-add">
-      <input
-        value={draft}
-        onChange={event => setDraft(event.target.value)}
-        placeholder={t('settings.workspacePathPlaceholder')}
-        spellCheck={false}
-        onKeyDown={event => {
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            void add()
-          }
-        }}
-      />
-      <button
-        type="button"
-        className="dshwp-button dshwp-button-small"
-        // Browsing is a remote directory listing, so it
-        // needs the same live host the field describes.
-        disabled={busy !== null || host.phase !== 'connected'}
-        onClick={() => { void browse() }}
-      >
-        {t('settings.browseWorkspace')}
-      </button>
-      <button
-        type="button"
-        className="dshwp-button dshwp-button-small dshwp-button-primary"
-        disabled={busy !== null}
-        onClick={() => { void add() }}
-      >
-        {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
-      </button>
-    </div>
-    {/* Directly under the field it came from. The same
-        container reports row-action failures, which land
-        beside the list they acted on. */}
-    {actionError !== undefined && (
-      <p className="dshwp-banner dshwp-banner-error" role="alert">
-        {actionError}
-      </p>
-    )}
-    {/* One sentence decides what an empty area says;
-        see `workspaceNotice`. */}
-    {notice !== null
-      ? <p className="dshwp-empty">{notice}</p>
-      : (
-      <ul className="dshwp-workspace-list">
-          {rows?.map(workspace => {
-            const editing = renaming === workspace.workspaceId
-            const confirming = pendingDelete === workspace.workspaceId
-            const confirmingRestore = pendingRestore === workspace.workspaceId
-            const stateLabel = workspace.mirror === 'active'
-              ? t('settings.workspaceStateActive')
-              : workspace.mirror === 'removed'
-                ? t('settings.workspaceStateRemoved')
-                : t('settings.workspaceStatePending')
-            const archived = workspace.archivedSessionCount
-            // A row that is simply in sync needs no chip: the
-            // dot says "nothing to do" and keeps the path
-            // column wide. Only an exception earns words.
-            const stateTitle = workspace.mirror === 'active'
-              ? t('settings.workspaceStateActive')
-              : workspace.mirror === 'removed'
-                ? t('settings.workspaceRemovedHint')
-                : t('settings.workspaceStatePending')
-            const counts = archived > 0
-              ? fill(t, 'settings.sessionsSummary', {
-                visible: String(workspace.sessionIds.length),
-                archived: String(archived),
-              })
-              : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
-            // The menu offers only what this row and its agent can actually do: a
-            // removed row has no mirror to open, and an agent that cannot deliver a
-            // rename or a delete does not offer them. Restore is the removed row's
-            // first entry — it is the one thing that row exists for, and a second
-            // button on the row repeated the menu without earning its width.
-            const actions: MenuAction[] = []
-            if (workspace.mirror === 'removed' || workspace.mirror === 'active') {
-              actions.push({
-                id: 'restore',
-                label: t('settings.workspaceRestore'),
-                disabled: busy !== null,
-                run: () => {
-                  if (workspace.mirror === 'active') setPendingRestore(workspace.workspaceId)
-                  else void restore(workspace)
-                },
-              })
-            }
-            if (workspace.mirror !== 'removed') {
-              actions.push({
-                id: 'session',
-                label: t('settings.workspaceNewSession'),
-                disabled: busy !== null,
-                run: () => { void newSession(workspace) },
-              })
-            }
-            if (workspace.mirror === 'active') {
-              actions.push({
-                id: 'rename',
-                label: t('settings.workspaceRename'),
-                disabled: busy !== null || !canWrite,
-                run: () => {
-                  setRenaming(workspace.workspaceId)
-                  setRenameDraft(workspace.title)
-                },
-              })
-            }
-            actions.push({
-              id: 'copy',
-              label: t('settings.workspaceCopyPath'),
-              run: () => { copyPath(workspace.path) },
-            })
-            if (workspace.mirror !== 'removed') {
-              actions.push({
-                id: 'delete',
-                label: t('settings.workspaceDelete'),
-                danger: true,
-                separated: true,
-                disabled: busy !== null || !canDelete,
-                run: () => {
-                  setPendingDelete(workspace.workspaceId)
-                },
-              })
-            }
-            return (
-            <li
-              key={workspace.workspaceId}
-              className={`dshwp-workspace-item ${WORKSPACE_ROW_CLASS[workspace.mirror]}`}
-            >
-              <div className="dshwp-workspace-main">
-                {editing
-                  ? (
-                    <input
-                      className="dshwp-workspace-rename"
-                      value={renameDraft}
-                      autoFocus
-                      spellCheck={false}
-                      aria-label={t('settings.workspaceRename')}
-                      onChange={event => setRenameDraft(event.target.value)}
-                      onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault()
-                          void rename(workspace)
-                        }
-                        if (event.key === 'Escape') {
-                          event.preventDefault()
-                          setRenaming(null)
-                        }
-                      }}
-                      onBlur={() => { setRenaming(null) }}
-                    />
-                  )
-                  : <code title={workspace.path}>{workspace.path}</code>}
-                <span className="dshwp-count" title={counts} aria-label={counts}>
-                  <span
-                    className="dshwp-count-pair"
-                    title={t('settings.sessionsVisibleHint')}
-                    aria-hidden="true"
-                  >
-                    <SessionsIcon />
-                    {workspace.sessionIds.length}
-                  </span>
-                  {archived > 0 && (
+    <section className="dshwp-workspaces-host" aria-label={host.label}>
+      <div className="dshwp-workspaces-host-head">
+        <div className="dshwp-workspaces-host-title">
+          <span className={withClass('dshwp-dot', WORKSPACE_DOT_CLASS[host.phase === 'connected' ? 'active' : 'unmirrored'])} aria-hidden="true" />
+          <strong>{host.label}</strong>
+          {host.sshTarget !== host.label && <code className="dshwp-endpoint">{host.sshTarget}</code>}
+        </div>
+        <div className="dshwp-workspaces-host-actions">
+          <span className="dshwp-hint">
+            {rows === undefined
+              ? ''
+              : fill(t, 'settings.workspacesHostSummary', {
+                workspaces: String(rows.length),
+                archived: String(hostArchived),
+              })}
+          </span>
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small"
+            title={t('settings.workspacesRefresh')}
+            disabled={busy !== null || pendingSessionId !== null || refreshing || host.phase !== 'connected'}
+            onClick={() => { void refreshHost() }}
+          >
+            {refreshing ? t('settings.workspacesRefreshing') : t('settings.workspacesRefresh')}
+          </button>
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small"
+            title={t('settings.syncToLocalHint')}
+            disabled={busy !== null || host.phase !== 'connected'}
+            onClick={() => { setPendingSync(true) }}
+          >
+            {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
+          </button>
+        </div>
+      </div>
+      {pendingSync && (
+        <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.syncToLocal')}>
+          <span>{t('settings.confirmSyncToLocal')}</span>
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small dshwp-button-danger"
+            disabled={busy !== null || host.phase !== 'connected'}
+            onClick={() => { void syncWorkspaces() }}
+          >
+            {t('settings.syncToLocalProceed')}
+          </button>
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small"
+            onClick={() => { setPendingSync(false) }}
+          >
+            {t('settings.cancel')}
+          </button>
+        </div>
+      )}
+      {sync !== undefined && (
+        <p className="dshwp-hint dshwp-sync-line">
+          {fill(t, 'settings.lastSync', { time: clockTime(sync.at) })}
+          {' · '}
+          {sync.rebuiltWorkspaces === 0
+            ? t('settings.lastSyncNothing')
+            : fill(t, 'settings.lastSyncRebuilt', {
+              workspaces: String(sync.rebuiltWorkspaces),
+              sessions: String(sync.rebuiltSessions),
+            })}
+        </p>
+      )}
+      <div className="dshwp-workspaces-host-body">
+        {host.phase === 'connected' && (!canWrite || !canDelete) && (
+          <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
+        )}
+        <div className="dshwp-workspace-add">
+          <input
+            value={draft}
+            onChange={event => setDraft(event.target.value)}
+            placeholder={t('settings.workspacePathPlaceholder')}
+            spellCheck={false}
+            disabled={host.phase !== 'connected'}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void add()
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small"
+            disabled={busy !== null || host.phase !== 'connected'}
+            onClick={() => { void browse() }}
+          >
+            {t('settings.browseWorkspace')}
+          </button>
+          <button
+            type="button"
+            className="dshwp-button dshwp-button-small dshwp-button-primary"
+            disabled={busy !== null || host.phase !== 'connected'}
+            onClick={() => { void add() }}
+          >
+            {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
+          </button>
+        </div>
+        {actionError !== undefined && (
+          <p className="dshwp-banner dshwp-banner-error" role="alert">
+            {actionError}
+          </p>
+        )}
+        {notice !== null
+          ? <p className="dshwp-empty">{notice}</p>
+          : (
+          <ul className="dshwp-workspace-list">
+              {rows?.map(workspace => {
+                const editing = renaming === workspace.workspaceId
+                const confirming = pendingDelete === workspace.workspaceId
+                const confirmingRestore = pendingRestore === workspace.workspaceId
+                const expanded = expandedWorkspaceId === workspace.workspaceId
+                const stateLabel = workspace.mirror === 'active'
+                  ? t('settings.workspaceStateActive')
+                  : workspace.mirror === 'removed'
+                    ? t('settings.workspaceStateRemoved')
+                    : t('settings.workspaceStatePending')
+                const archived = workspace.archivedSessionCount
+                const stateTitle = workspace.mirror === 'active'
+                  ? t('settings.workspaceStateActive')
+                  : workspace.mirror === 'removed'
+                    ? t('settings.workspaceRemovedHint')
+                    : t('settings.workspaceStatePending')
+                const counts = archived > 0
+                  ? fill(t, 'settings.sessionsSummary', {
+                    visible: String(workspace.sessionIds.length),
+                    archived: String(archived),
+                  })
+                  : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
+                const countsMarkup = (
+                  <span className="dshwp-count" title={counts} aria-label={counts}>
                     <span
-                      className="dshwp-count-pair dshwp-count-archived"
-                      title={t('settings.sessionsArchivedHint')}
+                      className="dshwp-count-pair"
+                      title={t('settings.sessionsVisibleHint')}
                       aria-hidden="true"
                     >
-                      <ArchivedIcon />
-                      {archived}
+                      <SessionsIcon />
+                      {workspace.sessionIds.length}
                     </span>
-                  )}
-                </span>
-                <span
-                  className={`dshwp-workspace-state ${WORKSPACE_STATE_CLASS[workspace.mirror]} dshwp-workspace-state-dot`}
-                  title={stateTitle}
-                  aria-label={stateLabel}
-                >
+                    {archived > 0 && (
+                      <span
+                        className="dshwp-count-pair dshwp-count-archived"
+                        title={t('settings.sessionsArchivedHint')}
+                        aria-hidden="true"
+                      >
+                        <ArchivedIcon />
+                        {archived}
+                      </span>
+                    )}
+                  </span>
+                )
+                const stateMarkup = (
                   <span
-                    className={withClass('dshwp-dot', WORKSPACE_DOT_CLASS[workspace.mirror])}
-                    aria-hidden="true"
-                  />
-                </span>
-              </div>
-              <HostActionMenu
-                label={`${t('settings.workspaceActions')}: ${workspace.path}`}
-                actions={actions}
-              />
-              {confirming && (
-                <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
-                  <span>
-                    {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
+                    className={`dshwp-workspace-state ${WORKSPACE_STATE_CLASS[workspace.mirror]} dshwp-workspace-state-dot`}
+                    title={stateTitle}
+                    aria-label={stateLabel}
+                  >
+                    <span
+                      className={withClass('dshwp-dot', WORKSPACE_DOT_CLASS[workspace.mirror])}
+                      aria-hidden="true"
+                    />
                   </span>
-                  <button
-                    type="button"
-                    className="dshwp-button dshwp-button-small dshwp-button-danger"
-                    disabled={busy !== null}
-                    onClick={() => { void remove(workspace) }}
-                  >
-                    {t('settings.workspaceDelete')}
-                  </button>
-                  <button
-                    type="button"
-                    className="dshwp-button dshwp-button-small"
-                    onClick={() => { setPendingDelete(null) }}
-                  >
-                    {t('settings.cancel')}
-                  </button>
-                </div>
-              )}
-              {confirmingRestore && (
-                <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceRestore')}>
-                  <span>
-                    {fill(t, 'settings.confirmWorkspaceRestore', { path: workspace.path })}
-                  </span>
-                  <button
-                    type="button"
-                    className="dshwp-button dshwp-button-small dshwp-button-danger"
-                    disabled={busy !== null}
-                    onClick={() => { void restore(workspace) }}
-                  >
-                    {t('settings.workspaceRestore')}
-                  </button>
-                  <button
-                    type="button"
-                    className="dshwp-button dshwp-button-small"
-                    onClick={() => { setPendingRestore(null) }}
-                  >
-                    {t('settings.cancel')}
-                  </button>
-                </div>
-              )}
-            </li>
-            )
-          })}
-        </ul>
-        )}
-  </div>
-</section>
-<ArchivedSessionsSection
-  api={api}
-  t={t}
-  host={host}
-  rows={rows}
-  onChanged={async () => { await Promise.all([load(), onHostChanged()]) }}
-/>
-</>
+                )
+                const actions: MenuAction[] = []
+                if (workspace.mirror === 'removed' || workspace.mirror === 'active') {
+                  actions.push({
+                    id: 'restore',
+                    label: t('settings.workspaceRestore'),
+                    disabled: busy !== null,
+                    run: () => {
+                      if (workspace.mirror === 'active') setPendingRestore(workspace.workspaceId)
+                      else void restore(workspace)
+                    },
+                  })
+                }
+                if (workspace.mirror !== 'removed') {
+                  actions.push({
+                    id: 'session',
+                    label: t('settings.workspaceNewSession'),
+                    disabled: busy !== null,
+                    run: () => { void newSession(workspace) },
+                  })
+                }
+                if (workspace.mirror === 'active') {
+                  actions.push({
+                    id: 'rename',
+                    label: t('settings.workspaceRename'),
+                    disabled: busy !== null || !canWrite,
+                    run: () => {
+                      setRenaming(workspace.workspaceId)
+                      setRenameDraft(workspace.title)
+                    },
+                  })
+                }
+                actions.push({
+                  id: 'copy',
+                  label: t('settings.workspaceCopyPath'),
+                  run: () => { copyPath(workspace.path) },
+                })
+                if (workspace.mirror !== 'removed') {
+                  actions.push({
+                    id: 'delete',
+                    label: t('settings.workspaceDelete'),
+                    danger: true,
+                    separated: true,
+                    disabled: busy !== null || !canDelete,
+                    run: () => { setPendingDelete(workspace.workspaceId) },
+                  })
+                }
+                const regionId = `dshwp-workspace-sessions-${host.id}-${workspace.workspaceId}`
+                const sessionsState = sessionStates[workspace.workspaceId]
+                const workspaceSessions = sessionsState?.status === 'ready' ? sessionsState.result.sessions : undefined
+                const archivedCount = workspaceSessions?.filter(session => session.archived).length ?? 0
+                return (
+                <li
+                  key={workspace.workspaceId}
+                  className={`dshwp-workspace-item ${WORKSPACE_ROW_CLASS[workspace.mirror]}`}
+                >
+                  <div className="dshwp-workspace-row">
+                    {editing
+                      ? (
+                      <div className="dshwp-workspace-main dshwp-workspace-editing">
+                        <input
+                          className="dshwp-workspace-rename"
+                          value={renameDraft}
+                          autoFocus
+                          spellCheck={false}
+                          aria-label={t('settings.workspaceRename')}
+                          onChange={event => setRenameDraft(event.target.value)}
+                          onKeyDown={event => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault()
+                              void rename(workspace)
+                            }
+                            if (event.key === 'Escape') {
+                              event.preventDefault()
+                              setRenaming(null)
+                            }
+                          }}
+                          onBlur={() => { setRenaming(null) }}
+                        />
+                        {countsMarkup}
+                        {stateMarkup}
+                      </div>
+                      )
+                      : (
+                      <button
+                        type="button"
+                        className="dshwp-workspace-toggle"
+                        aria-expanded={expanded}
+                        aria-controls={regionId}
+                        onClick={() => { toggleWorkspace(workspace) }}
+                      >
+                        <span className={`dshwp-workspace-chevron${expanded ? ' dshwp-workspace-chevron-open' : ''}`} aria-hidden="true" />
+                        <code title={workspace.path}>{workspace.path}</code>
+                        {countsMarkup}
+                        {stateMarkup}
+                      </button>
+                      )}
+                    <HostActionMenu
+                      label={`${t('settings.workspaceActions')}: ${workspace.path}`}
+                      actions={actions}
+                    />
+                  </div>
+                  {confirming && (
+                    <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
+                      <span>
+                        {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
+                      </span>
+                      <button
+                        type="button"
+                        className="dshwp-button dshwp-button-small dshwp-button-danger"
+                        disabled={busy !== null}
+                        onClick={() => { void remove(workspace) }}
+                      >
+                        {t('settings.workspaceDelete')}
+                      </button>
+                      <button
+                        type="button"
+                        className="dshwp-button dshwp-button-small"
+                        onClick={() => { setPendingDelete(null) }}
+                      >
+                        {t('settings.cancel')}
+                      </button>
+                    </div>
+                  )}
+                  {confirmingRestore && (
+                    <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceRestore')}>
+                      <span>
+                        {fill(t, 'settings.confirmWorkspaceRestore', { path: workspace.path })}
+                      </span>
+                      <button
+                        type="button"
+                        className="dshwp-button dshwp-button-small dshwp-button-danger"
+                        disabled={busy !== null}
+                        onClick={() => { void restore(workspace) }}
+                      >
+                        {t('settings.workspaceRestore')}
+                      </button>
+                      <button
+                        type="button"
+                        className="dshwp-button dshwp-button-small"
+                        onClick={() => { setPendingRestore(null) }}
+                      >
+                        {t('settings.cancel')}
+                      </button>
+                    </div>
+                  )}
+                  {expanded && (
+                    <div
+                      id={regionId}
+                      className="dshwp-workspace-sessions"
+                      role="region"
+                      aria-label={fill(t, 'settings.workspaceSessionsRegion', { path: workspace.path })}
+                    >
+                      {sessionError !== undefined && (
+                        <p className="dshwp-banner dshwp-banner-error" role="alert">{sessionError}</p>
+                      )}
+                      {!canBrowseSessions
+                        ? <p className="dshwp-hint">{t('settings.workspaceSessionsOutdated')}</p>
+                        : sessionsState === undefined || sessionsState.status === 'loading'
+                          ? <p className="dshwp-empty">{t('settings.workspaceSessionsLoading')}</p>
+                          : sessionsState.status === 'error'
+                            ? (
+                              <div className="dshwp-workspace-sessions-error">
+                                <p className="dshwp-banner dshwp-banner-error" role="alert">{sessionsState.message}</p>
+                                <button
+                                  type="button"
+                                  className="dshwp-button dshwp-button-small"
+                                  onClick={() => { void loadSessions(workspace.workspaceId, true) }}
+                                >
+                                  {t('settings.workspaceSessionsRetry')}
+                                </button>
+                              </div>
+                              )
+                            : (
+                              <>
+                                <p className="dshwp-hint dshwp-workspace-sessions-summary">
+                                  {fill(t, 'settings.workspaceSessionsSummary', {
+                                    total: String(workspaceSessions?.length ?? 0),
+                                    archived: String(archivedCount),
+                                  })}
+                                </p>
+                                {(workspaceSessions?.length ?? 0) === 0
+                                  ? <p className="dshwp-empty">{t('settings.workspaceSessionsEmpty')}</p>
+                                  : (
+                                    <ul className="dshwp-workspace-sessions-list">
+                                      {workspaceSessions?.map(session => {
+                                        const title = session.title !== undefined && session.title.trim() !== ''
+                                          ? session.title
+                                          : `${t('settings.workspaceSessionsUntitled')} ${session.sessionId.slice(0, 8)}`
+                                        const pending = pendingSessionId === session.sessionId
+                                        const canAct = session.archived ? canUnarchive : canArchive
+                                        const actionLabel = pending
+                                          ? t(session.archived ? 'settings.workspaceSessionUnarchiving' : 'settings.workspaceSessionArchiving')
+                                          : t(session.archived ? 'settings.workspaceSessionUnarchive' : 'settings.workspaceSessionArchive')
+                                        const ariaLabel = `${t(session.archived ? 'settings.workspaceSessionUnarchive' : 'settings.workspaceSessionArchive')}: ${title}`
+                                        return (
+                                          <li
+                                            key={session.sessionId}
+                                            className={`dshwp-workspace-session${session.archived ? ' dshwp-workspace-session-archived' : ''}`}
+                                          >
+                                            <div className="dshwp-workspace-session-main">
+                                              <strong className="dshwp-workspace-session-title" title={title}>{title}</strong>
+                                              {session.archived && (
+                                                <span className="dshwp-workspace-session-archived-tag">
+                                                  {t('settings.workspaceSessionArchived')}
+                                                </span>
+                                              )}
+                                              {session.origin === 'subagent' && (
+                                                <span className="dshwp-archived-origin">{t('settings.workspaceSessionsSubagent')}</span>
+                                              )}
+                                              <span className="dshwp-workspace-session-meta">{sessionTime(t, session)}</span>
+                                              <code className="dshwp-workspace-session-id" title={session.sessionId}>{session.sessionId}</code>
+                                            </div>
+                                            <button
+                                              ref={element => {
+                                                if (element === null) actionButtons.current.delete(session.sessionId)
+                                                else actionButtons.current.set(session.sessionId, element)
+                                              }}
+                                              type="button"
+                                              className="dshwp-button dshwp-button-small"
+                                              disabled={pendingSessionId !== null || busy !== null || !canAct}
+                                              title={canAct ? undefined : t('settings.workspaceSessionsOutdated')}
+                                              aria-label={ariaLabel}
+                                              onClick={() => { void runSessionAction(workspace, session, session.archived ? 'unarchive' : 'archive') }}
+                                            >
+                                              {actionLabel}
+                                            </button>
+                                          </li>
+                                        )
+                                      })}
+                                    </ul>
+                                    )}
+                              </>
+                              )}
+                    </div>
+                  )}
+                </li>
+                )
+              })}
+            </ul>
+            )}
+      </div>
+    </section>
   )
 }

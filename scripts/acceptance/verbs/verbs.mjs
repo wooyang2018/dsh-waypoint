@@ -1070,6 +1070,30 @@ export const CORE_VERBS = {
   },
 
   /**
+   * Archive one Session on the remote host's own agent API, as the remote Web UI
+   * would. This lets a scenario prepare a remote-archived Session without first
+   * driving the local sidebar row.
+   */
+  'session.remote-archive': async context => {
+    requireApi(context)
+    const sessionId = remoteSessionIdFor(context)
+    if (sessionId === '') throw new Error('session.remote-archive needs a remote Session id')
+    const answer = await agentPost(
+      context.destination,
+      `sessions/${encodeURIComponent(sessionId)}/archive`,
+      {},
+      context.remoteHome,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.archived`,
+      'the remote Session was archived',
+      'status' in answer && answer.status >= 200 && answer.status < 300,
+    )
+    return { status: 'status' in answer ? answer.status : 0, sessionId }
+  },
+
+  /**
    * Open a blank Session against a mirrored workspace.
    *
    * The contract under test is *laziness*: `startBlankSession` creates a local

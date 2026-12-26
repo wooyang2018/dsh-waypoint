@@ -4,11 +4,12 @@
 
 ### Added
 
-- **Archived sessions are browsable from Settings and can be unarchived into a fresh shadow.** A host's
-  archived remote Sessions used to be only a count beside each workspace. The new **Archived sessions**
-  section loads them on demand by workspace with their title, creation time and id, and an **Unarchive**
-  action unarchives on the host first and then rebuilds a shadow for mirrorable Sessions. Browsing is
-  read-only and never writes the local archive set.
+- **Workspaces and all their Sessions live in a top-level Settings card.** A single **Workspaces** card
+  below Hosts groups workspaces by host; clicking a workspace row expands every Session it accounts
+  for, with active Sessions normal and remote-archived ones gray and tagged **Archived**. Active rows
+  offer **Archive** (remote archive, then delete the local shadow); archived rows offer **Unarchive**
+  (remote unarchive, then rebuild a shadow when mirrorable). The panel loads on demand and never
+  writes the local archive set.
 
 ### Changed
 
@@ -18,6 +19,8 @@
   net additions, skips only removed and hidden workspaces (never locally archived Sessions), and the
   periodic reconciliation remains incremental. Starting a session in an unmirrored workspace now mirrors
   only that workspace instead of triggering a host-wide rebuild.
+- **The tested DSH baseline moves to `0.3.0-rc.5`.** The CI target, installer/agent defaults, example
+  configuration and README support matrix follow the tested runtime; no protocol version changed.
 
 ## 2.2.3
 
