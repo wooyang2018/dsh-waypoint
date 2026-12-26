@@ -42,8 +42,12 @@ async function harness(options: {
   capabilities?: string[]
   modelSource?: 'proxy' | 'direct'
   catalog?: object
-  /** Archived-session listing returned by the fake host API. */
-  archived?: object
+  /** Per-workspace all-session responses; an array supplies successive calls. */
+  sessions?: Record<string, object | object[]>
+  /** When set, the workspace-sessions read rejects with this error. */
+  failWorkspaceSessions?: Error
+  /** When set, archiving rejects with this error. */
+  failArchive?: Error
   /** When set, the next unarchive call rejects with this error. */
   failUnarchive?: Error
   /**
@@ -68,7 +72,7 @@ async function harness(options: {
     },
     document: {
       getElementById: () => ({}), addEventListener() {}, removeEventListener() {},
-      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      createElement: () => ({ dataset: {}, textContent: '', remove() {}, setAttribute() {}, style: {} }),
       head: { appendChild() {} },
       // `showToast` appends its node here; without it a row action would throw in
       // this DOM-less harness instead of exercising the handler.
@@ -91,6 +95,7 @@ async function harness(options: {
   const actions: string[] = []
   /** How many times the panel asked for a host's model catalogue. */
   let catalogCalls = 0
+  const sessionCallCounts = new Map<string, number>()
   const api = {
     createWorkspace: async (hostId: string, input: { path: string }) => {
       actions.push(`create:${hostId}:${input.path}`)
@@ -127,9 +132,19 @@ async function harness(options: {
         skipped: { removedWorkspaces: 0, hiddenWorkspaces: 0 },
       }
     },
-    archivedSessions: async (hostId: string) => {
-      actions.push(`archived:${hostId}`)
-      return options.archived ?? { workspaces: [] }
+    workspaceSessions: async (hostId: string, workspaceId: string) => {
+      actions.push(`sessions:${hostId}:${workspaceId}`)
+      if (options.failWorkspaceSessions !== undefined) throw options.failWorkspaceSessions
+      const configured = options.sessions?.[workspaceId]
+      const results = Array.isArray(configured) ? configured : configured === undefined ? [] : [configured]
+      const call = sessionCallCounts.get(workspaceId) ?? 0
+      sessionCallCounts.set(workspaceId, call + 1)
+      return results[Math.min(call, results.length - 1)] ?? { workspaceId, path: '/srv/project', title: 'project', sessions: [] }
+    },
+    archiveWorkspaceSession: async (hostId: string, sessionId: string) => {
+      actions.push(`archive:${hostId}:${sessionId}`)
+      if (options.failArchive !== undefined) throw options.failArchive
+      return { archived: true as const, shadow: 'deleted' as const }
     },
     unarchiveSession: async (hostId: string, sessionId: string) => {
       actions.push(`unarchive:${hostId}:${sessionId}`)
@@ -171,6 +186,20 @@ async function harness(options: {
     assert.ok(trigger !== undefined, 'the row must offer its action menu')
     await act(async () => { trigger.props.onClick({ stopPropagation() {} }) })
   }
+  /** Toggle the workspace row at an index (0-based) in the Workspaces card. */
+  const toggleWorkspace = async (index = 0) => {
+    const toggles = renderer.root.findAll(node =>
+      node.props?.className !== undefined
+      && String(node.props.className).includes('dshwp-workspace-toggle')
+      && typeof node.props?.onClick === 'function')
+    assert.ok(toggles[index] !== undefined, 'the workspace row must offer a toggle')
+    await act(async () => { toggles[index]!.props.onClick({ stopPropagation() {} }) })
+  }
+  /** Read the `aria-expanded` state of one workspace toggle. */
+  const toggleExpanded = (index = 0): boolean | undefined => renderer.root.findAll(node =>
+    node.props?.className !== undefined
+    && String(node.props.className).includes('dshwp-workspace-toggle')
+    && typeof node.props?.onClick === 'function')[index]?.props['aria-expanded']
   /** Open the host row's own overflow menu. */
   const openHostActions = async () => {
     const trigger = renderer.root.findAll(node =>
@@ -197,6 +226,8 @@ async function harness(options: {
     toggleRow,
     openHostActions,
     openWorkspaceMenu,
+    toggleWorkspace,
+    toggleExpanded,
     /** The button carrying this visible label, for state assertions. */
     buttonByLabel: (label: string) => renderer.root.findAllByType('button')
       .find(button => button.children.includes(label)),
@@ -216,6 +247,7 @@ async function harness(options: {
       await act(async () => { field.props.onKeyDown({ key: 'Enter', preventDefault() {} }) })
     },
     async poll() { await act(async () => { intervals.forEach(callback => callback()); focus.forEach(callback => callback()) }) },
+    async flush() { await act(async () => { await Promise.resolve() }) },
     /** Let a held `syncHost` answer. */
     async releaseSync() { await act(async () => { releaseSync?.() }) },
     async succeed(next?: object[]) { await act(async () => { resolve({ workspaces: next ?? options.workspaces ?? [] }) }) },
@@ -252,23 +284,20 @@ describe('workspace loading in the real React panel', () => {
     } finally { await test.dispose() }
   })
 
-  it('allows a new request after completion or failure when reopening a host', async () => {
+  it('allows a new workspace request after a failure through the card refresh button', async () => {
     const test = await harness()
     try {
-      await test.toggleRow()
       await test.fail()
       await test.poll()
       // A failed listing is not cached as "no workspaces", and it does not
       // re-request on every poll either: one dropped request must not become a
       // permanent claim that the host has none, nor a request storm.
       assert.equal(test.calls(), 1)
-      // Reopening the row is the explicit retry.
-      await test.toggleRow()
-      await test.toggleRow()
+      // The Workspaces card's refresh button is the explicit retry.
+      await test.click('settings.workspacesRefresh')
       assert.equal(test.calls(), 2)
       await test.succeed()
-      await test.toggleRow()
-      await test.toggleRow()
+      await test.click('settings.workspacesRefresh')
       assert.equal(test.calls(), 3)
       await test.succeed()
     } finally { await test.dispose() }
@@ -484,91 +513,149 @@ describe('workspace rows in the real React panel', () => {
     } finally { await test.dispose() }
   })
 
-  it('loads archived sessions only when the section is opened and renders the grouped fallback', async () => {
+  it('renders a top-level Workspaces card and lazily loads all sessions when a workspace expands', async () => {
+    const sessions = {
+      workspaceId: 'w1', path: '/srv/project', title: 'project',
+      sessions: [
+        { sessionId: 's1', title: 'Active conversation', cwd: '/srv/project', archived: false },
+        { sessionId: 's2', title: 'Archived conversation', cwd: '/srv/project', archived: true },
+        { sessionId: 's3', cwd: null, origin: 'subagent', archived: true },
+      ],
+    }
     const test = await harness({
-      workspaces: [row({ mirror: 'removed', localWorkspaceId: undefined })],
-      capabilities: ['session.archived-sessions', 'session.unarchive'],
-      archived: {
-        workspaces: [{
-          workspaceId: 'w1', path: '/srv/project', title: 'project',
-          sessions: [
-            { sessionId: 's1', createdAt: '2026-01-01T00:00:00.000Z', cwd: '/srv/project' },
-            { sessionId: 's2', title: 'Named conversation', cwd: null, origin: 'subagent' },
-          ],
-        }],
-      },
+      workspaces: [row()],
+      capabilities: ['session.workspace-sessions', 'session.archive', 'session.unarchive'],
+      sessions: { w1: sessions },
     })
     try {
-      await test.toggleRow()
       await test.succeed()
-      assert.equal(test.actions.length, 0, 'the archived list is lazy and not read on card open')
-      await test.click('settings.archivedSessionsShow')
+      assert.ok(test.rendered().includes('settings.workspacesHint'))
+      assert.equal(test.actions.some(action => action.startsWith('sessions:')), false,
+        'sessions are not read until the workspace is expanded')
+      await test.toggleWorkspace(0)
       const rendered = test.rendered()
-      assert.ok(test.actions.includes('archived:fixture-host'))
-      assert.ok(rendered.includes('Named conversation'))
-      assert.ok(rendered.includes('settings.archivedSessionsUntitled'))
-      assert.ok(rendered.includes('settings.archivedSessionsSubagent'))
-      assert.ok(rendered.includes('settings.archivedSessionsWorkspaceRemoved'))
+      assert.ok(test.actions.includes('sessions:fixture-host:w1'))
+      assert.ok(rendered.includes('Active conversation'))
+      assert.ok(rendered.includes('Archived conversation'))
+      assert.ok(rendered.includes('dshwp-workspace-session-archived'))
+      assert.ok(rendered.includes('settings.workspaceSessionArchived'))
+      assert.ok(rendered.includes('settings.workspaceSessionArchive'))
+      assert.ok(rendered.includes('settings.workspaceSessionUnarchive'))
+      assert.ok(rendered.includes('settings.workspaceSessionsUntitled'))
+      assert.ok(rendered.includes('settings.workspaceSessionsSubagent'))
     } finally { await test.dispose() }
   })
 
-  it('unarchives a listed session and refreshes the archive and workspace lists', async () => {
+  it('archives an active session from the expanded list and reloads the workspace sessions', async () => {
+    const active = {
+      workspaceId: 'w1', path: '/srv/project', title: 'project',
+      sessions: [{ sessionId: 's1', title: 'Active conversation', cwd: '/srv/project', archived: false }],
+    }
+    const archived = {
+      workspaceId: 'w1', path: '/srv/project', title: 'project',
+      sessions: [{ sessionId: 's1', title: 'Active conversation', cwd: '/srv/project', archived: true }],
+    }
     const test = await harness({
       workspaces: [row()],
-      capabilities: ['session.archived-sessions', 'session.unarchive'],
-      archived: {
-        workspaces: [{
-          workspaceId: 'w1', path: '/srv/project', title: 'project',
-          sessions: [{ sessionId: 's1', title: 'Named conversation', cwd: '/srv/project' }],
-        }],
+      capabilities: ['session.workspace-sessions', 'session.archive', 'session.unarchive'],
+      sessions: { w1: [active, archived] },
+    })
+    try {
+      await test.succeed()
+      await test.toggleWorkspace(0)
+      await test.click('settings.workspaceSessionArchive')
+      await test.flush()
+      await test.succeed([row()])
+      await test.flush()
+      assert.ok(test.actions.includes('archive:fixture-host:s1'))
+      assert.equal(test.actions.filter(action => action === 'sessions:fixture-host:w1').length, 2,
+        'archiving reloads the expanded workspace sessions')
+      assert.ok(test.actions.includes('sync:fixture-host') === false, 'a row action does not trigger a full sync')
+      const rendered = test.rendered()
+      assert.ok(rendered.includes('dshwp-workspace-session-archived'))
+      assert.ok(rendered.includes('settings.workspaceSessionUnarchive'))
+    } finally { await test.dispose() }
+  })
+
+  it('keeps one workspace expanded per host section and does not toggle when the action menu is used', async () => {
+    const test = await harness({
+      workspaces: [
+        row(),
+        row({ workspaceId: 'w2', path: '/srv/other', title: 'other', sessionIds: [] }),
+      ],
+      capabilities: ['session.workspace-sessions', 'session.archive', 'session.unarchive'],
+      sessions: {
+        w1: { workspaceId: 'w1', path: '/srv/project', title: 'project', sessions: [] },
+        w2: { workspaceId: 'w2', path: '/srv/other', title: 'other', sessions: [] },
       },
     })
     try {
-      await test.toggleRow()
       await test.succeed()
-      await test.click('settings.archivedSessionsShow')
-      await test.click('settings.archivedSessionUnarchive')
-      await test.succeed()
-      assert.ok(test.actions.includes('unarchive:fixture-host:s1'))
-      assert.ok(test.actions.filter(action => action === 'archived:fixture-host').length >= 2,
-        'unarchiving reloads the archive list')
-      assert.ok(test.actions.includes('sync:fixture-host') === false, 'the archived action does not trigger a full sync')
+      await test.toggleWorkspace(0)
+      assert.equal(test.toggleExpanded(0), true)
+      await test.toggleWorkspace(1)
+      assert.equal(test.toggleExpanded(0), false)
+      assert.equal(test.toggleExpanded(1), true)
+      await test.openWorkspaceMenu()
+      assert.equal(test.toggleExpanded(0), false)
+      assert.equal(test.toggleExpanded(1), true)
+      await test.toggleWorkspace(1)
+      assert.equal(test.toggleExpanded(1), false)
     } finally { await test.dispose() }
   })
 
-  it('keeps the archived row and shows the localized failure when remote unarchive fails', async () => {
-    const test = await harness({
+  it('unarchives an archived session and keeps the row with a localized error when the remote refuses', async () => {
+    const archived = {
+      workspaceId: 'w1', path: '/srv/project', title: 'project',
+      sessions: [{ sessionId: 's1', title: 'Archived conversation', cwd: '/srv/project', archived: true }],
+    }
+    const active = {
+      workspaceId: 'w1', path: '/srv/project', title: 'project',
+      sessions: [{ sessionId: 's1', title: 'Archived conversation', cwd: '/srv/project', archived: false }],
+    }
+    const success = await harness({
       workspaces: [row()],
-      capabilities: ['session.archived-sessions', 'session.unarchive'],
-      archived: {
-        workspaces: [{
-          workspaceId: 'w1', path: '/srv/project', title: 'project',
-          sessions: [{ sessionId: 's1', title: 'Named conversation', cwd: '/srv/project' }],
-        }],
-      },
+      capabilities: ['session.workspace-sessions', 'session.archive', 'session.unarchive'],
+      sessions: { w1: [archived, active] },
+    })
+    try {
+      await success.succeed()
+      await success.toggleWorkspace(0)
+      await success.click('settings.workspaceSessionUnarchive')
+      await success.flush()
+      await success.succeed([row()])
+      await success.flush()
+      assert.ok(success.actions.includes('unarchive:fixture-host:s1'))
+      assert.equal(success.actions.filter(action => action === 'sessions:fixture-host:w1').length, 2)
+      assert.equal(success.rendered().includes('dshwp-workspace-session-archived'), false)
+    } finally { await success.dispose() }
+
+    const failure = await harness({
+      workspaces: [row()],
+      capabilities: ['session.workspace-sessions', 'session.archive', 'session.unarchive'],
+      sessions: { w1: archived },
       failUnarchive: new Error('remote refused'),
     })
     try {
-      await test.toggleRow()
-      await test.succeed()
-      await test.click('settings.archivedSessionsShow')
-      await test.click('settings.archivedSessionUnarchive')
-      assert.ok(test.rendered().includes('settings.archivedSessionUnarchiveFailed'))
-      assert.ok(test.rendered().includes('Named conversation'), 'the row stays in the list for retry')
-    } finally { await test.dispose() }
+      await failure.succeed()
+      await failure.toggleWorkspace(0)
+      await failure.click('settings.workspaceSessionUnarchive')
+      assert.ok(failure.rendered().includes('settings.workspaceSessionUnarchiveFailed'))
+      assert.ok(failure.rendered().includes('dshwp-workspace-session-archived'),
+        'the row stays archived for retry')
+    } finally { await failure.dispose() }
   })
 
-  it('explains why archived sessions are unavailable without making a request', async () => {
+  it('shows the outdated hint instead of requesting sessions when the agent lacks the capability', async () => {
     const test = await harness({
       workspaces: [row()],
-      capabilities: ['session.archive-list'],
+      capabilities: ['session.archive', 'session.unarchive'],
     })
     try {
-      await test.toggleRow()
       await test.succeed()
-      await test.click('settings.archivedSessionsShow')
-      assert.equal(test.actions.some(action => action.startsWith('archived:')), false)
-      assert.ok(test.rendered().includes('settings.archivedSessionsOutdated'))
+      await test.toggleWorkspace(0)
+      assert.equal(test.actions.some(action => action.startsWith('sessions:')), false)
+      assert.ok(test.rendered().includes('settings.workspaceSessionsOutdated'))
     } finally { await test.dispose() }
   })
 
@@ -672,19 +759,16 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.catalogCalls(), 1, 'reopening a card reuses the cached list')
     } finally { await test.dispose() }
   })
-  it('re-reads the workspace list when a card is reopened', async () => {
-    // The list now lives in the section, so closing a card discards it and reopening
-    // is the explicit retry for a listing that failed. The page no longer keeps a
-    // stale copy that would hide a host-side change made while the card was folded.
+  it('refreshes the workspace list from the top-level Workspaces card', async () => {
+    // The list lives outside the host card now, so the card's own refresh button is
+    // the explicit read; collapsing the host row no longer controls its lifetime.
     const test = await harness({ workspaces: [row()] })
     try {
-      await test.toggleRow()
       await test.succeed()
       assert.equal(test.calls(), 1)
-      await test.toggleRow()
-      await test.toggleRow()
+      await test.click('settings.workspacesRefresh')
+      assert.equal(test.calls(), 2, 'the card refresh asks the host again')
       await test.succeed()
-      assert.equal(test.calls(), 2, 'a reopened card asks the host again')
     } finally { await test.dispose() }
   })
   it('renders the card body — tunnel direction and credential badge — from the card component', async () => {

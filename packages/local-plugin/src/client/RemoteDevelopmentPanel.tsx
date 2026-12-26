@@ -20,6 +20,7 @@ import { showToast } from './toast.ts'
 import { claimForwardWindow, deliverNewTab, discardClaimedWindow } from './open-browser.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
+import { WorkspacesCard } from './panel-workspaces.tsx'
 import { AgentToolsCard } from './panel-agent-tools.tsx'
 import { SecurityCard } from './panel-security.tsx'
 import panelCss from './panel.css'
@@ -386,7 +387,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
               host={host}
               expanded={expandedHost === host.id}
               busy={busy}
-              setBusy={setBusy}
               pendingModelSource={pendingModelSource}
               run={run}
               onToggle={toggleHost}
@@ -395,7 +395,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
               onApplyModelSource={applyModelSource}
               onSwitchAutoProvision={switchAutoProvision}
               hostActions={hostActions}
-              onHostChanged={refresh}
               catalogs={catalogsRef.current}
               onClearModelSource={() => { setPendingModelSource(null) }}
               security={state?.security}
@@ -404,6 +403,15 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
           ))}
         </div>
       </section>
+
+      <WorkspacesCard
+        api={api}
+        t={t}
+        hosts={hosts}
+        busy={busy}
+        setBusy={setBusy}
+        onHostChanged={refresh}
+      />
 
       <section className="dshwp-card">
         <div className="dshwp-section-title">

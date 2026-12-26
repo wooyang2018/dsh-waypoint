@@ -458,6 +458,57 @@ describe('unarchiving an archived Session for the Settings browser', () => {
   })
 })
 
+describe('archiving an active Session for the Settings browser', () => {
+  it('calls remote archive first, deletes the shadow, and leaves local archives untouched', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localSessionId !== undefined)
+      const result = await f.service.archiveWorkspaceSession(f.host.id, 'remote-session')
+      assert.deepEqual(result, { archived: true, shadow: 'deleted' })
+      assert.deepEqual(f.remoteArchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.sessions.has(localSessionId), false)
+      assert.equal(f.effects.archives, 0, 'the local archive registry is not called')
+      assert.equal(f.archivedSessionIds.includes(localSessionId), false)
+    } finally { await f.close() }
+  })
+
+  it('leaves the shadow intact when remote archive fails, and reports no shadow when the workspace mirror is removed', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localSessionId !== undefined)
+      const failure = new Error('remote refused archive')
+      f.setFailArchive(failure)
+      await assert.rejects(f.service.archiveWorkspaceSession(f.host.id, 'remote-session'), failure)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localSessionId)
+      assert.equal(f.sessions.has(localSessionId), true)
+      assert.deepEqual(f.remoteArchived, [])
+      assert.equal(f.effects.archives, 0)
+
+      f.setFailArchive(undefined)
+      // The remote reports the Session archived long enough for sync to delete
+      // its shadow, then reports it active again before any sync: the remote is
+      // active while this machine holds no shadow, which the archive action
+      // must still handle without inventing local cleanup.
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+      f.setRemoteArchivedSessionIds([])
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      const result = await f.service.archiveWorkspaceSession(f.host.id, 'remote-session')
+      assert.deepEqual(result, { archived: true, shadow: 'none' })
+      assert.deepEqual(f.remoteArchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      assert.equal(f.effects.archives, 0)
+    } finally { await f.close() }
+  })
+})
+
 describe('one broken workspace does not stop the pass', () => {
   it('still mirrors the workspaces listed after the one that failed', async () => {
     const f = await removalFixture()
@@ -600,7 +651,7 @@ describe('host API endpoints', () => {
     } finally { dispose(); await f.close() }
   })
 
-  it('lists archived sessions with hidden workspaces filtered out and unarchives one remote session', async () => {
+  it('reads every session of one workspace, rejects a test-hidden workspace, and archives/unarchives a remote session', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     await writeFile(join(f.stateDir, 'test-visibility.json'), JSON.stringify({
@@ -617,17 +668,13 @@ describe('host API endpoints', () => {
       },
     } as never)
     const stub = {
-      archivedSessions: async () => ({
-        workspaces: [
-          {
-            workspaceId: 'remote-project', path: '/srv/project', title: 'project',
-            sessions: [{ sessionId: 'remote-session', title: 'project title', cwd: '/srv/project' }],
-          },
-          {
-            workspaceId: 'remote-hidden', path: '/srv/hidden', title: 'hidden',
-            sessions: [{ sessionId: 'hidden-session', cwd: '/srv/hidden' }],
-          },
-        ],
+      workspaceSessions: async (_hostId: string, workspaceId: string) => ({
+        workspaceId,
+        path: workspaceId === 'remote-hidden' ? '/srv/hidden' : '/srv/project',
+        title: workspaceId === 'remote-hidden' ? 'hidden' : 'project',
+        sessions: [{
+          sessionId: 'remote-session', title: 'project title', cwd: '/srv/project', archived: workspaceId === 'remote-hidden',
+        }],
       }),
     } as unknown as RemoteHostsService
     const dispose = registerHostApi(f.ctx, stub, f.service)
@@ -635,12 +682,45 @@ describe('host API endpoints', () => {
       await f.service.start()
       const listed = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {
         method: 'POST',
-        body: JSON.stringify({ endpoint: 'host/sessions/archived', payload: { hostId: f.host.id } }),
+        body: JSON.stringify({
+          endpoint: 'host/workspace/sessions',
+          payload: { hostId: f.host.id, workspaceId: f.workspace.workspaceId },
+        }),
       }))
-      const listBody = await listed.json() as { ok: boolean; value: { workspaces: Array<{ workspaceId: string }> } }
+      const listBody = await listed.json() as {
+        ok: boolean
+        value: { workspaceId: string; path: string; sessions: Array<{ sessionId: string; archived: boolean }> }
+      }
       assert.equal(listBody.ok, true)
-      assert.deepEqual(listBody.value.workspaces.map(workspace => workspace.workspaceId), ['remote-project'])
+      assert.equal(listBody.value.workspaceId, f.workspace.workspaceId)
+      assert.deepEqual(listBody.value.sessions.map(session => session.sessionId), ['remote-session'])
 
+      const hidden = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: 'host/workspace/sessions',
+          payload: { hostId: f.host.id, workspaceId: 'remote-hidden' },
+        }),
+      }))
+      const hiddenBody = await hidden.json() as { ok: boolean; error?: { code: string } }
+      assert.equal(hiddenBody.ok, false)
+      assert.equal(hiddenBody.error?.code, 'request/invalid')
+
+      const archived = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: 'host/session/archive',
+          payload: { hostId: f.host.id, sessionId: 'remote-session' },
+        }),
+      }))
+      const archiveBody = await archived.json() as {
+        ok: boolean
+        value: { archived: boolean; shadow: string }
+      }
+      assert.equal(archiveBody.ok, true)
+      assert.equal(archiveBody.value.archived, true)
+      assert.equal(archiveBody.value.shadow, 'deleted')
+      assert.deepEqual(f.remoteArchived, [{ hostId: f.host.id, sessionId: 'remote-session' }])
       f.setRemoteArchivedSessionIds(['remote-session'])
       await f.service.syncHostNow(f.host.id)
       const unarchived = await fetchRoute(new Request('http://localhost/api/dsh-waypoint', {

@@ -22,6 +22,7 @@ import { listenReachable } from '../../../scripts/test/listen.ts'
 import {
   AGENT_ROUTES,
   PROTOCOL_VERSION,
+  RemoteProtocolError,
   sessionArchivePath,
   sessionUnarchivePath,
   workspaceDeletePath,
@@ -265,7 +266,7 @@ describe('workspace projection', () => {
     assert.deepEqual(result.archivedSessionIds, ['s2'])
   })
 
-  it('lists archived sessions by workspace with the newest title, and degrades unreadable rows', async () => {
+  it('lists active and archived sessions by workspace with the newest title, and degrades unreadable rows', async () => {
     const h = host({
       workspaces: [
         { path: '/srv/project', title: 'project', sessionIds: ['s1', 's2', 's3'] },
@@ -273,11 +274,14 @@ describe('workspace projection', () => {
       ],
       archived: ['s2', 's3', 's5', 'ungrouped-archived'],
       headers: [
+        { id: 's1', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:00:00.000Z') },
         { id: 's2', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:01:00.000Z') },
         { id: 's3', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:02:00.000Z') },
+        { id: 's4', cwd: '/srv/other', createdAt: Date.parse('2026-01-01T00:04:00.000Z') },
         { id: 's5', cwd: '/srv/other', createdAt: Date.parse('2026-01-01T00:03:00.000Z') },
       ],
       logs: {
+        s1: [{ type: 'session/title', data: { title: 'active title' } }],
         s2: [
           { type: 'session/title', data: { title: 'first title' } },
           { type: 'turn/end', data: {} },
@@ -289,29 +293,40 @@ describe('workspace projection', () => {
       failingLogs: ['s3'],
     })
     const service = await agentFor(h)
-    const result = await service.listArchivedSessions()
-    assert.deepEqual(result.workspaces.map(workspace => workspace.workspaceId), ['workspace-0', 'workspace-1'])
-    const project = result.workspaces[0]!
-    assert.deepEqual(project.sessions.map(session => session.sessionId), ['s3', 's2'])
+    const project = await service.listWorkspaceSessions('workspace-0')
+    assert.equal(project.workspaceId, 'workspace-0')
+    assert.equal(project.path, '/srv/project')
+    assert.equal(project.title, 'project')
+    // Active first, then archived; each group newest first.
+    assert.deepEqual(project.sessions.map(session => session.sessionId), ['s1', 's3', 's2'])
+    assert.deepEqual(project.sessions.map(session => session.archived), [false, true, true])
+    const s1 = project.sessions.find(session => session.sessionId === 's1')!
+    assert.equal(s1.title, 'active title')
     const s2 = project.sessions.find(session => session.sessionId === 's2')!
     assert.equal(s2.title, 'newest title')
     assert.equal(s2.createdAt, '2026-01-01T00:01:00.000Z')
     assert.equal(s2.cwd, '/srv/project')
     const s3 = project.sessions.find(session => session.sessionId === 's3')!
     assert.equal(s3.title, undefined, 'an unreadable title degrades only that row')
-    assert.equal(result.workspaces[1]!.sessions[0]!.title, 'other title')
-    // The active s1/s4 and the ungrouped archived id are not part of this list.
-    assert.deepEqual(result.workspaces.flatMap(workspace => workspace.sessions.map(session => session.sessionId)).sort(), ['s2', 's3', 's5'])
+    const other = await service.listWorkspaceSessions('workspace-1')
+    assert.deepEqual(other.sessions.map(session => session.sessionId), ['s4', 's5'])
+    assert.equal(other.sessions[1]!.title, 'other title')
+    assert.equal(other.sessions[1]!.archived, true)
   })
 
-  it('keeps an archived id with no persisted header as a row with omitted metadata', async () => {
+  it('keeps a session with no persisted header as a row with omitted metadata and refuses an unknown workspace', async () => {
     const h = host({
       workspaces: [{ path: '/srv/project', title: 'project', sessionIds: ['s-gone'] }],
       archived: ['s-gone'],
     })
     const service = await agentFor(h)
-    const result = await service.listArchivedSessions()
-    assert.deepEqual(result.workspaces[0]!.sessions, [{ sessionId: 's-gone', cwd: null }])
+    const result = await service.listWorkspaceSessions('workspace-0')
+    assert.deepEqual(result.sessions, [{ sessionId: 's-gone', cwd: null, archived: true }])
+    await assert.rejects(service.listWorkspaceSessions('nope'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'workspace/not-found')
+      return true
+    })
   })
 })
 
@@ -460,7 +475,7 @@ describe('workspace capabilities', () => {  it('advertises both registration mut
     assert.ok(capabilities.includes('workspace.rename'))
       assert.ok(capabilities.includes('workspace.delete'))
       assert.ok(capabilities.includes('session.archive-list'))
-      assert.ok(capabilities.includes('session.archived-sessions'))
+      assert.ok(capabilities.includes('session.workspace-sessions'))
   })
 })
 

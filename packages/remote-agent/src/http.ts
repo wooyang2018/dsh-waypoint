@@ -287,9 +287,9 @@ const AGENT_HANDLERS = {
       sendJson(res, await service.createSession(asCreateRequest(body)))
     },
   }),
-  'archived-sessions': entry('archived-sessions', {
-    GET: async (_route, { service, res }) => {
-      sendJson(res, await service.listArchivedSessions())
+  'workspace-sessions-all': entry('workspace-sessions-all', {
+    GET: async (route, { service, res }) => {
+      sendJson(res, await service.listWorkspaceSessions(route.workspaceId))
     },
   }),
   'workspace-sessions': entry('workspace-sessions', {

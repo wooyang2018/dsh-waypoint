@@ -16,7 +16,6 @@ import type {
   AcceptedResult,
   CreateSessionResult,
   DeleteWorkspaceResult,
-  ListArchivedSessionsResult,
   ModelCatalogResult,
   PromptDeliveryMode,
   RemoteCommandExecuteResult,
@@ -33,6 +32,7 @@ import type {
   RemoteWorkspace,
   RenameWorkspaceResult,
   SessionSnapshot,
+  WorkspaceSessionsResult,
 } from '@dsh-waypoint/protocol'
 
 /** Exact authenticated Fetch route owned by the local plugin. */
@@ -64,7 +64,8 @@ export type HostApiEndpoint =
   | 'local/directory/list'
   | 'local/workspace/create'
   | 'host/sessions'
-  | 'host/sessions/archived'
+  | 'host/workspace/sessions'
+  | 'host/session/archive'
   | 'host/session/unarchive'
   | 'host/session'
   | 'host/session/create'
@@ -293,6 +294,16 @@ export type MirrorWorkspaceState = 'active' | 'removed' | 'unmirrored'
 /** Whether the shadow behind an unarchived remote Session came back. */
 export type ArchivedShadowRebuild = 'rebuilt' | 'unavailable' | 'failed'
 
+/** What happened to an active Session's local shadow after the remote archived it. */
+export type ArchivedShadowCleanup = 'deleted' | 'none' | 'failed'
+
+/** Result of archiving one active remote Session from the Settings browser. */
+export interface ArchiveWorkspaceSessionResult {
+  /** The remote archive succeeded; local cleanup cannot turn this into false. */
+  readonly archived: true
+  readonly shadow: ArchivedShadowCleanup
+}
+
 /** Result of unarchiving one remote Session from the Settings archive browser. */
 export interface UnarchiveArchivedResult {
   /** The remote unarchive succeeded; local failure cannot turn this into false. */
@@ -457,7 +468,9 @@ export interface HostApiPayloads {
   'local/directory/list': { path?: string }
   'local/workspace/create': { path: string; title?: string }
   'host/sessions': { hostId: string; workspaceId?: string }
-  'host/sessions/archived': { hostId: string }
+  'host/workspace/sessions': { hostId: string; workspaceId: string }
+  /** `sessionId` is the REMOTE Session id to archive. */
+  'host/session/archive': { hostId: string; sessionId: string }
   /** `sessionId` is the REMOTE Session id in the host's archive set. */
   'host/session/unarchive': { hostId: string; sessionId: string }
   'host/session': { hostId: string; sessionId: string; limit?: number }
@@ -555,7 +568,8 @@ export interface HostApiValues {
   'local/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/workspace/create': { workspaceId: string }
   'host/sessions': SessionsResult
-  'host/sessions/archived': ListArchivedSessionsResult
+  'host/workspace/sessions': WorkspaceSessionsResult
+  'host/session/archive': ArchiveWorkspaceSessionResult
   'host/session/unarchive': UnarchiveArchivedResult
   'host/session': SessionSnapshot
   'host/session/create': HostCreateSessionResult

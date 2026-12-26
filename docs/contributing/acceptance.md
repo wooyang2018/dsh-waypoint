@@ -120,8 +120,8 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-prompt` | `host` | 一次被接受的提示到达远端日志。`requires.model`，所以它在主机上花掉一次真实模型调用，没有 `--allow-model` 就被拒 |
 | `workspace-remove` | `ui` | 通过侧边栏自己的菜单移除一个镜像工作区，会丢掉本地镜像而远端工作区留着，也就是 README 说的那条契约 |
 | `settings-page` | `ui` | 远程开发面板渲染出已连接的主机：主机行数恰好一行、错误元素数为零、`state` 报 `connected`，外加一张截图。**没有判定检查**——原先那条「这行是不是绿的」被换成了三个精确断言，理由见上一节 |
-| `settings-workspaces` | `ui` | 工作区行从设置页管理：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 经内联确认后把它这一趟的重建报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
-| `settings-archived-sessions` | `ui` | 经侧栏归档并删除影子的会话出现在设置页 **Archived sessions** 分组里；点该行的 **Unarchive** 后远端取消归档，列表行消失，侧栏出现新的镜像会话行。场景断言远端能力含 `session.archived-sessions`，并用 `session.list` 等取消归档落地 |
+| `settings-workspaces` | `ui` | 主机卡下方的独立 **Workspaces** 卡片按主机分段管理工作区：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 经内联确认后把它这一趟的重建报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
+| `settings-workspace-sessions` | `ui` | 在设置页 **Workspaces** 卡片中点击工作区行展开全部会话：未归档正常、已归档灰色带标记；正常行点 **Archive** 后远端归档集合包含它且行变灰，已归档行点 **Unarchive** 后远端取消归档、行恢复正常且侧栏出现新的镜像会话行。场景断言远端能力含 `session.workspace-sessions`，并用 `session.list` 等归档往返落地 |
 | `model-catalog` | `host` | 镜像会话的模型菜单是**远端**主机的目录，而一次选择被记下却不创建远端会话 |
 | `model-selection-refused` | `host` | 远端**拒绝**一个它服务不了的模型：`host/session/model` 以 `agent/error` / `remoteCode: session/model-unavailable` 抛错、客户端要渲染的 `uiKey` 是 `error.modelSelectionFailed`，而拒绝之后远端日志里**没有** `model/selection`、`promptCount` 仍是 0——被拒绝的选择不被记下。这是驱动层 `expectError` 的第一个用例 |
 | `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用同一个本地端口（`sameAsPrevious`）而不是开第二条隧道。三条分开断言是因为它们分开失败：深路径说明请求没被改写；**帧**而不仅是 `101` 说明 socket 在握手之后没被终止或改写（那是 HMR 客户端体验到的「页面加载了但永远不更新」）；幂等说明一次落了两次的点击不会留下第二个 `ssh` 子进程。这是唯一一个负载造不了假的场景，所以它驱动真实的 `ssh -L`；远端那侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议 |

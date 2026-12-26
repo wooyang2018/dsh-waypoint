@@ -46,7 +46,7 @@ import {
   isTokenLengthAcceptable,
   MIN_TOKEN_LENGTH,
   type HostInfo,
-  type ListArchivedSessionsResult,
+  type WorkspaceSessionsResult,
   type ListSessionsResult,
   type ModelCatalogResult,
   type PromptDeliveryMode,
@@ -1456,11 +1456,11 @@ export class RemoteHostsService {
     }
   }
 
-  /** List archived remote Sessions by workspace for Settings, on demand. */
-  async archivedSessions(id: string): Promise<ListArchivedSessionsResult> {
+  /** List every remote Session in one workspace (active + archived) for Settings, on demand. */
+  async workspaceSessions(id: string, workspaceId: string): Promise<WorkspaceSessionsResult> {
     const client = await this.#requireClientSoon(id)
     try {
-      return await client.listArchivedSessions()
+      return await client.listWorkspaceSessions(workspaceId)
     } catch (error) {
       throw this.#remoteFailure(id, error)
     }

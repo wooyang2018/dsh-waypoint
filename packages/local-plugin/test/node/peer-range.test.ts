@@ -71,6 +71,7 @@ const VERSIONS: readonly { version: string; dsh: boolean; npm: boolean }[] = [
   { version: '0.3.0-rc.2', dsh: true, npm: true },
   { version: '0.3.0-rc.3', dsh: true, npm: true },
   { version: '0.3.0-rc.4', dsh: true, npm: true },
+  { version: '0.3.0-rc.5', dsh: true, npm: true },
   { version: '0.3.0', dsh: true, npm: true },
   { version: '0.3.1', dsh: true, npm: true },
   { version: '0.4.0-rc.1', dsh: false, npm: false },
@@ -208,7 +209,7 @@ describe('DSH dependency range', () => {
 
   it('keeps the supported 0.3 line installable', () => {
     const range = PLUGIN.engines.dsh
-    for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1']) {
+    for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.1']) {
       assert.equal(satisfies(version, range, false), true, `npm must install on ${version}`)
     }
     for (const version of ['0.2.2-rc.5', '0.2.2']) {

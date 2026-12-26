@@ -235,11 +235,11 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 所以本地没有"已归档的镜像"：没有归档标志、没有已归档警告、没有提示前的归档拒绝，也没有把远端归档反向传播成本地归档的动作。连接中而缺少 `archivedSessionIds` 的 agent 由 `sessions()` 以 `error.agentOutdated` 拒绝，同步不会把"不知道"当成"没归档"；断连期间已有的影子保持原样，直到重连后的下一趟同步给出结论。
 
-### 设置页怎样浏览并恢复已归档会话
+### 设置页怎样浏览一个工作区的全部会话并归档/取消归档
 
-设置页的 **Archived sessions** 区域调 `host/sessions/archived` → 远端 `GET /api/archived-sessions`（能力 `session.archived-sessions`）。远端 `listArchivedSessions` 只读地把 `archivedSessionIds` 与各工作区的 `sessionIds` 求交，按工作区分组返回会话 id、最新 `session/title`、创建时间等摘要；标题从日志尾部向前按页查找，单条读取失败只让该行省略标题。浏览不创建影子、不改远端状态，也不参与周期对账。
+设置页顶部的 **Workspaces** 卡片按主机分段；点击某个工作区行时，面板调用 `host/workspace/sessions` → 远端 `GET /api/workspaces/:workspaceId/sessions/all`（能力 `session.workspace-sessions`）。远端 `listWorkspaceSessions` 只读地用该工作区的原始 `sessionIds` 账目与归档集合，返回**全部**会话（未归档在前、已归档在后，各自按创建时间降序）及其 `archived` 标记、最新 `session/title`、创建时间等摘要；标题从日志尾部向前按页查找，单条读取失败只让该行省略标题。浏览不创建影子、不改远端状态，也不参与周期对账。
 
-每行的 **Unarchive** 调 `host/session/unarchive` → `RemoteMirrorService.unarchiveArchivedSession`：先校验连接与 `archiveSupport`，再调用远端 `session.unarchive`；成功后调用 `ensureRemoteSession(hostId, remoteSessionId)` 从远端快照新建影子，**不调用**本地 `workspaceRegistry.unarchiveSession`。结果用 `UnarchiveArchivedResult.rebuild` 区分 `rebuilt`（有 `localSessionId`）、`unavailable`（远端已取消归档但当前不可镜像，例如工作区镜像已移除）与 `failed`（挂载抛错，下一次同步可重试）；远端取消归档失败则直接拒绝，不创建影子。单工作区的 **Restore mirror** 是另一条纯本地路径，不取消远端归档。
+正常行的 **Archive** 调 `host/session/archive` → `RemoteMirrorService.archiveWorkspaceSession`：先校验连接与 `archiveSupport`，再请求远端 `session.archive`；成功后若本机有该会话的影子就删除它，结果 `ArchiveWorkspaceSessionResult.shadow` 区分 `deleted` / `none` / `failed`，**不调用**本地 `workspaceRegistry.archiveSession`。已归档行的 **Unarchive** 调 `host/session/unarchive` → `unarchiveArchivedSession`：先远端 `session.unarchive`，成功后调用 `ensureRemoteSession(hostId, remoteSessionId)` 从远端快照新建影子，结果 `UnarchiveArchivedResult.rebuild` 区分 `rebuilt` / `unavailable` / `failed`；远端失败则拒绝且不创建影子。单工作区的 **Restore mirror** 是另一条纯本地路径，不取消远端归档。
 
 ### 通知机制为什么值得复用
 
@@ -263,7 +263,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 ### 为什么能力成对要求，却只替换归档入口
 
-归档一个镜像会话必须打到远端；**侧栏没有本地取消归档可做**，因为影子从不进入本地归档集合。DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能取消归档的主机不可接受：远端会留下一个再也不能使用的会话。插件因此只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后任一能力的 agent 对归档以 `error.remoteArchiveUnsupported` **拒绝**，不改任何状态。设置页的 **Unarchive** 按钮另走 `unarchiveArchivedSession`（§6）：只向远端发送取消归档，再重建影子。
+归档一个镜像会话必须打到远端；**侧栏没有本地取消归档可做**，因为影子从不进入本地归档集合。DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能取消归档的主机不可接受：远端会留下一个再也不能使用的会话。插件因此只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后任一能力的 agent 对归档以 `error.remoteArchiveUnsupported` **拒绝**，不改任何状态。设置页工作区面板的 **Archive**/**Unarchive** 分别另走 `archiveWorkspaceSession` / `unarchiveArchivedSession`（§6）：只以远端归档状态为准，再删除或重建影子。
 
 **这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空，所以残缺的布尔答案会把两种事实混在一起。`unsupported` 在拦截点直接拒绝；`not-connected` 照常走 `archiveRemoteFor`，远端调用失败后以 `error.remoteArchiveFailed` 拒绝，同时排一条通知。主机连着但远端拒绝归档也一样：影子保留、拒绝并通知。
 

@@ -833,15 +833,23 @@
 
 .dshwp-workspace-item {
   display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border-radius: var(--dshwp-radius);
+  font-size: 12px;
+}
+
+.dshwp-workspace-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
   border-radius: var(--dshwp-radius);
-  font-size: 12px;
 }
 
-.dshwp-workspace-item:hover { background: var(--dshwp-soft); }
+.dshwp-workspace-row:hover { background: var(--dshwp-soft); }
 
 .dshwp-workspace-main {
   display: flex;
@@ -851,7 +859,41 @@
   min-width: 0;
 }
 
-.dshwp-workspace-item code {
+.dshwp-workspace-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dshwp-workspace-toggle:focus-visible {
+  outline: 2px solid var(--dshwp-accent);
+  outline-offset: 2px;
+  border-radius: var(--dshwp-radius);
+}
+
+.dshwp-workspace-chevron {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 6px solid var(--dshwp-label-faint);
+  transition: transform 100ms ease;
+}
+
+.dshwp-workspace-chevron-open { transform: rotate(90deg); }
+
+.dshwp-workspace-toggle code,
+.dshwp-workspace-editing code {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -860,10 +902,13 @@
   color: var(--dshwp-label-secondary);
 }
 
+.dshwp-workspace-editing { padding: 0 8px; }
+
 /* A row the user removed from the sidebar: still registered remotely, but no pass
    will bring it back until it is restored from the row's menu. Its path is dimmed;
    the grey dot beside it is the same shape the other states use. */
-.dshwp-workspace-removed code { opacity: 0.6; }
+.dshwp-workspace-removed .dshwp-workspace-toggle code,
+.dshwp-workspace-removed .dshwp-workspace-editing code { opacity: 0.6; }
 
 /* Every workspace row states its condition with six pixels, never a word: synced is
    green, waiting for its first mirror is amber, removed-here is grey. The sentence
@@ -899,11 +944,61 @@
   margin: 6px 0 2px;
 }
 
-/* The workspaces band. The label and the manual sync share its head; the sync
-   sits beside the list it reconciles, not in the host's overflow menu, because
-   "nothing appeared" is exactly the question it answers. */
-.dshwp-workspaces {
+/* The workspaces card is a top-level surface below the hosts card. Each host
+   section owns its workspace list and the actions that talk to that host. */
+.dshwp-workspaces-card {
+  gap: 10px;
+}
+
+.dshwp-workspaces-host {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+.dshwp-workspaces-host + .dshwp-workspaces-host {
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dshwp-border);
+}
+
+.dshwp-workspaces-host-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dshwp-workspaces-host-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dshwp-workspaces-host-title .dshwp-dot { align-self: center; }
+
+.dshwp-workspaces-host-title strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dshwp-label);
+}
+
+.dshwp-workspaces-host-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dshwp-workspaces-host-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
 }
 
 .dshwp-workspace-add {
@@ -929,48 +1024,21 @@
   border-color: var(--dshwp-accent);
 }
 
-/* Archived Sessions live below the workspace list as a separate, lazily opened
-   band. Each workspace group is a small list of rows with one explicit action. */
-.dshwp-archived {
-  gap: 6px;
-}
-
-.dshwp-archived-groups {
+/* A workspace's expanded Sessions sit indented under its row. Active rows are
+   normal; archived rows are visibly muted and carry a text badge, so gray is
+   never the only signal. */
+.dshwp-workspace-sessions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
+  gap: 4px;
+  margin: 2px 8px 6px 22px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--dshwp-border);
+  border-radius: 0 var(--dshwp-radius) var(--dshwp-radius) 0;
+  background: var(--dshwp-softer);
 }
 
-.dshwp-archived-workspace {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dshwp-archived-workspace-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dshwp-archived-workspace-head code {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dshwp-label-secondary);
-  font-size: 12px;
-}
-
-.dshwp-archived-workspace-note {
-  flex: none;
-  font-size: 11px;
-  opacity: 0.62;
-}
-
-.dshwp-archived-list {
+.dshwp-workspace-sessions-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -979,20 +1047,25 @@
   gap: 2px;
 }
 
-.dshwp-archived-row {
+.dshwp-workspace-sessions-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dshwp-workspace-session {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   border-radius: var(--dshwp-radius);
   font-size: 12px;
 }
 
-.dshwp-archived-row:hover {
-  background: var(--dshwp-soft);
-}
+.dshwp-workspace-session:hover { background: var(--dshwp-soft); }
 
-.dshwp-archived-main {
+.dshwp-workspace-session-main {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -1001,7 +1074,9 @@
   min-width: 0;
 }
 
-.dshwp-archived-title {
+.dshwp-workspace-session-archived .dshwp-workspace-session-main { opacity: 0.58; }
+
+.dshwp-workspace-session-title {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -1009,14 +1084,23 @@
   white-space: nowrap;
 }
 
-.dshwp-archived-meta,
-.dshwp-archived-id {
+.dshwp-workspace-session-archived-tag {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--dshwp-border);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--dshwp-label-faint);
+}
+
+.dshwp-workspace-session-meta,
+.dshwp-workspace-session-id {
   font-size: 11px;
   opacity: 0.62;
   white-space: nowrap;
 }
 
-.dshwp-archived-id {
+.dshwp-workspace-session-id {
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;

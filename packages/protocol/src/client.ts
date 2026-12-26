@@ -77,7 +77,7 @@ import type {
   ForkSessionRequest,
   ForkSessionResult,
   HostInfo,
-  ListArchivedSessionsResult,
+  WorkspaceSessionsResult,
   ListSessionsResult,
   ModelCatalogResult,
   RemoteSessionEvent,
@@ -197,7 +197,7 @@ import {
   isRenameWorkspaceResult,
   isRecord,
   isRemoteWorkspace,
-  isListArchivedSessionsResult,
+  isWorkspaceSessionsResult,
   isRemoteSessionEventPage,
   isSessionSnapshot,
   isSessionStreamFrame,
@@ -325,9 +325,9 @@ export class RemoteAgentClient {
     return this.#request(path, isListSessionsResult)
   }
 
-  /** List the host's archived Sessions by workspace, on demand. */
-  listArchivedSessions(): Promise<ListArchivedSessionsResult> {
-    return this.#request(AGENT_ROUTES.archivedSessions, isListArchivedSessionsResult)
+  /** List every Session in one workspace, active and archived, on demand. */
+  listWorkspaceSessions(workspaceId: string): Promise<WorkspaceSessionsResult> {
+    return this.#request(`${workspaceSessionsPath(workspaceId)}/all`, isWorkspaceSessionsResult)
   }
 
   /**

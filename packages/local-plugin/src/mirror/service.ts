@@ -122,7 +122,13 @@ import {
   type ProjectionSource,
 } from './projections.ts'
 import type { HostPhase, HostView } from '../hosts/types.ts'
-import type { HostNotice, MirrorWorkspaceState, SyncHostResult, UnarchiveArchivedResult } from '../host-api/contract.ts'
+import type {
+  ArchiveWorkspaceSessionResult,
+  HostNotice,
+  MirrorWorkspaceState,
+  SyncHostResult,
+  UnarchiveArchivedResult,
+} from '../host-api/contract.ts'
 import type { ArchiveSupport, RemoteArchiveOutcome } from './contracts.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
@@ -6143,6 +6149,52 @@ export class RemoteMirrorService {
         String(error),
       )
       return { unarchived: true, rebuild: 'failed' }
+    }
+  }
+
+  /**
+   * Archive one active remote Session from the Settings workspace browser.
+   *
+   * The remote archive is the only write and must succeed first; a failure
+   * leaves the local shadow untouched. On success the shadow is deleted when
+   * one exists, and a deletion failure is reported as `shadow: 'failed'` so the
+   * remote success is not misreported and the next sync can finish the cleanup.
+   * No local archive registry method is involved.
+   */
+  async archiveWorkspaceSession(hostId: string, remoteSessionId: string): Promise<ArchiveWorkspaceSessionResult> {
+    const host = this.#hosts.list().find(item => item.id === hostId)
+    if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
+    if (host.phase !== 'connected') throw hostNotConnectedError()
+    if (!this.#config.mirrorRemote) {
+      throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
+        retryable: false,
+        ui: { key: 'error.mirrorDisabled' },
+      })
+    }
+    const support = this.archiveSupport(hostId)
+    if (support === 'not-connected') throw hostNotConnectedError()
+    if (support === 'unsupported') {
+      throw new LocalError('mirror/unsupported', `the remote host cannot archive a Session, so "${remoteSessionId}" stays active`, {
+        retryable: false,
+        details: { hostId, remoteSessionId },
+        ui: { key: 'error.remoteArchiveUnsupported' },
+      })
+    }
+    await this.#hosts.archiveSession(hostId, remoteSessionId)
+    const localSessionId = this.localSessionId(hostId, remoteSessionId)
+    if (localSessionId === undefined) return { archived: true, shadow: 'none' }
+    try {
+      await this.#deleteShadow(localSessionId)
+      return { archived: true, shadow: 'deleted' }
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: remote Session %s was archived on %s, but deleting shadow %s failed: %s',
+        remoteSessionId,
+        hostId,
+        localSessionId,
+        String(error),
+      )
+      return { archived: true, shadow: 'failed' }
     }
   }
 

@@ -1,0 +1,215 @@
+{
+  "id": "settings-workspace-sessions",
+  "title": "Settings expands a workspace into all its Sessions and archives/unarchives one in place",
+  "requires": {
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": {
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-workspace-sessions/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-workspace-sessions/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "agent.info",
+      "expect": {
+        "capabilities": {
+          "includes": [
+            "session.archive",
+            "session.archive-list",
+            "session.unarchive",
+            "session.workspace-sessions"
+          ]
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-workspace-sessions" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-workspace-sessions" },
+      "expect": { "path": "/tmp/dsh-waypoint-workspace-sessions" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.remote-archive",
+      "expect": { "status": 200 }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": false, "archivedWanted": true },
+      "args": {
+        "until": { "contains": false, "archivedWanted": true },
+        "timeoutMs": 60000
+      }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.list",
+      "expect": { "contains": true, "archivedWanted": false },
+      "args": {
+        "until": { "contains": true, "archivedWanted": false },
+        "timeoutMs": 60000
+      }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspaces-card .dshwp-workspace-toggle", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspaces-card .dshwp-workspace-toggle" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspace-sessions", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-session-archived",
+        "until": { "min": 1 },
+        "timeoutMs": 60000
+      },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-session:not(.dshwp-workspace-session-archived)",
+        "until": { "min": 1 },
+        "timeoutMs": 60000
+      },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "workspace-sessions-before" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-session:not(.dshwp-workspace-session-archived) .dshwp-button" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "已在远端归档并删除本地镜像",
+          "Archived on the remote host and deleted the local mirror"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": false, "archivedWanted": true },
+      "args": {
+        "until": { "contains": false, "archivedWanted": true },
+        "timeoutMs": 60000
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-session:not(.dshwp-workspace-session-archived)",
+        "until": { "max": 0 },
+        "timeoutMs": 60000
+      },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-session-archived",
+        "timeoutMs": 60000
+      },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "workspace-sessions-after-archive" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-session-archived .dshwp-button" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "已在远端取消归档，并重新生成镜像",
+          "Unarchived on the remote host and rebuilt the mirror"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": true, "archivedWanted": false },
+      "args": {
+        "until": { "contains": true, "archivedWanted": false },
+        "timeoutMs": 60000
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-session:not(.dshwp-workspace-session-archived)",
+        "until": { "min": 1 },
+        "timeoutMs": 60000
+      },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-workspace-session-archived",
+        "until": { "min": 1, "max": 1 },
+        "timeoutMs": 60000
+      },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "workspace-sessions-after-unarchive" }
+    }
+  ]
+}
