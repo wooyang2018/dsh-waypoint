@@ -96,7 +96,7 @@
 | `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
 | `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |
 | `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none` |
-| `provisionTimeoutMs` | `600000`（60 000–1 800 000） | 一次完整 provision 的超时 | 极慢链路上首次装 DSH 时；调大它不如修网络 |
+| `provisionTimeoutMs` | `600000`（60 000–1 800 000） | `ensureInstalled` 一次调用的总预算：目录准备、上传、bootstrap 脚本与等待 agent 就绪共用同一个截止时刻 | 极慢链路上首次装 DSH 时调大（默认预算同时覆盖安装脚本与等待 agent 两段）；调大它不如修网络 |
 
 `remoteStart` 的三个值差别很实际：
 
@@ -223,10 +223,10 @@
 
 ## 5. 默认值从哪来
 
-`packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS` 是本地默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它，注释里写明了原因——同一个字面量写在两处是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
+`packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 各有一个 `CONFIG_DEFAULTS`，分别是本地与远端默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它。同一个字面量写在两处正是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
 
-远端那 10 个默认值直接写在 `packages/remote-agent/src/config.ts` 的 schema 里，没有等价的 `CONFIG_DEFAULTS`，因为那里没有第二个入口。
+数值范围同样各只有一份常量表：schema 的 `.min()`/`.max()` 与 `resolveConfig` 共用它。超出范围的数字会被拒绝，而不是被钳制；直接调用 `resolveConfig` 时传入越界值、`NaN`、`Infinity` 或非数字也会带键名抛错（schema 自身对 `NaN` 较宽松，但加载路径经 `resolveConfig` 仍会拒绝）。
 
-两端都做范围校验：超出范围的数字会被拒绝，而不是被钳制。唯一被钳制而不被拒绝的是终端几何（`cols` 1–240、`rows` 1–80），因为一次 resize 失败不该杀掉一个终端。
+不会被拒绝的例外只有两处：终端几何（`cols` 1–240、`rows` 1–80）超出时被钳制，因为一次 resize 失败不该杀掉一个终端；远端 `defaultSnapshotEvents` 大于 `maxSnapshotEvents` 时取二者较小值，那是两个键之间的关系，不是单键范围。
 
 相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)

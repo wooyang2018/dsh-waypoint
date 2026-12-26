@@ -279,18 +279,32 @@ export class RemoteTerminalManager {
   readonly #terminals = new Map<string, TerminalRecord>()
   readonly #options: RemoteTerminalManagerOptions
   #sweep: NodeJS.Timeout | undefined
+  readonly #idleTimeoutMs: number
+  readonly #sweepPeriodMs: number
 
   constructor(options: RemoteTerminalManagerOptions) {
     this.#options = options
-    const idle = options.idleTimeoutMs ?? 0
-    // The sweep runs even with idle close switched off: a terminal that ended on
-    // its own still has to be reclaimed, and nothing else removes it.
-    const period = idle > 0
-      ? clamp(Math.floor(idle / 4), MIN_IDLE_SWEEP_MS, MAX_IDLE_SWEEP_MS)
+    this.#idleTimeoutMs = options.idleTimeoutMs ?? 0
+    // With idle close switched off a terminal that ended on its own still has to
+    // be reclaimed, and nothing else removes it — the sweep exists either way,
+    // but only while some record is actually held.
+    this.#sweepPeriodMs = this.#idleTimeoutMs > 0
+      ? clamp(Math.floor(this.#idleTimeoutMs / 4), MIN_IDLE_SWEEP_MS, MAX_IDLE_SWEEP_MS)
       : RETIRED_SWEEP_MS
-    this.#sweep = setInterval(() => this.#expireIdle(idle), period)
-    // The sweep must never be why the agent process stays alive.
+  }
+
+  /** Arm the sweep lazily on the first live or retired record; `unref` keeps it off the exit path. */
+  #ensureSweep(): void {
+    if (this.#sweep !== undefined) return
+    this.#sweep = setInterval(() => this.#expireIdle(this.#idleTimeoutMs), this.#sweepPeriodMs)
     this.#sweep.unref()
+  }
+
+  /** Disarm once no running or retained terminal remains, so an idle agent holds no timer. */
+  #stopSweepIfEmpty(): void {
+    if (this.#terminals.size > 0 || this.#sweep === undefined) return
+    clearInterval(this.#sweep)
+    this.#sweep = undefined
   }
 
   /**
@@ -362,6 +376,7 @@ export class RemoteTerminalManager {
       exited,
     }
     this.#terminals.set(id, record)
+    this.#ensureSweep()
     pty.onData(data => this.#output(record, data))
     pty.onExit(event => {
       settleExit()
@@ -433,6 +448,7 @@ export class RemoteTerminalManager {
     if (record === undefined) return
     this.#finish(record, 'exited', record.info.exitCode, reason === 'idle' ? 'idle' : 'closed')
     this.#terminals.delete(id)
+    this.#stopSweepIfEmpty()
     this.#log(`terminal ${id} closed reason=${reason} code=${record.info.exitCode === null ? 'null' : String(record.info.exitCode)}`)
     await this.#terminate(record)
   }
@@ -568,6 +584,7 @@ export class RemoteTerminalManager {
       if (now - record.lastActivity < idleMs) continue
       void this.close(record.id, 'idle')
     }
+    this.#stopSweepIfEmpty()
   }
 
   #output(record: TerminalRecord, data: string): void {

@@ -144,7 +144,6 @@ import {
 } from './forwarded.ts'
 import { scheduleService } from './schedule.ts'
 import {
-  findWorkspaceId,
   projectSession,
   projectWorkspaces,
   toWireEvent,
@@ -175,6 +174,44 @@ const COLD_SCAN_PAGE = 500
 
 /** Safety ceiling while scanning a cold log without event-count metadata. */
 const COLD_SCAN_LIMIT = 100_000
+
+/**
+ * Fixed-capacity ring retaining the newest `capacity` items in insertion order.
+ *
+ * The cold-log scan used to spread and reslice its retained tail on every page,
+ * copying up to `maxSnapshotEvents` entries per page. This keeps the same last-N
+ * semantics with O(1) per written event and O(capacity) memory.
+ */
+class TailBuffer<T> {
+  readonly #capacity: number
+  readonly #items: Array<T | undefined>
+  #start = 0
+  #size = 0
+
+  constructor(capacity: number) {
+    this.#capacity = capacity
+    this.#items = new Array<T | undefined>(capacity)
+  }
+
+  push(item: T): void {
+    if (this.#capacity <= 0) return
+    if (this.#size < this.#capacity) {
+      this.#items[(this.#start + this.#size) % this.#capacity] = item
+      this.#size += 1
+      return
+    }
+    this.#items[this.#start] = item
+    this.#start = (this.#start + 1) % this.#capacity
+  }
+
+  toArray(): T[] {
+    const ordered: T[] = []
+    for (let index = 0; index < this.#size; index += 1) {
+      ordered.push(this.#items[(this.#start + index) % this.#capacity] as T)
+    }
+    return ordered
+  }
+}
 
 /**
  * Whether a pid is running, and what the kernel says it is.
@@ -2081,13 +2118,7 @@ export class RemoteAgentService {
     // below read at most `pageSize` events, so the body stays bounded whatever
     // `wanted` says — and a caller that needs more asks again from the cursor.
     const bounded = Math.min(wanted, pageSize)
-    const workspaceId = findWorkspaceId(
-      this.ctx.workspaceRegistry.list().map(workspace => ({
-        id: String(workspace.id),
-        sessionIds: workspace.sessionIds.map(String),
-      })),
-      sessionId,
-    )
+    const workspaceId = this.#workspaceIdForSession(sessionId)
 
     const live = this.ctx.sessions.get(sessionId as SessionId)
     if (live !== undefined) {
@@ -2135,14 +2166,13 @@ export class RemoteAgentService {
 
       let offset = 0
       let total = 0
-      let tail: SessionEvent[] = []
+      const tail = new TailBuffer<SessionEvent>(bounded)
       for (;;) {
         const page = await handle.read(offset, COLD_SCAN_PAGE)
         if (page.events.length === 0) break
         total += page.events.length
         offset += page.events.length
-        tail = [...tail, ...page.events]
-        if (tail.length > bounded) tail = tail.slice(-bounded)
+        for (const event of page.events) tail.push(event)
         if (total >= COLD_SCAN_LIMIT) {
           throw new RemoteProtocolError({
             code: 'request/too-large',
@@ -2151,7 +2181,7 @@ export class RemoteAgentService {
           })
         }
       }
-      const events = tail.map(toWireEvent)
+      const events = tail.toArray().map(toWireEvent)
       return {
         hostId,
         sessionId,
@@ -2165,6 +2195,21 @@ export class RemoteAgentService {
     } finally {
       await handle.close()
     }
+  }
+
+  /**
+   * Resolve the workspace owning one Session without building an intermediate index.
+   *
+   * Always read live from the registry — membership changes have no generic event
+   * to invalidate a cache — but walk the workspace list once with no mapped copies.
+   */
+  #workspaceIdForSession(sessionId: string): string | null {
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      for (const candidate of workspace.sessionIds) {
+        if (String(candidate) === sessionId) return String(workspace.id)
+      }
+    }
+    return null
   }
 
   /**

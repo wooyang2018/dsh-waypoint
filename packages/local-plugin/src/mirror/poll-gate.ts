@@ -69,7 +69,8 @@ interface Waiter {
 /** A FIFO lane limiter for background poll work; see the module comment. */
 export class PollGate {
   readonly #limit: number
-  readonly #queue: Waiter[] = []
+  #queue: Waiter[] = []
+  #queueHead = 0
   #running = 0
   #disposed = false
 
@@ -127,16 +128,41 @@ export class PollGate {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
-    for (const waiter of this.#queue.splice(0)) waiter.abandon()
+    for (const waiter of this.#queue.slice(this.#queueHead)) waiter.abandon()
+    this.#queue = []
+    this.#queueHead = 0
   }
 
   /** Free one lane and admit the next waiter, if the gate is still open. */
   #release(): void {
     this.#running -= 1
     while (!this.#disposed && this.#running < this.#limit) {
-      const next = this.#queue.shift()
-      if (next === undefined) return
+      const next = this.#queue[this.#queueHead]
+      if (next === undefined) {
+        this.#queue = []
+        this.#queueHead = 0
+        return
+      }
+      this.#queueHead += 1
+      this.#compactQueue()
       next.start()
+    }
+  }
+
+  /**
+   * Drop consumed prefix entries once they dominate the array, so a long-lived
+   * gate neither shifts on every dequeue nor keeps departed waiters referenced.
+   */
+  #compactQueue(): void {
+    if (this.#queueHead === 0) return
+    if (this.#queueHead === this.#queue.length) {
+      this.#queue = []
+      this.#queueHead = 0
+      return
+    }
+    if (this.#queueHead >= 64 && this.#queueHead * 2 >= this.#queue.length) {
+      this.#queue = this.#queue.slice(this.#queueHead)
+      this.#queueHead = 0
     }
   }
 }

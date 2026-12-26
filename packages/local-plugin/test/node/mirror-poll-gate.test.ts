@@ -197,6 +197,19 @@ describe('PollGate', () => {
     assert.throws(() => new PollGate(0), RangeError)
     assert.throws(() => new PollGate(1.5), RangeError)
   })
+
+  it('drains a long backlog in FIFO order across queue compaction', async () => {
+    const gate = new PollGate(1)
+    const started: number[] = []
+    const total = 5_000
+    const runs = Array.from({ length: total }, (_, index) => gate.run(async () => {
+      started.push(index)
+      return index
+    }))
+    assert.deepEqual(await Promise.all(runs), Array.from({ length: total }, (_, index) => index))
+    assert.deepEqual(started, Array.from({ length: total }, (_, index) => index))
+    assert.equal(gate.running, 0)
+  })
 })
 
 describe('PollGatePool', () => {
