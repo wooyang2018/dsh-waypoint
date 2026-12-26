@@ -231,6 +231,7 @@ See [`cordis.patch.yml`](cordis.patch.yml) and
 ## Security
 
 The token stays local and is never returned to the browser. The browser uses DSH's authenticated
-`/api` route. By default the model key is written to the remote service environment; set
-`credentialProxy: true` to keep it local and inject it through the reverse-tunnel proxy. See the
+`/api` route. Hosts default to the local proxy, which keeps the model key on this machine and injects
+it through the reverse-tunnel proxy; choose Remote direct per host to let that host use its own
+credentials. See the
 [root README](../../README.md#security).

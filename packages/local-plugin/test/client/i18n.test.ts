@@ -268,7 +268,7 @@ describe('plugin localization', () => {
       error: 'raw host error',
       errorCode: 'agent/unavailable',
       errorUi: { key: 'error.agentUnavailable' },
-    }, 'proxy')
+    })
     assert.equal(view.detail, 'proxy')
     assert.equal(view.agentOutdated, true)
     assert.deepEqual(view.errorUi, { key: 'error.agentUnavailable' })

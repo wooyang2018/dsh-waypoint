@@ -4,26 +4,22 @@
   "requires": {
     "agent": false,
     "driver": "ui",
-    "scriptedModel": true,
     "pluginConfig": {
       "mirrorRemote": false,
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-bash-omitted/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-bash-omitted/global",
-      "remoteStart": "nohup",
-      "copyModelKey": true,
-      "credentialProxy": false,
-      "remoteModelBaseUrl": "http://127.0.0.1:27911"
-    }
+      "remoteStart": "nohup"
+    },
+    "localScriptedModel": true
   },
   "steps": [
     {
       "verb": "env.certify"
     },
     {
-      "verb": "model.start-scripted",
+      "verb": "model.start-local-scripted",
       "args": {
-        "port": 27911,
         "title": "Bash omitted description",
         "reply": "WP-BASH-OMITTED-DONE",
         "toolUse": true,
@@ -34,10 +30,7 @@
       },
       "expect": {
         "ready": true,
-        "pid": {
-          "min": 1
-        },
-        "port": 27911
+        "toolCalls": 1
       }
     },
     {
@@ -350,7 +343,7 @@
       }
     },
     {
-      "verb": "model.scripted-requests",
+      "verb": "model.local-scripted-requests",
       "expect": {
         "mainRequests": 3,
         "toolResultRequests": 1,
@@ -373,12 +366,6 @@
       "verb": "ui.screenshot",
       "args": {
         "name": "bash-omitted-description"
-      }
-    },
-    {
-      "verb": "model.stop-scripted",
-      "expect": {
-        "stopped": true
       }
     }
   ]

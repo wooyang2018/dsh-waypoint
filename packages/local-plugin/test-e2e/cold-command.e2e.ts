@@ -162,8 +162,6 @@ async function main(): Promise<void> {
     autoProvision: true,
     reconnect: false,
     connectTimeoutMs: 20_000,
-    credentialProxy: false,
-    copyModelKey: false,
     // The documented isolated variant: a throwaway global npm prefix and DSH home
     // under /tmp, started with nohup. A host the desktop app manages must not be
     // touched — that app re-pushes its own agent on every connection.
@@ -185,7 +183,7 @@ async function main(): Promise<void> {
   check('the throwaway workspace exists on the host', true)
 
   await service.start()
-  const added = await service.add({ sshTarget, label: 'e2e-cold-command', autoConnect: false })
+  const added = await service.add({ sshTarget, label: 'e2e-cold-command', autoConnect: false, modelSource: 'direct' })
   cleanup.push(async () => { await service.remove(added.id).catch(() => {}) })
 
   const connected = await service.connect(added.id)

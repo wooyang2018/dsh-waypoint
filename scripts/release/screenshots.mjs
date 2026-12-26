@@ -4,8 +4,8 @@
  * This runs against a **real** SSH host, through the same driver an acceptance
  * scenario uses: a throwaway `DSH_HOME`, the freshly packed plugin, and a
  * one-host temporary SSH config. Nothing on the remote is installed or
- * reconfigured (`autoProvision: false`, `copyModelKey: false`), and the operator's
- * own profile is never touched.
+ * reconfigured (`autoProvision: false`, host added remote-direct), and the
+ * operator's own profile is never touched.
  *
  * Three states are captured:
  *

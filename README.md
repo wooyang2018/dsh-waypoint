@@ -230,10 +230,10 @@ cleared with `--repair`. [docs/contributing/development.md](docs/contributing/de
 1. In **Settings → Remote development**, the panel lists the hosts it found in `~/.ssh/config`. Click
    **Connect** on the alias you want; the plugin registers it and connects.
 2. On first use the plugin discovers or installs the remote agent, starts remote `dsh web`, and opens
-   the loopback tunnel. It also applies a model key source: with the default seed it copies the
-   resolved model key into the remote environment. The card shows **Installing → Connecting →
-   Connected** and the row reads **Remote direct**; switch **Model source** to **Local proxy** on the
-   card if you would rather keep the key here.
+   the loopback tunnel. It also applies a model key source: hosts that never chose one use the local
+   proxy, so the key stays on this machine. The card shows **Installing → Connecting → Connected**
+   and the row reads **Local proxy**; switch **Model source** to **Remote direct** if that host has
+   its own credentials.
 3. In the sidebar **Workspaces** header, click **+**. The create dialog takes a name, a destination
    (**This computer** or a connected **Remote devices** entry), and a source folder — pick it with
    **Browse…** — then **Create workspace**. With no connected host the list offers **Connect a remote
@@ -250,26 +250,26 @@ The Settings page is host and workspace management. The conversation is not a po
 ## Model credentials
 
 **The choice is per host.** Each host card has a **Model source** switch with two values (**Local
-proxy** / **Remote direct**), and the collapsed row states the live result as **Local proxy**, **Remote
-direct**, or **Remote default**:
+proxy** / **Remote direct**), and the collapsed row states the live result as **Local proxy** or
+**Remote direct**:
 
 - **Local proxy** — keeps the key on this machine. The remote DSH gets
   `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a per-host placeholder key; the SSH tunnel adds
   `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`; the local proxy validates that token, injects the
   real key and forwards to `credentialProxyUpstream`. It also publishes this machine's provider list, so
   a mirrored Session can pick any model this machine can run.
-- **Remote direct** — the resolved local key is copied into the remote `dsh web` environment (the
-  systemd unit or the `nohup` environment) with
-  `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic`. The remote host calls DeepSeek directly.
+- **Remote direct** — the remote DSH uses only its own configured credentials. The plugin does not
+  write `DEEPSEEK_BASE_URL` or `DEEPSEEK_API_KEY`, copy the local key, or publish a provider overlay.
 
 Switching a host's source restarts its remote DSH, so the switch asks for confirmation on the card
-before it applies. The profile-wide `credentialProxy` setting is only the seed for hosts that never
-chose: `false` seeds `remote direct`, `true` seeds `local proxy`. A host that has chosen keeps its
-choice.
+before it applies. There is no profile-wide seed: a host that never chose uses the code default
+`DEFAULT_MODEL_SOURCE = 'proxy'` (`packages/local-plugin/src/hosts/types.ts`). The old
+`credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys were removed and are rejected
+by `resolveConfig`.
 
-If no local key resolves, the plugin still provisions and connects; configure the remote DSH's own
-credentials. The row then reads **Remote default**, meaning the plugin supplied no key and the remote
-host uses its own. [docs/usage/operations.md](docs/usage/operations.md) has the operator steps.
+If no local key resolves, connecting a **Local proxy** host fails with `error.modelKeyMissing`:
+configure `DEEPSEEK_API_KEY` on this machine or switch that host to **Remote direct**.
+[docs/usage/operations.md](docs/usage/operations.md) has the operator steps.
 
 ## Agent tools
 
@@ -383,11 +383,10 @@ beside the path — the ones mirrored here and the ones the host archived — ne
   and an explicit shell must be the login shell or a well-known POSIX shell. Each open, refusal, exit,
   and close is logged with the pid, cwd, and shell; a terminal nobody types into closes after the
   agent's `terminalIdleTimeoutMs` (30 minutes by default).
-- In the default direct mode, the resolved model key is written to the remote systemd/nohup
-  environment. Use this only on a trusted remote account; the systemd unit is written with mode 0600.
-  Set `credentialProxy: true` to keep the key local and proxy model traffic through the reverse SSH
-  tunnel. Proxy requests require a per-host token, so unrelated local users on the remote host cannot
-  reuse the tunneled credential endpoint.
+- Hosts default to **Local proxy**, so the model key stays on this machine and model traffic reaches
+  it through the reverse SSH tunnel. Proxy requests require a per-host token, so unrelated local users
+  on the remote host cannot reuse the tunneled credential endpoint. **Remote direct** never receives
+  the local key; that host uses its own configured credentials.
 - Browser requests use DSH Connection's authenticated `/api` Fetch route. Tokens/credentials are stored
   in `0600` files and never returned to the browser.
 - File-tree, preview, directory-picker, and terminal traffic use the remote agent API inside the
@@ -409,9 +408,7 @@ The common settings, as a profile override:
     # Remote-visible proxy for npm and DSH downloads. Empty means inspect the remote login shell.
     remoteInstallProxy: ''
     remoteStart: systemd          # systemd | nohup | none
-    # Direct key mode (default): copy the resolved key to the remote service env.
-    credentialProxy: false
-    remoteModelBaseUrl: https://api.deepseek.com/anthropic
+    # Model source is chosen per host; unchosen hosts use the local proxy.
     credentialProxyUpstream: https://api.deepseek.com/anthropic
 
     mirrorRemote: true
@@ -566,6 +563,7 @@ page so the repository needs only one place to look.
 - [Mirror pending reads in one snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md) — approved design for merging pending input into the poll snapshot, keeping explicit reads under `PollGate`, and looking hosts up by id
 - [Slower polling while SSE is healthy](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md) — approved design for reconciliation-cadence polling with fast fallback on stream failure, and one shared heartbeat ticker per remote service
 - [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
+- [Model credentials as two per-host modes](docs/specs/2026-12-26-simplify-model-credential-modes.md) — approved design for removing the `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys, dropping local-key copying, and defaulting unchosen hosts to the local proxy in code
 
 ## Packages
 

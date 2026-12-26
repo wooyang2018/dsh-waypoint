@@ -53,7 +53,7 @@ node scripts/dev/install-local.mjs
 
 首次连接会慢一些：插件要在远端装好 agent 和 `dsh`、起一个远端 `dsh web`、再打开隧道。几分钟是正常的；卡在 **Installing** 超过这个量级就按下面的表排查。
 
-**这件事会把什么写到远端**：在远端账户的 npm 全局前缀下安装 `pnpm` 和 `@deepseek-ai/dsh`，在远端 `web` profile 里加一个 agent，并（默认的**远端直连**模式下）把本机解析到的模型 key 复制进远端 `dsh web` 的环境。想只用**本地代理**把 key 留在本机，就在卡片的 **Model source**（模型来源）上切换——切换会重启远端 DSH，卡片会先确认一次。
+**这件事会把什么写到远端**：在远端账户的 npm 全局前缀下安装 `pnpm` 和 `@deepseek-ai/dsh`，在远端 `web` profile 里加一个 agent。模型凭据默认走**本地代理**，本机 key 不写进远端；如果那台主机使用自己的凭据，就在卡片的 **Model source**（模型来源）上切到**远端直连**——切换会重启远端 DSH，卡片会先确认一次。
 
 **不想让插件以后自动改动这台机器**：把卡片上的 **Auto-deploy** 关掉。之后连接不再重装 agent、不再重写模型环境，这台主机就交给你手工维护。
 

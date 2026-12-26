@@ -101,16 +101,16 @@ describe('restart remote DSH', () => {
   })
 
   it('re-publishes the model environment the restarting process reads at startup', async () => {
-    // Both variables and the provider overlay are read only when the process
-    // starts. A restart that dropped them would bring the host back healthy and
-    // unable to answer a single prompt, which is a worse failure than the one it
-    // replaced.
+    // The proxy environment is read only when the process starts. A restart that
+    // dropped it would bring the host back healthy and unable to answer a single
+    // prompt, which is a worse failure than the one it replaced.
     const { service, host, calls } = await fixture()
     try {
       await assert.rejects(service.restart(host.id))
       const restart = calls[0]?.options ?? {}
-      assert.equal(restart.modelBaseUrl, 'https://api.deepseek.com/anthropic')
-      assert.equal(restart.modelApiKey, 'sk-local-test')
+      assert.equal(restart.modelBaseUrl, 'http://127.0.0.1:47821')
+      assert.equal(typeof restart.modelApiKey, 'string')
+      assert.notEqual(restart.modelApiKey, 'sk-local-test', 'the remote must never receive the real key')
     } finally {
       await service.dispose()
     }

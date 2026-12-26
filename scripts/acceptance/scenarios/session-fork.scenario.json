@@ -10,8 +10,7 @@
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-acceptance/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-acceptance/global",
-      "remoteStart": "nohup",
-      "copyModelKey": true
+      "remoteStart": "nohup"
     },
     "fault": true
   },

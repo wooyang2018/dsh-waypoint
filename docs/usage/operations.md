@@ -214,15 +214,16 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 ## 7. 模型的凭据落点
 
-来源是**按主机**选的，在主机卡片上的 **Model source**（**模型来源**）里。折叠的行把实时结果写成 **Local proxy**、**Remote direct** 或 **Remote default**。`credentialProxy` 只是对从未选过的主机生效的 profile 级种子。
+来源是**按主机**选的，在主机卡片上的 **Model source**（**模型来源**）里，只有两种模式：
+**Local proxy**（本地代理）与 **Remote direct**（远端直连）。从未选过来源的主机默认走本地代理
+（代码常量 `DEFAULT_MODEL_SOURCE`）。折叠的行按运行中的 `modelProxy` 标志写 **Local proxy**
+或 **Remote direct**。
 
 直连模式（**Remote direct**）：
 
-- 本地插件从本地 DSH 凭据存储解析 `DEEPSEEK_API_KEY`；
-- provision 把 `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic` 与真 key 写进远端 `dsh web` 的 systemd/nohup 环境；
-- 远端 DSH 直接调 DeepSeek；key 存在于远端主机上。
-
-只在对端的远端账户可信时用直连。没有显式选择的主机继承 `credentialProxy: false` / `copyModelKey: true`，那会 seed 成直连。
+- 远端 DSH 只使用它自己配置的模型凭据；
+- 插件不向远端写入 `DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY`，也不发布 provider overlay；
+- 从本地代理切到直连时，重启会以无模型环境重写远端 unit/nohup，清掉插件之前写入的值。
 
 代理模式（**Local proxy**）：
 
@@ -234,9 +235,11 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。字段是必需的；空数组表示当前没有可比较的已发布路由。
 
-切换主机的来源会重启它的远端 DSH，所以卡片在应用前问一次。代理是一个校验按主机令牌的 loopback 服务器，所以几台主机可以共享它而各自保持自己的来源；直连主机从不收到代理令牌，代理主机从不收到 key。如果本地解析不到任何 key，插件仍会连接，行上写 **Remote default**：请配置远端凭据，或手动把一个 key 拷进远端环境。
+切换主机的来源会重启它的远端 DSH，所以卡片在应用前问一次。代理是一个校验按主机令牌的 loopback 服务器，所以几台主机可以共享它而各自保持自己的来源；直连主机从不收到代理令牌，直连主机也从不收到本地 key。如果本地解析不到任何 key，选择本地代理的主机连接会报错并提示配置本机 `DEEPSEEK_API_KEY` 或切换到远端直连。
 
-设置页“安全能力”中的“允许向远端提供本地模型凭据”控制直连复制和本地代理这两条路径。关闭时会停止本地代理、断开使用代理的主机，并对当前连接中由插件写入本地 key 的直连主机重启远端以重写环境；已断开主机上先前留下的远端环境不会自动清理，需要在重新连接时确认或手动重装。随后远端只能使用自己的模型凭据。
+设置页“安全能力”中的“允许通过本地代理提供模型凭据”只控制本地代理。关闭时会停止本地代理、断开使用代理的主机；直连主机不受影响，所有主机随后只能使用自己的模型凭据。
+
+如果远端此前由旧版本插件写入过本地 key，切到远端直连或重装/重写远端服务会清掉插件写入的模型环境；也可以手动重装远端 agent 确保环境已清理。
 
 键名、默认值与"什么时候该改"见 [configuration.md](configuration.md)；钥匙放在哪台机器上的取舍见 [security.md](security.md)。
 

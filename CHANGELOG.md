@@ -13,6 +13,13 @@
 
 ### Changed
 
+- **Model credentials are two per-host modes, with no profile-level seed.** Hosts that never chose a
+  source now use the hardcoded `DEFAULT_MODEL_SOURCE = 'proxy'` (local proxy), so `DEEPSEEK_API_KEY`
+  stays on this machine by default; configuring a local key is required before a local-proxy host
+  connects. **Remote direct** now means only the remote host's own credentials: the plugin no longer
+  copies the local key into the remote service environment or publishes a provider overlay for it.
+  The `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys are removed and rejected
+  by `resolveConfig`; hosts that explicitly chose a source keep it.
 - **Manual "Sync to this machine" now rebuilds every kept workspace from the remote.** It asks for
   confirmation, then runs **Restore mirror** for every workspace that is not removed locally or hidden,
   discarding unsent drafts and local view state. It reports rebuilt workspaces and Sessions instead of

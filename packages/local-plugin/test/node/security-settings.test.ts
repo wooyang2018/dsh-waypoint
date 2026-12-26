@@ -20,21 +20,21 @@ describe('security capability settings', () => {
       allowRemoteTerminal: true,
       allowLocalModelCredentials: true,
     })
-    const state = resolveSecurityState(SECURITY_SETTINGS_DEFAULT, { portForwarding: true, copyModelKey: true })
+    const state = resolveSecurityState(SECURITY_SETTINGS_DEFAULT, { portForwarding: true })
     assert.deepEqual(state.effective, {
       allowPortForwarding: true,
       allowRemoteTerminal: true,
       allowLocalModelCredentials: true,
     })
-    assert.deepEqual(state.locked, { allowPortForwarding: false, allowLocalModelKeyCopy: false })
+    assert.deepEqual(state.locked, { allowPortForwarding: false })
   })
 
   it('lets profile configuration narrow a switch without being overridden from Settings', () => {
-    const state = resolveSecurityState(SECURITY_SETTINGS_DEFAULT, { portForwarding: false, copyModelKey: false })
+    const state = resolveSecurityState(SECURITY_SETTINGS_DEFAULT, { portForwarding: false })
     assert.equal(state.effective.allowPortForwarding, false)
     assert.equal(state.locked.allowPortForwarding, true)
     assert.equal(state.effective.allowLocalModelCredentials, true)
-    assert.equal(state.locked.allowLocalModelKeyCopy, true)
+    assert.deepEqual(state.locked, { allowPortForwarding: true })
   })
 
   it('falls back field by field on malformed security preferences', () => {

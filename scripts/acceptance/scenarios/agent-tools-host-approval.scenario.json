@@ -11,8 +11,7 @@
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-agent-tools-approval/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-agent-tools-approval/global",
-      "remoteStart": "nohup",
-      "credentialProxy": false
+      "remoteStart": "nohup"
     }
   },
   "steps": [

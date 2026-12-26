@@ -4,26 +4,22 @@
   "requires": {
     "agent": false,
     "driver": "ui",
-    "scriptedModel": true,
     "pluginConfig": {
       "mirrorRemote": false,
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-question/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-question/global",
-      "remoteStart": "nohup",
-      "copyModelKey": true,
-      "credentialProxy": false,
-      "remoteModelBaseUrl": "http://127.0.0.1:27931"
-    }
+      "remoteStart": "nohup"
+    },
+    "localScriptedModel": true
   },
   "steps": [
     {
       "verb": "env.certify"
     },
     {
-      "verb": "model.start-scripted",
+      "verb": "model.start-local-scripted",
       "args": {
-        "port": 27931,
         "anchor": "WP-QUESTION-CARD",
         "title": "Question card",
         "reply": "WP-QUESTION-ANSWERED",
@@ -52,10 +48,7 @@
       },
       "expect": {
         "ready": true,
-        "pid": {
-          "min": 1
-        },
-        "port": 27931
+        "toolCalls": 1
       }
     },
     {
@@ -247,18 +240,12 @@
       }
     },
     {
-      "verb": "model.scripted-requests",
+      "verb": "model.local-scripted-requests",
       "expect": {
         "mainRequests": 2,
         "toolResultRequests": 1,
         "toolResultErrors": 0,
         "unknownRequests": 0
-      }
-    },
-    {
-      "verb": "model.stop-scripted",
-      "expect": {
-        "stopped": true
       }
     }
   ]

@@ -623,13 +623,20 @@ try {
   host = driver === 'agent'
     ? undefined
     : driver === 'desktop'
-      ? await startDesktop({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
+      ? await startDesktop({
+          target,
+          pluginSpec: artifactSnapshot,
+          pluginConfig: requirements.pluginConfig,
+          addHost,
+          hostModelSource: requirements.localScriptedModel === true ? 'proxy' : 'direct',
+        })
       : await startHost({
           target,
           pluginSpec: artifactSnapshot,
           pluginConfig: requirements.pluginConfig,
           ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
           addHost,
+          hostModelSource: requirements.localScriptedModel === true ? 'proxy' : 'direct',
           fixtureModel: requirements.scriptedModel === true || requirements.localScriptedModel === true,
           ...requirements.localScriptedModel === true ? { localScriptedModel: true } : {},
         })

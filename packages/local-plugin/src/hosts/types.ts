@@ -21,6 +21,14 @@ import type { HostDetail, UiText } from '../messages.ts'
 export type ModelSource = 'proxy' | 'direct'
 
 /**
+ * Model credential source for a host that never chose one.
+ *
+ * The profile has no seed for this: the default is a code constant, so a host
+ * behaves the same regardless of which profile it was added from.
+ */
+export const DEFAULT_MODEL_SOURCE: ModelSource = 'proxy'
+
+/**
  * Every lifecycle phase, as a value.
  *
  * The union is derived from this list so a test can iterate it: `phase.*` locale
@@ -65,12 +73,7 @@ export interface HostRecord {
   readonly token: string | null
   /** Per-host placeholder accepted by the local credential proxy. Secret. */
   readonly proxyToken?: string | null
-  /**
-   * Explicit model-credential source for this host.
-   *
-   * Absent means "follow the profile default", so a record that never chose one
-   * behaves as the profile does.
-   */
+  /** Explicit model-credential source for this host; absent uses {@link DEFAULT_MODEL_SOURCE}. */
   readonly modelSource?: ModelSource | null
   /**
    * Whether this host may be installed and updated by this plugin.
@@ -178,8 +181,6 @@ export interface HostRuntime {
   readonly agentOutdated: boolean
   /** Whether the local model credential proxy is active for this host. */
   readonly modelProxy: boolean
-  /** Whether the resolved local model key was copied into the remote environment. */
-  readonly modelDirect: boolean
   /** Set when the remote DSH runtime is older than the local one. */
   readonly dshUpdate: DshUpdate | null
   /** Set while an automatic reconnect is scheduled. */
@@ -234,8 +235,8 @@ export interface HostView extends HostRuntime {
   /**
    * Effective credential source for this host.
    *
-   * Resolves the host's explicit choice against the profile default, so the
-   * Settings page renders one value without knowing the fallback rules.
+   * Resolves the host's explicit choice against the code default, so the
+   * Settings page renders one value without knowing the fallback rule.
    */
   readonly modelSource: ModelSource
   /**
@@ -262,6 +263,8 @@ export interface AddHostInput {
   readonly token?: string
   readonly remoteAgentPort?: number
   readonly autoConnect?: boolean
+  /** Initial credential source; omitted leaves the host on {@link DEFAULT_MODEL_SOURCE}. */
+  readonly modelSource?: ModelSource
 }
 
 /** One host found in the local SSH client configuration. */
@@ -345,7 +348,6 @@ export function idleRuntime(): HostRuntime {
     errorUi: null,
     agentOutdated: false,
     modelProxy: false,
-    modelDirect: false,
     dshUpdate: null,
     retry: null,
     forwards: [],
@@ -359,13 +361,11 @@ export function idleRuntime(): HostRuntime {
  *
  * @param record - durable host record.
  * @param runtime - live lifecycle state.
- * @param defaultSource - profile default credential source.
  * @param defaultAutoProvision - profile default for installing this host.
  */
 export function toHostView(
   record: HostRecord,
   runtime: HostRuntime,
-  defaultSource: ModelSource,
   defaultAutoProvision = true,
 ): HostView {
   // The runtime half is one spread, not fifteen lines: the interface above is
@@ -381,7 +381,7 @@ export function toHostView(
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     hasToken: record.token !== null,
-    modelSource: record.modelSource ?? defaultSource,
+    modelSource: record.modelSource ?? DEFAULT_MODEL_SOURCE,
     autoProvision: record.autoProvision ?? defaultAutoProvision,
     ...record.publishedPorts === undefined ? {} : { publishedPorts: record.publishedPorts },
   }

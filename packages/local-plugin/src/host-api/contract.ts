@@ -450,6 +450,7 @@ export interface HostApiPayloads {
     token?: string
     remoteAgentPort?: number
     autoConnect?: boolean
+    modelSource?: 'proxy' | 'direct'
   }
   'host/remove': { hostId: string }
   'host/connect': { hostId: string }

@@ -303,7 +303,12 @@ cleanup.push(async () => {
   cleanup.push(() => service.dispose())
   await service.start()
 
-  const added = await service.add({ sshTarget: target!, label: 'e2e-forward', autoConnect: false })
+  const added = await service.add({
+    sshTarget: target!,
+    label: 'e2e-forward',
+    autoConnect: false,
+    modelSource: 'direct',
+  })
   const host = await service.connect(added.id)
   check('host connected so a forward can be requested', host.phase === 'connected', host.error ?? host.phase)
 

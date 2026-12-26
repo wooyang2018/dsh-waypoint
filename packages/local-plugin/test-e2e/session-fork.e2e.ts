@@ -150,12 +150,9 @@ async function main(): Promise<void> {
     autoProvision: true,
     reconnect: false,
     connectTimeoutMs: 20_000,
-    // The single prompt runs on the throwaway DSH home, so its model key is
-    // written into that home's environment and dies with it. `copyModelKey`
-    // never reaches the user's own profile, and `remoteDshHome` below is the
+    // The single prompt runs on the throwaway DSH home through the local model
+    // proxy: the key stays in this process, and `remoteDshHome` below is the
     // `/tmp` directory this run deletes.
-    credentialProxy: false,
-    copyModelKey: true,
     // The documented isolated variant: a throwaway global npm prefix and DSH home
     // under /tmp, started with nohup. A host the desktop app manages must not be
     // touched — the app re-pushes its own agent on every connection.

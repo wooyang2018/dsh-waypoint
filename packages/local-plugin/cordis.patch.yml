@@ -40,12 +40,8 @@
         remoteInstallProxy: ''
         remoteInstallNoProxy: 127.0.0.1,localhost
 
-        # Default: copy the locally resolved key into the remote service env.
-        credentialProxy: false
-        copyModelKey: true
-        remoteModelBaseUrl: https://api.deepseek.com/anthropic
-
-        # Optional: keep the key local and proxy through a reverse SSH tunnel.
+        # Model source is chosen per host; hosts that never chose use the local
+        # proxy by default. These tune the proxy path only.
         credentialProxyUpstream: https://api.deepseek.com/anthropic
         credentialProxyRemotePort: 47821
         modelCredentialRef: DEEPSEEK_API_KEY

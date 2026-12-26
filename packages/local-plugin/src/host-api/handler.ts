@@ -193,6 +193,10 @@ const HANDLERS: EndpointHandlers = {
   },
   'host/add': ({ service, payload }) => {
     const body = requireRecord(payload)
+    const modelSource = body.modelSource
+    if (modelSource !== undefined && modelSource !== 'proxy' && modelSource !== 'direct') {
+      throw new LocalError('request/invalid', 'modelSource must be "proxy" or "direct"')
+    }
     return service.add({
       sshTarget: requireStringField(body, 'sshTarget'),
       ...optionalTrimmedField(body, 'label') === undefined ? {} : { label: optionalTrimmedField(body, 'label') },
@@ -203,6 +207,7 @@ const HANDLERS: EndpointHandlers = {
       ...optionalBooleanField(body, 'autoConnect') === undefined
         ? {}
         : { autoConnect: optionalBooleanField(body, 'autoConnect') },
+      ...modelSource === undefined ? {} : { modelSource },
     })
   },
   'host/remove': async ({ service, payload }) => {

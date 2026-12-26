@@ -364,7 +364,6 @@ const CONNECTED_HOST: Omit<HostView, keyof HostChoice> = {
   errorUi: null,
   agentOutdated: false,
   modelProxy: false,
-  modelDirect: false,
   dshUpdate: null,
   retry: null,
   forwards: [],

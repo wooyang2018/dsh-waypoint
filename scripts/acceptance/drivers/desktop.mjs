@@ -265,6 +265,7 @@ async function waitForPluginRoute(page, logPath) {
  * @param {boolean} [options.addHost] Add and connect the host (default true).
  * @param {Record<string, unknown>} [options.pluginConfig] Extra plugin config keys,
  *   merged over the same defaults the web carrier uses.
+ * @param {'direct' | 'proxy'} [options.hostModelSource] Credential source written on the added host.
  * @returns {Promise<StartedDesktop>} The started application.
  */
 export async function startDesktop(options) {
@@ -350,7 +351,12 @@ export async function startDesktop(options) {
     // answer before handing the page to anything that calls it.
     await waitForPluginRoute(attached.page, logPath)
     if (options.addHost !== false) {
-      await addAndWaitConnected(attached.page, destination, initialConnectTimeoutMs(options.pluginConfig))
+      await addAndWaitConnected(
+        attached.page,
+        destination,
+        initialConnectTimeoutMs(options.pluginConfig),
+        options.hostModelSource ?? 'direct',
+      )
     }
 
     /**

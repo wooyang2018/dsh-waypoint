@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { resolveConfig } from '../../src/config.ts'
-import { idleRuntime, toHostView, type HostRecord } from '../../src/hosts/types.ts'
+import { DEFAULT_MODEL_SOURCE, idleRuntime, toHostView, type HostRecord } from '../../src/hosts/types.ts'
 import { isHostRecord } from '../../src/hosts/store.ts'
 
 function record(overrides: Partial<HostRecord> = {}): HostRecord {
@@ -21,19 +20,15 @@ function record(overrides: Partial<HostRecord> = {}): HostRecord {
 }
 
 describe('model credential source', () => {
-  it('uses the profile default when a record never chose', () => {
-    // Records written before the field existed must keep the old behaviour.
-    assert.equal(toHostView(record(), idleRuntime(), 'proxy').modelSource, 'proxy')
-    assert.equal(toHostView(record(), idleRuntime(), 'direct').modelSource, 'direct')
+  it('uses the hardcoded proxy default when a record never chose', () => {
+    assert.equal(DEFAULT_MODEL_SOURCE, 'proxy')
+    assert.equal(toHostView(record(), idleRuntime()).modelSource, 'proxy')
+    assert.equal(toHostView(record({ modelSource: null }), idleRuntime()).modelSource, 'proxy')
   })
 
-  it('lets an explicit host choice win over the profile default', () => {
-    assert.equal(toHostView(record({ modelSource: 'proxy' }), idleRuntime(), 'direct').modelSource, 'proxy')
-    assert.equal(toHostView(record({ modelSource: 'direct' }), idleRuntime(), 'proxy').modelSource, 'direct')
-  })
-
-  it('treats an explicit null as "follow the default"', () => {
-    assert.equal(toHostView(record({ modelSource: null }), idleRuntime(), 'proxy').modelSource, 'proxy')
+  it('keeps an explicit host choice over the hardcoded default', () => {
+    assert.equal(toHostView(record({ modelSource: 'proxy' }), idleRuntime()).modelSource, 'proxy')
+    assert.equal(toHostView(record({ modelSource: 'direct' }), idleRuntime()).modelSource, 'direct')
   })
 
   it('round-trips a chosen source through the registry validator', () => {
@@ -44,13 +39,5 @@ describe('model credential source', () => {
     assert.equal(isHostRecord(record({ modelSource: null })), true)
     // A hand-edited registry must not introduce a third state.
     assert.equal(isHostRecord({ ...record(), modelSource: 'bogus' }), false)
-  })
-
-  it('derives the profile default from credentialProxy', () => {
-    // credentialProxy remains the default for hosts that never chose.
-    const proxied = resolveConfig({ credentialProxy: true })
-    const direct = resolveConfig({ credentialProxy: false })
-    assert.equal(proxied.credentialProxy, true)
-    assert.equal(direct.credentialProxy, false)
   })
 })

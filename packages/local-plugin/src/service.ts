@@ -116,6 +116,7 @@ import { hostIdFor } from './hosts/id.ts'
 import { singleFlight } from './mirror/inflight.ts'
 import { HostStore, duplicateHostProblem } from './hosts/store.ts'
 import {
+  DEFAULT_MODEL_SOURCE,
   idleRuntime,
   idleForward,
   listeningForward,
@@ -467,8 +468,6 @@ export class RemoteHostsService {
   readonly #discoverAgent: typeof discoverAgent
   #proxy: ModelCredentialProxy | undefined
   #proxyAddress: CredentialProxyAddress | undefined
-  #directModel: { readonly baseUrl: string; readonly apiKey: string } | undefined
-  #directModelAttempted = false
   readonly #modelReconciled = new Set<string>()
   /** Hosts already asked to replace a mismatched agent during this connect cycle. */
   readonly #agentReconciled = new Set<string>()
@@ -658,7 +657,6 @@ export class RemoteHostsService {
   securityState(): SecurityState {
     return resolveSecurityState(this.#security, {
       portForwarding: this.config.portForwarding,
-      copyModelKey: this.config.copyModelKey,
     })
   }
 
@@ -751,8 +749,6 @@ export class RemoteHostsService {
     await this.#proxy?.stop()
     this.#proxy = undefined
     this.#proxyAddress = undefined
-    this.#directModel = undefined
-    this.#directModelAttempted = false
     for (const id of [...this.#records.keys()]) {
       const runtime = this.#runtimeFor(id)
       if (runtime.phase !== 'connected') continue
@@ -761,12 +757,6 @@ export class RemoteHostsService {
         // of silently rewriting the host to a different model source.
         await this.disconnect(id).catch(error => {
           this.ctx.logger.warn('dsh-waypoint: could not disconnect proxy host %s after disabling local credentials: %s', id, String(error))
-        })
-      } else if (runtime.modelDirect) {
-        // The plugin wrote the local key into this host's unit/environment.
-        // Rewrite that environment without a local credential and reconnect.
-        await this.#applyModelEnvironment(id).catch(error => {
-          this.ctx.logger.warn('dsh-waypoint: could not remove local model credentials from %s: %s', id, String(error))
         })
       }
     }
@@ -808,7 +798,6 @@ export class RemoteHostsService {
     return toHostView(
       record,
       this.#runtime.get(id) ?? idleRuntime(),
-      this.#defaultModelSource(),
       this.config.autoProvision,
     )
   }
@@ -823,15 +812,9 @@ export class RemoteHostsService {
     return this.#records.has(id) ? this.view(id) : undefined
   }
 
-  /** Profile-wide default used by records that never chose explicitly. */
-  #defaultModelSource(): ModelSource {
-    if (!this.securityState().effective.allowLocalModelCredentials) return 'direct'
-    return this.config.credentialProxy ? 'proxy' : 'direct'
-  }
-
   /** Effective credential source for one host. */
   #modelSourceFor(record: HostRecord): ModelSource {
-    return record.modelSource ?? this.#defaultModelSource()
+    return record.modelSource ?? DEFAULT_MODEL_SOURCE
   }
 
   /**
@@ -885,6 +868,7 @@ export class RemoteHostsService {
       sshPort: target.port,
       remoteAgentPort: input.remoteAgentPort ?? null,
       token: input.token === undefined || input.token.trim() === '' ? null : input.token.trim(),
+      ...input.modelSource === undefined ? {} : { modelSource: input.modelSource },
       autoConnect: input.autoConnect ?? true,
       createdAt: now,
       updatedAt: now,
@@ -960,6 +944,7 @@ export class RemoteHostsService {
       errorCode: null,
       errorUi: null,
       agentOutdated: false,
+      modelProxy: false,
       connectedAt: null,
       // Both of these describe work that was in flight or scheduled. A
       // disconnected host has neither, and leaving them set is visible: the card
@@ -1012,17 +997,16 @@ export class RemoteHostsService {
     this.#attempts.delete(id)
     this.#clearProbe(id)
     await this.#stopTransport(id)
-    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    const { proxy, proxyToken } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
       ...idleRuntime(),
       phase: 'installing',
       modelProxy: proxy !== undefined,
-      modelDirect: direct !== undefined,
       detail: 'preparing',
     })
     try {
       await this.#provisioner.ensureInstalled(target, {
-        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
@@ -1118,17 +1102,16 @@ export class RemoteHostsService {
     this.#manualDisconnect.delete(id)
     this.#clearReconnect(id)
     await this.#stopTransport(id)
-    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    const { proxy, proxyToken } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
       ...idleRuntime(),
       phase: 'connecting',
       modelProxy: proxy !== undefined,
-      modelDirect: direct !== undefined,
       detail: 'reconcilingModel',
     })
     try {
       await this.#provisioner.restartRemote(target, {
-        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
@@ -1169,14 +1152,13 @@ export class RemoteHostsService {
       const record = this.#requireRecord(id)
       const target = parseSshTarget(record.sshTarget)
       await this.#stopTransport(id)
-      const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+      const { proxy, proxyToken } = await this.#modelPathFor(record)
       this.#setRuntime(id, {
         ...this.#runtimeFor(id),
         modelProxy: proxy !== undefined,
-        modelDirect: direct !== undefined,
       })
       await this.#provisioner.ensureInstalled(target, {
-        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken),
         dshVersion: localVersion,
         upgrade: true,
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
@@ -1358,15 +1340,14 @@ export class RemoteHostsService {
       retry: null,
     })
     await this.#stopTransport(id)
-    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    const { proxy, proxyToken } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       modelProxy: proxy !== undefined,
-      modelDirect: direct !== undefined,
     })
     try {
       await this.#provisioner.restartRemote(target, {
-        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
@@ -2802,8 +2783,6 @@ export class RemoteHostsService {
     await this.#proxy?.stop()
     this.#proxy = undefined
     this.#proxyAddress = undefined
-    this.#directModel = undefined
-    this.#directModelAttempted = false
     this.#records.clear()
     this.#runtime.clear()
     this.#connectPromises.clear()
@@ -2822,20 +2801,19 @@ export class RemoteHostsService {
     })
 
     const target = parseSshTarget(record.sshTarget)
-    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    const { proxy, proxyToken } = await this.#modelPathFor(record)
     // A dispose can land in any of these awaits. Each one is a checkpoint:
     // nothing below may write into tables that dispose has already cleared.
     this.#assertAlive()
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       modelProxy: proxy !== undefined,
-      modelDirect: direct !== undefined,
     })
     const reverseForward = proxy === undefined
       ? undefined
       : { remotePort: this.config.credentialProxyRemotePort, localPort: proxy.port }
 
-    const { remotePort, token } = await this.#resolveAgentEndpoint(id, record, target, { proxy, proxyToken, direct })
+    const { remotePort, token } = await this.#resolveAgentEndpoint(id, record, target, { proxy, proxyToken })
     // Provisioning can run for minutes, which is the longest window a dispose
     // has to land in.
     this.#assertAlive()
@@ -2866,10 +2844,10 @@ export class RemoteHostsService {
       })
       this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'checkingAgent' })
       const health = await client.health()
-      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, direct, tunnel) === 'restarted') {
+      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, tunnel) === 'restarted') {
         return this.#doConnect(id)
       }
-      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, direct, tunnel) === 'restarted') {
+      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, tunnel) === 'restarted') {
         return this.#doConnect(id)
       }
       // The child is running and the agent answered: from here the resources are
@@ -2931,10 +2909,9 @@ export class RemoteHostsService {
     model: {
       readonly proxy: CredentialProxyAddress | undefined
       readonly proxyToken: string | undefined
-      readonly direct: { readonly baseUrl: string, readonly apiKey: string } | undefined
     },
   ): Promise<{ remotePort: number, token: string }> {
-    const { proxy, proxyToken, direct } = model
+    const { proxy, proxyToken } = model
     let discovery: DiscoveryResult
     try {
       discovery = await this.#discover(target)
@@ -3008,7 +2985,7 @@ export class RemoteHostsService {
         })
         try {
           await this.#provisioner.ensureInstalled(target, {
-            ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+            ...await this.#modelProvisionOptions(id, proxy, proxyToken),
             onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
           })
           this.#setInstallBlocked(id, undefined)
@@ -3055,7 +3032,7 @@ export class RemoteHostsService {
         })
         try {
           await this.#provisioner.restartRemote(target, {
-            ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+            ...await this.#modelProvisionOptions(id, proxy, proxyToken),
             onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
           })
           this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'readingState' })
@@ -3146,7 +3123,6 @@ export class RemoteHostsService {
     health: { readonly agentVersion?: string; readonly capabilities?: readonly string[] },
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
-    direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
     tunnel: Tunnel,
   ): Promise<ReconcileResult> {
     const expected = bundledAgentVersion()
@@ -3169,7 +3145,7 @@ export class RemoteHostsService {
     await tunnel.stop()
     try {
       await this.#provisioner.ensureInstalled(target, {
-        ...this.#modelEnvironment(proxy, proxyToken, direct),
+        ...this.#modelEnvironment(proxy, proxyToken),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
@@ -3190,18 +3166,16 @@ export class RemoteHostsService {
     },
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
-    direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
     tunnel: Tunnel,
   ): Promise<ReconcileResult> {
-    const desired = proxy === undefined
-      ? direct?.baseUrl
-      : `http://127.0.0.1:${this.config.credentialProxyRemotePort}`
-    if (desired === undefined) return 'ready'
+    // A direct host keeps the remote's own credentials; only a proxy host has
+    // an environment this plugin owns and reconciles.
+    if (proxy === undefined) return 'ready'
+    const desired = `http://127.0.0.1:${this.config.credentialProxyRemotePort}`
     const current = health.modelBaseUrl?.replace(/\/+$/u, '') ?? null
-    const expectedKey = proxy === undefined ? direct?.apiKey : proxyToken
     const envMatches = current === desired.replace(/\/+$/u, '')
-      && expectedKey !== undefined
-      && health.modelKeyFingerprint === fingerprintKey(expectedKey)
+      && proxyToken !== undefined
+      && health.modelKeyFingerprint === fingerprintKey(proxyToken)
     // The overlay is the other half: a host whose environment matches but whose
     // provider list does not is exactly the state a refused or ignored
     // `--patch` leaves behind. An empty or absent report means "not reported",
@@ -3237,7 +3211,7 @@ export class RemoteHostsService {
       // The overlay and the environment are all that changed, and both are read
       // at startup: a restart applies them without touching the install.
       await this.#provisioner.restartRemote(target, {
-        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
@@ -3282,21 +3256,19 @@ export class RemoteHostsService {
    * Resolve the credential path for one host.
    *
    * The proxy is a single loopback server that validates a per-host token, so
-   * several hosts can share it while each one chooses its own source. `direct`
-   * is only produced when the host asks for it, which is what keeps a `proxy`
-   * host from ever receiving the local key.
+   * several hosts can share it while each one chooses its own source. A
+   * `direct` host gets no local credential and no proxy token here.
    */
   async #modelPathFor(
     record: HostRecord,
   ): Promise<{
     proxy: CredentialProxyAddress | undefined
     proxyToken: string | undefined
-    direct: { readonly baseUrl: string; readonly apiKey: string } | undefined
   }> {
     if (!this.securityState().effective.allowLocalModelCredentials) {
-      // Neither path may copy a key or keep a reverse tunnel while disabled.
+      // No local credential may leave this machine while disabled.
       // The remote keeps whatever credentials it owns.
-      return { proxy: undefined, proxyToken: undefined, direct: undefined }
+      return { proxy: undefined, proxyToken: undefined }
     }
     const source = this.#modelSourceFor(record)
     if (source === 'proxy') {
@@ -3306,18 +3278,17 @@ export class RemoteHostsService {
           ui: { key: 'error.modelKeyMissing' },
         })
       }
-      return { proxy, proxyToken: await this.#ensureProxyToken(record.id), direct: undefined }
+      return { proxy, proxyToken: await this.#ensureProxyToken(record.id) }
     }
-    return { proxy: undefined, proxyToken: undefined, direct: await this.#ensureDirectModel() }
+    return { proxy: undefined, proxyToken: undefined }
   }
 
   /**
    * Resolve this machine's model credential, warning where it cannot.
    *
-   * Both credential paths start here — the direct key a host's service receives
-   * and the shared proxy's upstream key — and both read a failure the same way:
-   * say why once, then run without a local key. One copy keeps the two warnings
-   * from drifting apart while they describe the same condition.
+   * The shared proxy's upstream key starts here. A failure is reported once and
+   * treated as no local key, so the host can report the missing credential
+   * instead of crashing the connection with an opaque error.
    */
   async #resolveLocalModelKey(): Promise<string | undefined> {
     let key: string | undefined
@@ -3334,20 +3305,9 @@ export class RemoteHostsService {
     return key
   }
 
-  async #ensureDirectModel(): Promise<{ readonly baseUrl: string; readonly apiKey: string } | undefined> {
-    if (!this.config.copyModelKey) return undefined
-    if (this.#directModelAttempted) return this.#directModel
-    this.#directModelAttempted = true
-    const key = await this.#resolveLocalModelKey()
-    if (key === undefined) return undefined
-    this.#directModel = { baseUrl: this.config.remoteModelBaseUrl, apiKey: key }
-    return this.#directModel
-  }
-
   #modelEnvironment(
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
-    direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
   ): { modelBaseUrl?: string; modelApiKey?: string } {
     if (proxy !== undefined) {
       if (proxyToken === undefined) throw new LocalError('internal', 'credential proxy token is unavailable')
@@ -3356,7 +3316,6 @@ export class RemoteHostsService {
         modelApiKey: proxyToken,
       }
     }
-    if (direct !== undefined) return { modelBaseUrl: direct.baseUrl, modelApiKey: direct.apiKey }
     return {}
   }
 
@@ -3372,7 +3331,6 @@ export class RemoteHostsService {
     id: string,
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
-    direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
   ): Promise<{
     modelBaseUrl?: string
     modelApiKey?: string
@@ -3385,7 +3343,7 @@ export class RemoteHostsService {
       return undefined
     })
     return {
-      ...this.#modelEnvironment(proxy, proxyToken, direct),
+      ...this.#modelEnvironment(proxy, proxyToken),
       ...routes === undefined ? {} : { modelRoutes: routes },
     }
   }
