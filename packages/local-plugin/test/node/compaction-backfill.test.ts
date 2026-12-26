@@ -316,7 +316,11 @@ describe('compaction backfill on the replay path', () => {
         ...TX,
         ...turn(11, 19, 'later'),
       ]))
-      await test.poll(parent.sessionId)
+      // `mirrorMaxEvents` is both the compaction backfill budget and the
+      // per-poll snapshot page size. With a budget of two the poll advances two
+      // events at a time, so drain the log instead of expecting one page to hold
+      // every later event.
+      for (let poll = 0; poll < 6; poll += 1) await test.poll(parent.sessionId)
       assert.deepEqual(test.eventPageCalls, [], 'the over-budget range is never requested')
       const events = local.snapshotEvents()
       assert.deepEqual(checkpointsOf(events), [], 'the checkpoint is dropped')

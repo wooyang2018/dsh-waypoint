@@ -1233,8 +1233,24 @@ export interface RenameSessionResult {
 
 /** Options accepted by `session.snapshot`. */
 export interface SessionSnapshotOptions {
-  /** Number of most-recent events to include. Defaults to 500; capped by the agent. */
+  /**
+   * Maximum number of events in this page. Defaults to 500; capped by the agent.
+   *
+   * Without `from` the page is the newest window. With `from` it is the first
+   * page starting at that sequence number and moving forward.
+   */
   readonly limit?: number
+  /**
+   * First sequence number to include, inclusive.
+   *
+   * Omitted keeps the historical behaviour: the newest page of the log. When
+   * present, the snapshot is the first page at or after this position instead,
+   * so a caller that already consumed everything below it can advance by
+   * polling page by page. `truncated` is true when the first returned event is
+   * later than this position, meaning the requested start is no longer
+   * available on the host.
+   */
+  readonly from?: number
 }
 
 /**

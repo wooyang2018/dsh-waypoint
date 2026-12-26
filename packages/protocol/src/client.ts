@@ -330,9 +330,18 @@ export class RemoteAgentClient {
     return this.#request(AGENT_ROUTES.archivedSessions, isListArchivedSessionsResult)
   }
 
-  /** Read the newest page of a session's event log. */
+  /**
+   * Read a page of a session's event log.
+   *
+   * Without `from` this is the newest window. With `from` it is the first page
+   * starting at that sequence number, which lets a mirror poll only the events
+   * it has not consumed yet.
+   */
   snapshotSession(sessionId: string, options: SessionSnapshotOptions = {}): Promise<SessionSnapshot> {
-    const suffix = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
+    const query: string[] = []
+    if (options.limit !== undefined) query.push(`limit=${encodeURIComponent(String(options.limit))}`)
+    if (options.from !== undefined) query.push(`from=${encodeURIComponent(String(options.from))}`)
+    const suffix = query.length === 0 ? '' : `?${query.join('&')}`
     return this.#request(`${sessionPath(sessionId)}${suffix}`, isSessionSnapshot)
   }
 

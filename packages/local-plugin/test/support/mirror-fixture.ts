@@ -569,6 +569,10 @@ export function harness(
   let capabilities: string[] = [...DEFAULT_CAPABILITIES]
   /** Durable objects the fake remote can serve for reverse synchronization. */
   const remoteAttachments = new Map<string, Buffer>()
+  /** When set, `readAttachment` waits on this before answering. */
+  let attachmentReadGate: Promise<void> | undefined
+  /** Called once the fake host is inside a gated attachment read. */
+  let attachmentReadEntered: (() => void) | undefined
   /** Bytes served without the store's reference check, for a store that skips it. */
   const unverifiedRemoteAttachments = new Map<string, Buffer>()
   /** Requests the mirror made to read a remote attachment. */
@@ -945,6 +949,10 @@ export function harness(
   const workspace: WorkspaceChoice = { workspaceId: 'remote-workspace', path: '/srv/project', title: 'project' }
   let remote: Summary[] = []
   const snapshots = new Map<string, Snapshot>()
+  /** Every snapshot the mirror asked for, including its incremental cursor. */
+  const snapshotCalls: Array<{ sessionId: string; limit: number | undefined; from: number | undefined }> = []
+  /** Emulate an older agent that ignores `from` and answers with the full stored snapshot. */
+  let ignoreSnapshotFrom = false
   /** Events pushed to a live follower, keyed by remote Session id. */
   const liveEvents = new Map<string, RemoteSessionEvent[]>()
   /** One entry per stream this fake host was asked to open, per remote Session. */
@@ -993,16 +1001,29 @@ export function harness(
       sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
       archivedSessionIds: [],
     }),
-    snapshot: async (_hostId: string, sessionId: string): Promise<SessionSnapshot> => {
+    snapshot: async (
+      _hostId: string,
+      sessionId: string,
+      limit?: number,
+      from?: number,
+    ): Promise<SessionSnapshot> => {
       if (failSnapshot !== undefined) throw failSnapshot
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)
-      return {
+      snapshotCalls.push({ sessionId, limit, from })
+      const base: SessionSnapshot = {
         hostId: host.id,
         sessionId,
         workspaceId: null,
         cwd: '/srv/project',
         ...snapshot,
+      }
+      if (from === undefined || ignoreSnapshotFrom) return base
+      const events = snapshot.events.filter(event => event.seq >= from).slice(0, limit ?? 500)
+      return {
+        ...base,
+        events,
+        truncated: events.length > 0 && events[0]!.seq > from,
       }
     },
     async *followApprovals() {},
@@ -1081,6 +1102,10 @@ export function harness(
      */
     agentFor: (_hostId: string) => ({
       async readAttachment(request: { kind: string; ref: Record<string, unknown> }) {
+        if (attachmentReadGate !== undefined) {
+          attachmentReadEntered?.()
+          await attachmentReadGate
+        }
         attachmentReads.push(request)
         const ref = request.ref
         if (request.kind === 'image') {
@@ -1686,6 +1711,20 @@ export function harness(
     },
     /** Stop delaying `promptSession`. */
     releasePromptSession() { promptSessionGate = undefined; promptSessionEntered = undefined },
+    /**
+     * Delay every remote attachment read until the gate resolves.
+     *
+     * A projection holds its mirror's lock across this await, so a case can
+     * observe whether a second step waits for the lock or returns early.
+     * @param gate - promise the fake host waits on.
+     * @param entered - called once the fake host is inside the gated read.
+     */
+    gateAttachmentRead(gate: Promise<void>, entered: () => void) {
+      attachmentReadGate = gate
+      attachmentReadEntered = entered
+    },
+    /** Stop delaying remote attachment reads. */
+    releaseAttachmentRead() { attachmentReadGate = undefined; attachmentReadEntered = undefined },
     adoptWorkspace,
     registry,
     /** Put a workspace row straight into the local registry, as a pre-existing DSH row would be. */
@@ -1707,6 +1746,9 @@ export function harness(
      */
     setRemoteCatalog(next: NonNullable<typeof catalogExtra>) { catalogExtra = next },
     setSnapshot(id: string, snapshot: Snapshot) { snapshots.set(id, snapshot) },
+    snapshotCalls,
+    /** Make the fake host behave like an agent that does not know `from`. */
+    setSnapshotIgnoresFrom(value: boolean) { ignoreSnapshotFrom = value },
     /**
      * Hand one event to a follower connected to that Session's live stream.
      *

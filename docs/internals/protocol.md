@@ -404,10 +404,12 @@ interface SessionSnapshot {
 ```
 
 - `limit` 默认为 agent 的 `defaultSnapshotEvents`（500），且永不超过它的 `maxSnapshotEvents`（2 000）。两者都是配置键，各自以 10 000 为界，所以这里的数字是默认值而不是协议常量。
-- 快照装的是**最新**一页；更早的事件被省略且 `truncated` 为 true。
+- `from`（可选，非负安全整数，按闭区间起点解释）改变取页方向。**不带 `from`** 时，快照装的是**最新**一页，更早的事件被省略且 `truncated` 为 true；`limit` 表示这一页最多包含多少条最新事件。
+- **带 `from`** 时，快照装的是从 `from` 开始向后的最多 `limit` 条事件，按 seq 升序；本页之后还有事件不算截断，下一轮用新的 `from` 接着取。`cursor` 仍是整份日志末尾的下一个序号，不是本页末尾；`truncated` 只在首条返回事件的 seq 大于 `from`（请求起点已不在远端可读窗口内）时为 true。
+- `from` 大于等于日志末尾时返回空 `events`、真实的 `cursor` 与 `truncated=false`；`from` 不是非负安全整数时返回 `request/invalid`。
 - 消息事件在 Host 事件携带时保留 `surfaceOp` 与 `sourceEventSeqs`。原生镜像用这份元数据把远端日志重放进本地 `Session` 而不丢失界面位置。
 - 冷会话经 `sessionPersistence` 读；活会话经它的内存快照读。
-- `cursor` 是下一个序号，不是最后一个事件的序号。
+- `cursor` 是整份远端日志的下一个序号，不是最后一个事件的序号，也不是前向分页模式下的页尾。
 
 快照或流里的每个事件都是这个形状：
 
