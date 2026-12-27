@@ -1,0 +1,313 @@
+/**
+ * Native3 probe for the bounded receipt table under real load.
+ *
+ * Independent from the per-PR suites and runs only against a throwaway
+ * `/tmp/waypoint-pressure-*` home. The receiving host's DSH concurrency is
+ * raised for this profile only by a test-owned provisioner overlay appended to
+ * `--patch`; neither the plugin defaults nor the installer write it. All child
+ * model replies stay open on a loopback scripted endpoint reached through the
+ * plugin's own reverse proxy, so the probe consumes no provider credential.
+ */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+
+import { resolveConfig, type ResolvedConfig } from '../src/config.ts'
+import { RemoteHostsService } from '../src/service.ts'
+import { RemoteProvisioner, findAgentTarball } from '../src/remote/provisioner.ts'
+import type { ParsedSshTarget } from '../src/ssh/target.ts'
+
+const target = process.argv[2]
+if (target === undefined) {
+  console.error('usage: subagent-pressure.e2e.ts <ssh-target>')
+  process.exit(2)
+}
+const sshTarget: string = target
+const ROOT = `/tmp/waypoint-pressure-${String(Date.now())}-${String(process.pid)}`
+const WORKSPACE = `${ROOT}/workspace`
+const COUNT = 256
+const cleanup: (() => Promise<void> | void)[] = []
+let failures = 0
+
+function check(name: string, condition: boolean, detail?: string | null): void {
+  if (condition) {
+    process.stdout.write(`  PASS  ${name}\n`)
+    return
+  }
+  failures += 1
+  process.stdout.write(`  FAIL  ${name}${detail === undefined || detail === null || detail === '' ? '' : ` — ${detail}`}\n`)
+}
+
+function remoteBash(script: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', sshTarget, 'bash -s'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('remote script timed out')) }, 90_000)
+    timer.unref()
+    child.stdout.on('data', chunk => { stdout += String(chunk) })
+    child.stderr.on('data', chunk => { stderr += String(chunk) })
+    child.once('error', error => { clearTimeout(timer); reject(error) })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (code === 0) resolve(stdout)
+      else reject(new Error(`remote script exited ${String(code)}: ${stderr.trim() || stdout.trim()}`))
+    })
+    child.stdin.end(script.replace(/\r\n/gu, '\n'))
+  })
+}
+
+/**
+ * Extend only this run's profile patch list. The ordinary installer receives
+ * the unchanged model environment plus the test's explicit DSH row.
+ */
+class ProbeProvisioner extends RemoteProvisioner {
+  readonly #testRows: readonly Record<string, unknown>[]
+  constructor(config: ResolvedConfig, rows: readonly Record<string, unknown>[]) {
+    super(config, '0.3.0-rc.5', { warn() {} } as never)
+    this.#testRows = rows
+  }
+  #overlay(options: { readonly modelRoutes?: string }): string {
+    let original: unknown[] = []
+    if (options.modelRoutes !== undefined) {
+      const parsed: unknown = JSON.parse(options.modelRoutes)
+      if (!Array.isArray(parsed)) throw new Error('the model overlay was not a patch list')
+      original = parsed
+    }
+    return `${JSON.stringify([...original, ...this.#testRows], null, 2)}\n`
+  }
+  override ensureInstalled(
+    target: ParsedSshTarget,
+    options: Parameters<RemoteProvisioner['ensureInstalled']>[1] = {},
+  ): Promise<void> {
+    return super.ensureInstalled(target, { ...options, modelRoutes: this.#overlay(options) })
+  }
+  override restartRemote(
+    target: ParsedSshTarget,
+    options: Parameters<RemoteProvisioner['restartRemote']>[1] = {},
+  ): Promise<void> {
+    return super.restartRemote(target, { ...options, modelRoutes: this.#overlay(options) })
+  }
+}
+
+interface ScriptedFacts {
+  active: number
+  heldStreams: unknown[]
+  byModel: Record<string, { requests: number, aborted: number, held: number }>
+}
+interface ScriptedEndpoint {
+  port: number
+  arm(config: Record<string, unknown>): void
+  requests(): ScriptedFacts
+  release(): Promise<number>
+  abort(model?: string): number
+  close(): Promise<void>
+}
+
+async function main(): Promise<void> {
+  // The provider refuses new connections after this run's port is released.
+  const { startLocalScriptedModel } = await import('../../../scripts/acceptance/local-scripted-model.mjs' as string) as {
+    startLocalScriptedModel(): Promise<ScriptedEndpoint>
+  }
+  const scripted = await startLocalScriptedModel()
+  cleanup.push(() => scripted.close())
+  // No provider key is passed: the host's model URL points to this test peer
+  // through the local tunnel, authenticated with only the plugin's per-host token.
+  scripted.arm({ anchor: '', title: 'Pressure title', reply: 'WP-PRESSURE-RELEASED', toolCalls: [], hold: true })
+  const port = 48_500 + (process.pid % 700)
+  const stateDir = await mkdtemp(join(tmpdir(), 'dshwp-pressure-e2e-'))
+  cleanup.push(() => rm(stateDir, { recursive: true, force: true }))
+  const config = resolveConfig({
+    stateDir,
+    autoProvision: true,
+    reconnect: false,
+    connectTimeoutMs: 20_000,
+    // This probe measures retention with 256 streams held; it is not a health
+    // check latency test. Keep the supported slow-monitor setting so the
+    // periodic read cannot tear down the fixture during that pressure window.
+    healthIntervalMs: 600_000,
+    provisionTimeoutMs: 600_000,
+    remoteGlobalPrefix: `${ROOT}/global`,
+    remoteDshHome: `${ROOT}/dsh-home`,
+    remoteStart: 'nohup',
+    mirrorLocalProviders: false,
+    credentialProxyUpstream: `http://127.0.0.1:${scripted.port}/v1`,
+    credentialProxyRemotePort: port,
+  })
+  const provisioner = new ProbeProvisioner(config, [
+    { id: 'subagent', config: { maxActiveSubagents: 260, maxDepth: 1 } },
+  ])
+  const service = new RemoteHostsService(
+    { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
+    config,
+    {
+      provisioner,
+      resolveModelKey: async () => 'wp-pressure-scripted-placeholder',
+    },
+  )
+  cleanup.push(() => service.dispose())
+  await remoteBash(`set -e\nmkdir -p ${WORKSPACE}\necho ready`)
+  await service.start()
+  const added = await service.add({ sshTarget, label: 'e2e-pressure', autoConnect: false, modelSource: 'proxy' })
+  const connected = await service.connect(added.id)
+  check('the throwaway host connects before provisioning', connected.phase === 'connected', connected.error)
+  let provisioned = await service.provision(added.id).catch(async (error: unknown) => {
+    process.stdout.write(`  note  first provisioning attempt did not answer: ${String(error)}; retrying connect\n`)
+    await new Promise(resolve => setTimeout(resolve, 3_000))
+    return await service.connect(added.id)
+  })
+  if (provisioned.phase !== 'connected') provisioned = await service.connect(added.id)
+  check('the host is connected with the test profile patch', provisioned.phase === 'connected', provisioned.error)
+  const client = service.agentFor(added.id)
+  const health = await client.health()
+  const expectedVersion = /dsh-waypoint-agent-(.+)\.tgz$/u.exec(findAgentTarball())?.[1]
+  check('the host runs the agent built here', health.agentVersion === expectedVersion, `host=${health.agentVersion} local=${String(expectedVersion)}`)
+  check('the host advertises receipt lifecycle', health.capabilities.includes('subagent.receipt-lifecycle'))
+  const workspaces = await client.listWorkspaces()
+  const workspace = workspaces.find(entry => entry.path === WORKSPACE)
+    ?? await client.createWorkspace({ path: WORKSPACE, title: 'waypoint pressure e2e' })
+  const parent = (await client.createSession({ workspaceId: workspace.workspaceId })).sessionId
+  cleanup.push(async () => { await client.archiveSession(parent).catch(() => {}) })
+  const children: string[] = []
+  try {
+    await fillAndPress(service, scripted, added.id, parent, children)
+  } finally {
+    try {
+      const view = service.view(added.id)
+      process.stdout.write(`  info  host before cleanup: phase=${view.phase} detail=${String(view.detail)} errorCode=${String(view.errorCode)} error=${String(view.error)}\n`)
+    } catch { /* the harness may have removed it already */ }
+    try {
+      const log = await remoteBash(`tail -n 35 ${WORKSPACE}/../dsh-home/waypoint-agent/web.log 2>/dev/null | sed -E 's/token=[A-Za-z0-9_-]+/token=REDACTED/g; s/(Bearer|sk-)[A-Za-z0-9_.-]+/REDACTED/g'`)
+      if (log.trim() !== '') process.stdout.write(`  info  isolated host log tail (redacted):\n${log.split('\n').slice(-30).join('\n')}\n`)
+    } catch { /* the isolated host may have vanished */ }
+    try {
+      const ps = await remoteBash(`ps -eo pid,ppid,rss,stat,args | grep '${ROOT}' | grep -v grep | sed -E 's/token=[A-Za-z0-9_-]+/token=REDACTED/g' | cut -c1-260 || true`)
+      process.stdout.write(`  info  isolated process before cleanup:\n${ps}\n`)
+    } catch { /* diagnostic only */ }
+    // Tear down the owned profile only after its client connections are dropped.
+    // `scripted.close` and `proxy` socket resets release the held model turns;
+    // then the isolated nohup PID is stopped and both temporary directories go.
+    try { await scripted.close() } catch { /* already closed */ }
+    try { await service.remove(added.id) } catch { /* best effort once the run ends */ }
+    try { await service.dispose() } catch { /* may already be disposed */ }
+    try {
+      const state = JSON.parse(await remoteBash(`cat ${config.remoteStateFile} 2>/dev/null || true`)) as { pid?: unknown }
+      if (typeof state.pid === 'number') await remoteBash(`kill -TERM ${String(state.pid)} 2>/dev/null || true; for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 ${String(state.pid)} 2>/dev/null || break; sleep 1; done; kill -KILL ${String(state.pid)} 2>/dev/null || true`)
+    } catch { /* only the PID recorded in this run's isolated state is ever signalled */ }
+    try { await remoteBash(`rm -rf ${ROOT} 2>/dev/null || true`) } catch { /* recorded by the runner if SSH blipped */ }
+  }
+}
+
+async function fillAndPress(
+  service: RemoteHostsService,
+  scripted: ScriptedEndpoint,
+  hostId: string,
+  parent: string,
+  children: string[],
+): Promise<void> {
+  process.stdout.write(`  info  filling ${String(COUNT)} real activations under one parent\n`)
+  const fillStarted = Date.now()
+  // Keep the pressure a retained-working-set test, not a startup burst. Give
+  // DSH's single event loop a bounded batch to publish each child's first
+  // model request before adding the next batch; all earlier requests stay held.
+  const BATCH = 4
+  for (let index = 0; index < COUNT; index += 1) {
+    const started = await service.startRemoteSubagent(hostId, parent, {
+      label: `Pressure ${String(index + 1)}`,
+      provider: 'spawn',
+      delivery: 'caller',
+      prompt: [{ type: 'text', text: `Pressure child ${String(index + 1)} stays on a held scripted response.` }],
+    })
+    children.push(started.childId)
+    if (children.length % BATCH === 0) {
+      const readyDeadline = Date.now() + 30_000
+      let ready = scripted.requests()
+      while (Date.now() < readyDeadline && ready.active < children.length) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        ready = scripted.requests()
+      }
+      if (ready.active < children.length) {
+        process.stdout.write(`  info  batch ${String(children.length)} did not all reach the provider: ${JSON.stringify(ready.byModel)}\n`)
+      }
+    }
+    if ((index + 1) % 32 === 0) process.stdout.write(`  info  started ${String(index + 1)} / ${String(COUNT)} activations\n`)
+  }
+  process.stdout.write(`  info  all starts accepted in ${String(Date.now() - fillStarted)}ms; waiting for held model streams\n`)
+  const deadline = Date.now() + 180_000
+  let facts = scripted.requests()
+  while (Date.now() < deadline && (facts.active < COUNT || facts.heldStreams.length < COUNT)) {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    facts = scripted.requests()
+  }
+  check('all scripted child model replies have reached the provider through the tunnel and remain held',
+    facts.active === COUNT && facts.heldStreams.length === COUNT,
+    JSON.stringify({ active: facts.active, heldStreams: facts.heldStreams.length, byModel: facts.byModel }))
+  const observations = await Promise.all(children.map(childId => service.observeRemoteSubagent(hostId, parent, childId)))
+  check('every retained receipt reports its real activation as running', observations.every(item => item.state === 'running'),
+    JSON.stringify(observations.filter(item => item.state !== 'running').slice(0, 3)))
+  const before = await service.sessions(hostId, undefined, true)
+  const idsBefore = before.sessions.map(session => session.sessionId).sort()
+  const factsBefore = scripted.requests()
+  const refused = await service.startRemoteSubagent(hostId, parent, {
+    label: 'Pressure overflow', provider: 'spawn', delivery: 'caller',
+    prompt: [{ type: 'text', text: 'A request the host must never create.' }],
+  }).then(() => undefined, (error: unknown) => error) as { details?: Record<string, unknown> } | undefined
+  check('the next start is refused as subagent/refused with RECEIPT_LIMIT_REACHED',
+    refused !== undefined && refused.details?.remoteCode === 'subagent/refused' && refused.details?.reason === 'RECEIPT_LIMIT_REACHED',
+    JSON.stringify({ code: refused?.details?.remoteCode, reason: refused?.details?.reason, message: refused instanceof Error ? refused.message : String(refused) }))
+  const after = await service.sessions(hostId, undefined, true)
+  const idsAfter = after.sessions.map(session => session.sessionId).sort()
+  const factsAfter = scripted.requests()
+  check('the refused start neither reached the provider nor created a catalog Session',
+    factsAfter.active === COUNT
+      && factsAfter.heldStreams.length === factsBefore.heldStreams.length
+      && JSON.stringify(factsAfter.byModel) === JSON.stringify(factsBefore.byModel)
+      && JSON.stringify(idsAfter) === JSON.stringify(idsBefore),
+    JSON.stringify({ active: factsAfter.active, provider: factsAfter.byModel,
+      before: idsBefore.length, after: idsAfter.length }))
+  const oldest = await service.observeRemoteSubagent(hostId, parent, children[0]!)
+  check('the oldest running handle is still observable while the table is full', oldest.state === 'running', JSON.stringify(oldest))
+  await service.disposeRemoteSubagent(hostId, parent, children[0]!)
+  const releaseDeadline = Date.now() + 15_000
+  let freed = scripted.requests()
+  while (Date.now() < releaseDeadline && freed.active >= COUNT) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    freed = scripted.requests()
+  }
+  check('releasing one running receipt propagates cancellation and frees real capacity',
+    freed.active === COUNT - 1 && freed.heldStreams.length === COUNT - 1,
+    JSON.stringify({ active: freed.active, held: freed.heldStreams.length, byModel: freed.byModel }))
+  const replacement = await service.startRemoteSubagent(hostId, parent, {
+    label: 'Pressure replacement', provider: 'spawn', delivery: 'caller',
+    prompt: [{ type: 'text', text: 'Pressure replacement after one release.' }],
+  })
+  check('a start succeeds in the freed slot', replacement.childId !== '' && !children.includes(replacement.childId), replacement.childId)
+  children.push(replacement.childId)
+  const replacementSeen = Date.now() + 30_000
+  let afterRelease = scripted.requests()
+  while (Date.now() < replacementSeen && afterRelease.active < COUNT) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    afterRelease = scripted.requests()
+  }
+  check('the replacement reaches the provider and is held as the 256th live activation',
+    afterRelease.active === COUNT && afterRelease.heldStreams.length === COUNT,
+    JSON.stringify({ active: afterRelease.active, held: afterRelease.heldStreams.length }))
+  const duplicate = await service.disposeRemoteSubagent(hostId, parent, children[0]!)
+    .then(() => 'accepted', (error: unknown) => error)
+  check('repeating dispose on the already released receipt is accepted', duplicate === 'accepted', String(duplicate))
+  check('the tombstoned disposal did not release another running activation', scripted.requests().active === COUNT,
+    JSON.stringify({ active: scripted.requests().active }))
+  const snapshot = await service.sessions(hostId, undefined, true)
+  check('the catalog contains the parent and all 256 real children',
+    snapshot.sessions.some(session => session.sessionId === parent)
+      && children.every(childId => snapshot.sessions.some(session => session.sessionId === childId)),
+    JSON.stringify({ listed: snapshot.sessions.length, parentFound: snapshot.sessions.some(session => session.sessionId === parent) }))
+  const newest = await service.observeRemoteSubagent(hostId, parent, replacement.childId)
+  check('the replacement is still running after the duplicate dispose', newest.state === 'running', JSON.stringify(newest))
+}
+
+await main().catch((error: unknown) => { failures += 1; console.error(error) })
+  .finally(() => { process.exit(failures === 0 ? 0 : 1) })
