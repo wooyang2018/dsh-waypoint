@@ -200,7 +200,7 @@ describe('mirror event roles', () => {
     // `MIRROR_LOCAL_APPENDS` gates `#transcriptBeyondRecord`: a node above the
     // recorded floor that the mirror wrote is routine, and reading it as remote
     // content raises `lastSeq` on the normal path, dropping events.
-    for (const type of ['request/header', 'session/title', 'session/title-llm-request', 'compaction/end']) {
+    for (const type of ['request/header', 'compaction/end']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), true, `${type} is written locally`)
       assert.equal(isMirrorLocalAppend(type), true)
     }
@@ -213,11 +213,11 @@ describe('mirror event roles', () => {
     // account for. Keeping them in the set would make a real replay gap look like
     // the mirror's own bookkeeping. The draft pick lives on
     // `PendingBlankSession.selection` instead, because materialization reuses that
-    // log as the mirror's transcript. `session/title` is the opposite case and
-    // belongs above for the same reason it is absent here: the host writes titles
-    // too, and the pin this side appends to stand its own title service down has
-    // the same type, so the type alone cannot say which side wrote one.
-    for (const type of ['user/message', 'turn/end', 'model/selection', 'permission/preset',
+    // log as the mirror's transcript. The title pair is here for the same reason:
+    // titles are written only by the remote authority; local pins and automatic
+    // title writes are refused, so either type above the floor is evidence of
+    // remote content the record missed, never local bookkeeping.
+    for (const type of ['user/message', 'turn/end', 'model/selection', 'session/title', 'session/title-llm-request', 'permission/preset',
       'approval/policy', 'sandbox/mode', 'assistant/message', 'tool/call', 'turn/start', 'goal/change']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), false, `${type} can only come from the remote`)
       assert.equal(isMirrorLocalAppend(type), false)

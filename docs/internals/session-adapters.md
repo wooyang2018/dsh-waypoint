@@ -121,7 +121,7 @@
 
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
-- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前——与「草稿标题」用同一个时机、同一种失败上报。
+- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前；失败由 `#handOverDraftStep` 具名上报。草稿标题不走这条转发：改名先物化远端会话并挂载同一个镜像，再由远端直接接受标题；原草稿日志不出现本地标题（[sessions.md](sessions.md#重命名远端先但本地绝不先)）。
 - **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
 
 被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
@@ -453,15 +453,19 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 缺口二：`sessionTitle` 不再为镜像会话写入
 
-它的 `session/event` 监听器在每一条重放的 `user/message` 上触发；在还没有记录标题时，它把 `session/title` 追加到**这台**机器的日志，而在注册了 provider 时（桌面会组合一个），它会经**重放的**远端路由启动一次生成——一次本地模型调用，产出的是一个描述远端对话的标题。
+DSH 的本地 `sessionTitle` 服务是真实存在的进程内写者：它的自动回调会在重放的用户消息、请求头或主请求上为本机 Session 安排兜底标题或启动 provider 生成。对镜像来说那是在为一段不归本机拥有的对话写本地标题、甚至花一次本地模型调用。当前实现不再用 `sessionTitle.rename` 把远端标题写成一条本地 pin；它把整个入口挡在镜像之外，并在 `Session.append` 处留下最后的写入边界。
 
-镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts`；seed 一侧由 `#pinSeededTitle` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
+**上层：`installRemoteTitleServiceGuard`（`packages/local-plugin/src/remote/title-service-guard.ts`）。** 在 `packages/local-plugin/src/index.ts` 通过 `ctx.inject(['sessionTitle'], …)` 安装，依赖 `TitleOwnershipPort`（`titleOwnedSession`、`titleOwnedSessionId`、`titleOwnedNativeDraft`，由 `RemoteMirrorService` 按镜像运行时、Session 行、插件空白草稿与镜像工作区的原生空白草稿回答）。对归镜像所有的 Session 与原生草稿，它在 `rename`、`refresh`、`onUserMessage`、`onRequestHeader`、`onMainRequest`、`startPending`、`startProvider`、`runProvider`、`ensureFallback`、`appendFallback` 十个入口检查并早退：`rename` 抛本地标题重命名不可用的拒绝，其余直接返回，不追加标题、不排兜底、不启动 provider 或模型调用。已排队或此前已延迟的自动工作也因这些入口被拦截而到不了镜像。普通本地与非镜像草稿的 Session 则委托原方法并保留原返回值与异常。
 
-这个 pin 是「远端是唯一数据源」下**两条**豁免之一（另一条是本地 `request/header` 锚点，理由不同：它没有远端对应物），理由是它没有替代品：DSH 的标题服务只在当前标题是用户来源时收手（`onUserMessage` 与 `ensureFallback` 都是），而 `rename` 是唯一写出那种标题的入口，`refresh`（显式 unpin）在 DSH 里没有任何调用者。删掉 pin 之后，远端还没有标题的镜像会在本机第一条重放的用户消息上得到一条本机兜底标题；注册了 `all-prompts` provider 时，每次提示还会在本机排一次生成，为一段不归本机拥有的对话花一次模型调用。两者都是远端没有对应事件的本地写。
+**没有服务时无需额外层，形状不对时不能假装已保护。** `sessionTitle` 未组合时没有本地兜底或标题模型可挡，安装报告视为无需处理，下层 Session 写入边界仍然生效。已安装但方法缺失或形状漂移时，`checkTitleServiceContract` 返回未激活且不改动服务；`index.ts` 记录 warning 点名缺失项，不静默声称上层已保护。无论上层是否装得上，下层边界都独立生效。
 
-因此这个类型被归进 `MIRROR_WRITES_TOO`（连同 `session/title-llm-request`，即没能 pin 上时 provider 运行在本机留下的请求记录）：`#transcriptBeyondRecord` 读的是「水位线之上有没有本机没写过的节点」，而 pin 正是本机自己追加的。不归类的话，每次挂载的 pin 都会被读成远端内容，把重放地板抬到快照游标——中间到达的远端事件被静默丢弃，还会记下一个并不存在的洞。归类之后代价只剩漏报：一条记录里丢掉的**远端**标题会被重放第二次，而重复的标题折起来还是它自己。
+**下层：`installTitleWriteGuard`（`packages/local-plugin/src/mirror/title-write-guard.ts`）。** `#createSession` 在 `#enterSession` 之后、`sessions.announce` 之前包装真实或夹具 Session 的 `append`；安装失败就 detach、不宣布这个 Session、不挂载。正常 detach 与 announce 失败路径都会撤销包装并释放原 Session；重复安装或不可写的 `append` 被拒绝。保护覆盖单条 `append(type, …)` 与批量 `append(entries)`：只要其中出现 `session/title` 或 `session/title-llm-request` 且没有专用授权，就在写入前抛错，日志、投影、通知均不变；普通事件及其返回值、同步异常原样透传。
 
-seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题的那个监听器从不会为这次挂载所依据的那个窗口运行。没有它，用户读到的第一条消息仍然会驱动本地标题服务。
+**唯一放行是专用远端重放。** `appendRemoteEvent`（`packages/local-plugin/src/mirror/events.ts`）在重放这两类远端事件时调用 `withRemoteTitleReplay(session, [event.type], write)`；授权以确切的 Session 对象为键挂在模块私有 `WeakMap` 上、只对列出的标题类型生效、在 `finally` 中撤销，一次写入后失效，事件载荷或公开布尔字段无法伪造。重放保留远端 `source`（用户、provider、fallback 等原来源），不把标题改写成用户来源，也不再调用本机标题服务补写一条。
+
+**标题类型只作为远端事实被重放。** `session/title` 与 `session/title-llm-request` 已从 `LOCAL_WRITE_REGISTRY` 移除，因此不在 `MIRROR_WRITES_TOO` 与 `MIRROR_LOCAL_APPENDS` 中；它们仍在 `KNOWN_SESSION_EVENT_TYPES` 这一远端事件词汇里，由重放重述。`#transcriptBeyondRecord` 读的是「水位线之上有没有本机没写过的节点」；没有本地标题写入之后，落在水位线之上的标题类型不是本机簿记，而是记录没有计入的远端内容证据，按同一判定抬高重放地板并记录缺口，不再以「可能是本机 pin」放过。
+
+标题没有 seed 专用的补 pin 入口：seed 直接带进来的远端标题事件本来就是投影的一部分；`#createSession` 在 announce 前装好写入边界，上层服务对镜像的入口早退覆盖挂载前后的自动标题，不需再监听重放来追加一条本地 pin。
 
 ### 缺口三：`sessionController.selectModel` 已转发
 
@@ -501,7 +505,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 | 缺口 | 单元层（`test/node/`） | 这一层证明什么 | 用户可见的那一半 |
 |---|---|---|---|
 | 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **已覆盖**：`session-continuation` 在真主机、真 UI 里让第一轮以 `STREAM_CLOSED` 失败，真实点击输入框的 **继续生成** 后，远端日志出现空内容 `retry` 消息，脚本化模型端点收到带着原始提示的第二次主请求，`WP-CONTINUED-42` 显示在镜像转写里。它证明 DSH 0.3.0-rc.2 的续写链路，不证明真实大模型的语义连贯性 |
-| 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；seed 一侧由 `#pinSeededTitle` 在 `#createSeeded` 之后补上（seed 不产生事件，所以重放监听器对它不运行） | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle` | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
+| 二 标题 | `mirror-continuation.test.ts` 的 `replays a remote title as the only title writer, without pinning locally`；`title-service-real.test.ts` 在真实安装的 `SessionTitleService` 与 Session 上验证镜像入口早退、普通本地会话对照及写入边界；`native-draft-title.test.ts` 验证原生草稿改名先物化与首次提示复用 | 重放只保留远端标题（含 fallback 原来源）且本机不 pin；真实标题服务对镜像不写标题也不调用 provider，普通本地会话仍自动起标题；原生草稿在远端改名、原日志无标题并复用同一镜像 | 客户端当前空白镜像行的远端标题展示由客户端测试覆盖；真实主机的隔离验收结果另行记录，不用夹具结果替代 |
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
@@ -510,13 +514,14 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 变异实验的做法与结论，四条值得记：
 
 - **删掉实现，看谁红。** 一、三、四、五、六各自把那段转发或拒绝换成直通，跑对应的测试文件；每一条都至少红一例，所以这些不是「跑过了」，而是「测到了」。
-- **两条入口要分开测。** 缺口二最初只有重放一侧的用例；把 `#pinSeededTitle` 单独删掉时，红的却是**另一个**文件里一条看起来无关的用例（它把 pin 当作前置条件断言）。那证明的是「pin 存在」，不是「seed 这条路被覆盖」。seed 一侧的用例补齐之后，只删 seed 那一处会让它自己红。
+- **两层保护分开测。** 缺口二现在由上层标题服务入口早退与下层 Session 追加边界各自负责：上层不早退会启动本机标题模型并给镜像写兜底标题，下层不检查则绕过服务的直写或批量追加可以改日志。两层都不能单独保证本地永不写镜像标题，因此分别验证真实服务上的调用次数与真实 Session 上的拒绝、原样透传和撤销。
 - **替身的形状要跟真服务一致。** 缺口三的 `selectModel` 在替身上必须写成**同步、一个参数**，那是 DSH 的 `SessionController` 形状；写成 `async` 会让适配器的形状检查判定「未安装」，于是每个用例断言的其实是替身。
 - **拒绝类断言必须断言「没有发生」。** 缺口五与缺口六的用例同时断言"拒绝"与"本地那条路径一次也没被调用"——只断言抛错的话，一个先写本地再抛错的实现同样能通过。
 
 ## 12. 相关页
 
 - 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agentremotemirroragent)
+- 镜像标题的单一远端权威、草稿物化次序与当前空白镜像行的远端标题展示：[标题的单一远端权威](../specs/2026-12-27-shadow-session-title-authority.md)
 - 上行事件流、空洞、序号映射、压缩卡片：[session-events.md](session-events.md)
 - 文件面板与单层拦截、`@` 提供者、终端：[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截)
 - 协议权威（catalog / file-references 路由、能力名）：[protocol.md](protocol.md)

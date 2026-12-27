@@ -555,6 +555,7 @@ page so the repository needs only one place to look.
 **`docs/specs/` — approved designs**
 
 - [Mirror pending reads in one snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md) — approved design for merging pending input into the poll snapshot, keeping explicit reads under `PollGate`, and looking hosts up by id
+- [Remote authority for mirrored Session titles](docs/specs/2026-12-27-shadow-session-title-authority.md) — approved design making remote logs the only writer of a mirrored title, materializing drafts before rename, and showing a current named blank mirror's remote title without changing blank semantics
 - [Slower polling while SSE is healthy](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md) — approved design for reconciliation-cadence polling with fast fallback on stream failure, and one shared heartbeat ticker per remote service
 - [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 - [Model credentials as two per-host modes](docs/specs/2026-12-26-simplify-model-credential-modes.md) — approved design for removing the `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys, dropping local-key copying, and defaulting unchosen hosts to the local proxy in code

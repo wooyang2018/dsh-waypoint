@@ -47,11 +47,11 @@
 | `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | **不写**：`#sendPrompt` 不追加任何本地节点，看到的那个气泡就是重放缓存的远端那条。代价是一次往返的等待，已明确接受 |
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束 |
 | `model/selection` | 草稿记录在 `PendingBlankSession` 上 | 写者唯一 | **只由草稿记录**：已物化的镜像只由 `installSelection` 转发一次，本地由远端重放读回；往返期间选择器读 `runtime.pendingSelection`。草稿还没有远端会话可写，物化时转发一次后再由重放接替。失败必须报错，而不是留在本地 |
-| `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | **保留，但归类为本机自己的追加。** 重命名本身一律远端先、本地只读重放；pin 不是重命名，它是让本机标题服务对镜像收手的唯一手段——DSH 的 `onUserMessage` 与 `ensureFallback` 只在当前标题是用户来源时收手，而 `rename` 是唯一写出那种标题的入口。删掉它，远端还没有标题的镜像就会在本机得到一条兜底标题，装了 `all-prompts` 时每次提示还会为本机不拥有的对话花一次模型调用。代价是每次挂载或远端标题变化多一条文本恒等于远端当前标题的本地事件；它必须留在 `MIRROR_WRITES_TOO` 里，否则会被 `#transcriptBeyondRecord` 读成远端内容而抬高重放地板 |
-| `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一；保留的两行之一，理由最强** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
+| `session/title`、`session/title-llm-request` | 远端日志里的标题与标题模型请求 | 违反写者唯一——因此本地**没有**这类写入 | **不写，只重放远端事实。** 镜像日志里的 `session/title` 只来自 `appendRemoteEvent` 的专用远端重放（`withRemoteTitleReplay` 放行原来源）；本机没有 pin、兜底标题或标题模型请求。`installRemoteTitleServiceGuard` 让本机 `sessionTitle` 对镜像与镜像工作区的原生空白草稿在入口早退，`installTitleWriteGuard` 让镜像 `Session.append` 拒绝非专用重放的标题写入。草稿改名先物化远端并挂载、再由远端接受标题；原草稿日志不出现本地标题。`session/title` 与 `session/title-llm-request` 不在 `LOCAL_WRITE_REGISTRY`、`MIRROR_WRITES_TOO` 或 `MIRROR_LOCAL_APPENDS` 中，仍作为已知远端事件类型被重放；它们出现在镜像记录水位线之上就是远端内容证据，由 `#transcriptBeyondRecord` 发现，而不是被当成镜像自己的追加放过 |
+| `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一；保留的本地日志例外，理由最强** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，自己的命名空间 | 写者唯一，危害最小 | 应移出会话日志另存；留着就要说明「只在本次挂载内可见」 |
 
-上面六行里，两行是**刻意保留**的，而且理由不同：`request/header` 是「本地根本没有远端对应物」的那一种——远端那份描述的是它的模型能调什么工具，重放过来只会让本机声称拥有调不到的工具；`session/title` pin 不是重命名，而是让本机标题服务对一段不归本机拥有的对话收手的唯一手段，删掉它，DSH 自己的标题服务会写标题、并在装了 `all-prompts` 时为本机不拥有的对话花一次模型调用（完整论证在 [session-adapters.md](session-adapters.md) §10 缺口二）。
+上面六行里，只有 `request/header` 是**刻意保留的日志例外**：它是「本地根本没有远端对应物」的那一种——远端那份描述的是它的模型能调什么工具，重放过来只会让本机声称拥有调不到的工具。标题不在保留之列：本地既没有 pin 也没有兜底写入，标题只从远端日志重放；本机标题服务的入口早退与 Session 的写入边界共同保证它不能为镜像写标题（[session-adapters.md](session-adapters.md) §10 缺口二）。
 
 诊断记录那一行（`plugin:dsh-waypoint/*`）不是会话事实：它留在本插件自己的命名空间里，危害最小，代价是「只在本次挂载内可见」（§2.1）。
 
@@ -93,7 +93,7 @@
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
 | `agent/inbox/spliced`（队列行） | **重放**（远端写的那些），镜像不写，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由随 snapshot 合并/受门控刷新的 pending 读补上 |
 | `model/selection` | 已物化的镜像**不写**，只转发；草稿也**不写日志**，记在草稿记录上 | 草稿没有，已物化没有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
-| `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
+| `session/title`、`session/title-llm-request` | 只重放远端的标题与标题模型请求（`appendRemoteEvent` 经专用 `withRemoteTitleReplay` 放行原来源）；本机标题服务与 `Session.append` 都不写 | **有**（本地保存的只有重放来的远端那一份） | 窗口内由重放保留；远端没有标题时本地也没有本地兜底；旧本地 pin 不迁移、不转发 |
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
 | `plugin:dsh-waypoint/log-gap` | `#appendPlaceholder` | **没有** | 丢失 |
 | `plugin:dsh-waypoint/routing-miss` | `WorkspaceAttribution` | **没有** | 丢失 |
@@ -112,7 +112,7 @@
 
 | 文件 | 内容 | 谁读它 | 冲突面 |
 |---|---|---|---|
-| `mirrors.json` | `MirrorState`：`version`（当前 `MIRROR_VERSION=3`）、`workspaces`（`WorkspaceRecord`：锚点、本地行、标题、远端路径/注册 id 与本地移除墓碑）、`testHidden` | `#load`/保存、同步 pass、工作区与路径归属 | 只有工作区绑定与测试可见性；不含会话记录、本地/远端会话 id 映射、会话进度或重放表，也不缓存远端归档集合 |
+| `mirrors.json` | `MirrorState`：`version`（当前 `MIRROR_VERSION=3`）、`workspaces`（`WorkspaceRecord`：锚点、本地行、工作区行标题、远端路径/注册 id 与本地移除墓碑）、`testHidden` | `#load`/保存、同步 pass、工作区与路径归属 | 只有工作区绑定与测试可见性；不含会话记录、会话标题、本地/远端会话 id 映射、会话进度或重放表，也不缓存远端归档集合 |
 | `hosts.json` | 主机登记与凭据 | 连接层 | 纯本地 |
 | `preferences.json` | Agent 工具开关 | 每个模型步 | 纯本地 |
 | `test-visibility.json` | 测试可见性 | 同步 pass | 纯本地，但会让镜像消失 |
@@ -189,14 +189,14 @@
 
 ### 3.3 改写与一次性
 
-`toSeedEvent` 把替换降级成追加（唯一例外是窗口仍持有区间的压缩检查点），`request/header` 被换成本地锚点。seeding 本身不发出事件，所以所有依赖 `session/event` 监听器的级联都要事后补一次——`#pinSeededTitle` 就是为此存在的。
+`toSeedEvent` 把替换降级成追加（唯一例外是窗口仍持有区间的压缩检查点），`request/header` 被换成本地锚点。seeding 本身不发出事件，所以依赖 `session/event` 的级联不会为这个窗口运行；附件预热与本地提问锚点因此在创建前手工走一遍，标题则没有事后补的 pin：远端标题事件随快照 seed，`#createSession` 在 `announce` 前装好标题写入边界，本机标题服务由 `installRemoteTitleServiceGuard` 在入口挡在镜像之外。
 
 ### 3.4 重建到底丢了什么
 
 | 状态 | 重建后 | 后果 |
 |---|---|---|
 | 队列行 | 窗口内重放保留，窗口外靠 `session.pending` 补齐 | 断连时回落到重放出来的 `inbox` 投影，也就是停在上一次主机写下的样子（见 [sessions.md](sessions.md) §3） |
-| 标题 pin | 消失后重 pin | 日志里每次重建多一条「用户重命名」 |
+| 标题 | 只保留窗口内重放的远端 `session/title` 与 `session/title-llm-request`（原来源） | 重建后只剩远端标题；本地没有 pin 或兜底标题，远端没标题时投影也没有标题 |
 | `plugin:dsh-waypoint/*` 记录 | 消失 | 空洞与归属告警的历史不再可查 |
 | `actionCards.queued` | 只按重放的 splice 重算（`turn/start` 清 `calls`，`source.kind === 'action-cards'` 的消息清 `pendingStatus`） | `queued` 折的是重放的 `agent/inbox/spliced`，因此它就是远端主机写下的排队数；`calls` 在每轮开始时清空，所以「上一轮没拿到结果的提案」不会留下卡片 |
 | 附件字节 | 只预热窗口内的 | 窗口外的图片保持空白卡片 |
@@ -255,11 +255,11 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 | 重命名 | **远端先**（刻意反向） | 远端成功后由重放的 `session/title` 更新本地 |
 | 归档 | **远端先** | `remote/archive.ts`：远端成功之后由 `archiveRemoteFor` 调 `#deleteShadow` 删除影子，不写 DSH 的本地归档集合；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | 同一条 `createMirrorInbox`：读宿主机，mutator 一律答 `false` / `[]`；编辑/删除/steer 走 `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机自己的 `sessionController.updateQueue` |
-| 标题 pin | 只本地 | `#pinMirroredTitle` |
+| 标题 | **只远端** | 已物化镜像走 `renameRemoteFor`，插件空白草稿经 `#renameUnstartedBlank` 先物化远端并挂载，原生草稿经 `renameNativeDraftFor` → `#renameNativeDraft` 先物化再改名；三者都只在远端接受标题后由重放的 `session/title` 更新投影，本地没有标题写点 |
 
 归档先调远端，因为删除影子正是让镜像无法重试的动作；重命名本地先写会造成两份日志永久分叉，所以两者都只能远端先。真正的判据不是「先写哪边」，而是「这件事有没有本地副本」；新增路径时先问为什么需要两个写者。
 
-当前表里没有「本地先」路径：模型选择、审批策略和队列变更之间，模型选择与审批策略不写本地，队列的写点全在宿主机；重命名与归档刻意远端先（归档成功后删除影子）；取消归档不由插件转发，在远端 DSH 操作后由同步新建影子；标题 pin 是唯一显式的本地写例外。
+当前表里没有「本地先」路径：模型选择、审批策略和队列变更之间，模型选择与审批策略不写本地，队列的写点全在宿主机；重命名与归档刻意远端先（归档成功后删除影子）；取消归档不由插件转发，在远端 DSH 操作后由同步新建影子。标题也没有本地写例外：本机标题服务不写，`Session.append` 只放行专用远端重放。
 
 ### 4.3 本地权威覆盖远端
 
@@ -284,17 +284,17 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 `sandboxPolicy.resolve` 的那 5 秒窗口是一种**时间上的双表示**：它把「会话」映射成「主机」，只在紧邻的同步调用里有效。
 
+标题没有第二个本地拼写：草稿不保存标题，已物化镜像的日志里只有重放来的远端事件；本机标题服务由 `installRemoteTitleServiceGuard` 拦在镜像与镜像工作区的原生空白草稿之外，写入边界只让 `appendRemoteEvent` 用一次性私有授权重放远端标题并保留原来源。
+
 「提示」那一行没有双表示：本地不追加乐观副本，所以**没有第二个 id 需要对齐**；消息在客户端铸 id，`promptSession` 把它作为 `requestId` 转给远端，远端把它记成那条 `user/message` 的 `source.rpcId`，重放回来时还是同一个 id。`messageRpcId` 只是从两个方向读同一个字段，不是转换点；`pendingUsers` 里那个 `rpcId` 只回答「这条回声是不是我刚发的」，回声到达即消。不能改用文本或附件形状猜测配对，因为那会**认领另一个客户端发的同文本消息**。
 
 ### 4.5 本地身份伪造
 
-只剩**一种**本地事件在日志里「假装」成别的东西：标题 pin 写成 `source.kind: 'user'`，于是日志里它与一次真实的重命名不可区分。
+**当前已经没有伪造型的本地标题写入。** 本地 pin 及把标题写成 `source.kind: 'user'` 的第二写者都已移除；镜像日志里的 `session/title` 与 `session/title-llm-request` 只由 `appendRemoteEvent` 的专用远端重放写入，用户、provider、fallback 等来源原样保留，不由本机改写。
 
-伪造本身是必要的（`titleService.rename` 是唯一会 pin 标题的入口，而 DSH 的 `onUserMessage` 与 `ensureFallback` 只在用户来源的标题上收手）。要求是：**伪造的事件必须能在一个地方被识别出来**，否则重建时只能靠「类型分类」猜该不该保留——§3.2 的 bug 正是这个猜法的产物。
+识别也不再靠「类型成员资格猜是不是本机写的」：`session/title` 与 `session/title-llm-request` 不在 `LOCAL_WRITE_REGISTRY`（因此也不在 `MIRROR_WRITES_TOO`、`MIRROR_LOCAL_APPENDS`）里，但仍留在已知会话事件词汇中并由重放重述。它们出现在镜像记录水位线之上，就是记录没有计入的远端内容，由 `#transcriptBeyondRecord` 发现并处理；本机绕过标题服务直接往镜像 Session 写这两类事件，则在进入日志前被 `installTitleWriteGuard` 拒绝。`withRemoteTitleReplay` 的授权挂在确切 Session 对象上、只在 `appendRemoteEvent` 的一次写入期间有效，事件载荷不能伪造。
 
-而这一条现在**并没有完全做到**，得直说：pin 的识别方式是 `MIRROR_WRITES_TOO` 里的**类型成员资格**，也就是本页正在批评的那种「按类型猜」。`MIRROR_WRITES_TOO` 里的 `session/title` 与 `session/title-llm-request` 同时是远端也会写的类型，所以 `#transcriptBeyondRecord` 只能说「这条可能是本机写的」——它把两个方向都放过了：漏报一次（远端写的一条被当成镜像自己的追加）是可以接受的代价，而这正是当前实现唯一能给出的答案。真正的形状是让 pin 带上一个只有本机能写的标记（`plugin:` 命名空间，或 `surface` 元数据里的位），那样识别不靠类型；在没有那个标记之前，这张表就是「一处」，但它是「会员名册」而不是「身份证」。
-
-同一张表里的 `compaction/end` 例外地有一条可识别的身份证：本机合成的结束事件带固定 `error` 文本，`CompactionLedger.fromLocalEvents` 挂载时据此恢复被抑制的 `compactionId`；它仍留在 `MIRROR_WRITES_TOO`，是因为崩溃可能发生在合成追加之后、记录水位保存之前。
+`compaction/end` 仍留在 `MIRROR_WRITES_TOO`：本机合成的结束事件带固定 `error` 文本，`CompactionLedger.fromLocalEvents` 挂载时据此恢复被抑制的 `compactionId`；它留在这张表里，是因为崩溃可能发生在合成追加之后、记录水位保存之前。
 
 ### 4.6 缓存过期而非错误
 
@@ -320,7 +320,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 **（一）草稿的旋钮记在草稿对象上，不追加进草稿的日志。**
 
-权限预设、审批策略、模型选择在草稿上都没有远端可写——远端会话还没创建。自然的做法是写进草稿自己的日志，因为那是「本机唯一的一份」；但**物化会复用那份日志**：`#ensureMirrorOnce` 对一个仍然存活的草稿走 `#teardownStalled` → `#reattachExisting`，把那个 `Session` 接到现有日志上，只重放快照后缀，一条既有事件都不会被移除。（`#reattachExisting` 仍存在，用于这种存活的草稿物化，或运行时已停止而 Session 仍在 `#sessions` 里的镜像在现有 Session 上重挂；它不是从持久记录恢复，也不重放任何保存下来的重放表。）于是一条本地追加会留在变成镜像的那份日志里，并成为 `#transcriptBeyondRecord` 眼里的「水位线之上、本机没写过的节点」——远端从没写过的 `permission/preset` 或 `model/selection` 被读成远端内容，重放地板被抬到 `snapshot.cursor`，中间到达的远端事件被静默丢弃（`#transcriptBeyondRecord` 的修复分支正是 `record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)`）。pin 被漏在 `MIRROR_WRITES_TOO` 之外时是同一个故障。所以正确的位置是草稿对象本身（`PendingBlankSession` 上的字段），物化时**一次**转发，之后由重放接替。
+权限预设、审批策略、模型选择在草稿上都没有远端可写——远端会话还没创建。自然的做法是写进草稿自己的日志，因为那是「本机唯一的一份」；但**物化会复用那份日志**：`#ensureMirrorOnce` 对一个仍然存活的草稿走 `#teardownStalled` → `#reattachExisting`，把那个 `Session` 接到现有日志上，只重放快照后缀，一条既有事件都不会被移除。（`#reattachExisting` 仍存在，用于这种存活的草稿物化，或运行时已停止而 Session 仍在 `#sessions` 里的镜像在现有 Session 上重挂；它不是从持久记录恢复，也不重放任何保存下来的重放表。）于是一条本地追加会留在变成镜像的那份日志里，并成为 `#transcriptBeyondRecord` 眼里的「水位线之上、本机没写过的节点」——远端从没写过的 `permission/preset` 或 `model/selection` 被读成远端内容，重放地板被抬到 `snapshot.cursor`，中间到达的远端事件被静默丢弃（`#transcriptBeyondRecord` 的修复分支正是 `record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)`）。所以正确的位置是草稿对象本身（`PendingBlankSession` 上的字段），物化时**一次**转发，之后由重放接替。标题同理不在草稿日志里写：`session/title` 与 `session/title-llm-request` 已从 `LOCAL_WRITE_REGISTRY` 与 `MIRROR_WRITES_TOO` 移除，草稿改名先物化远端并直接在远端重命名，不会在随后被复用的本地日志里留下本地标题。
 
 **三个旋钮都记在 `PendingBlankSession` 上，物化时各转发一次。** `setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 把值记在 `PendingBlankSession` 的 `permissionPreset` / `approvalPolicy` 字段上并返回 `'draft'`，`selectForBlank` 记 `selection`；适配器只在 `'not-mirror'` 时回落到原装方法。这一规则防止权限预设、审批策略和模型选择被写进会被 `#reattachExisting` 复用的草稿日志。
 
@@ -369,7 +369,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 1. **它会往会话日志里写吗？** 会，就停下。唯一允许的是 `request/header` 那种「本地根本没有远端对应物」的锚点（§1.1）。要持久，去日志外面。
 2. **它是「问远端要」还是「重放出来」？** 只允许后者。任何缓存远端答案的路径都必须能回答「这份缓存过期时会不会放大能力」，回答不了就不要让它决定 UI。
-3. **重建之后它该是什么？** 会话投影、身份与进度都由远端快照重新推导，影子删除或进程重启后得到新本地 id 与重新 seed 的投影；它们不该要求持久化。只有工作区绑定、标题与 `testHidden` 这类本地配置属于 `mirrors.json`；不要给会话加持久字段，也没有会话边车。
+3. **重建之后它该是什么？** 会话投影、身份与进度都由远端快照重新推导，影子删除或进程重启后得到新本地 id 与重新 seed 的投影；它们不该要求持久化。只有工作区绑定、工作区行标题与 `testHidden` 这类本地配置属于 `mirrors.json`，它不持久化会话标题；不要给会话加持久字段，也没有会话边车。
 4. **它有几个拼写？** 两个以上就必须指出唯一的转换点（§4.4）。
 5. **缺值时它是什么？** 空态必须是「远端没说过」，不能是「用我这台的默认」（§4.1 的 `permissions`）。这条最容易被写成兜底，而兜底正是本地冒充远端的入口。
 
@@ -387,10 +387,10 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 **重放尽力无损（写侧，对应 §3.2 与 §4.1）。**
 `isInjectedContext` 用 `INJECTED_CONTEXT_SOURCES` 显式列举注入来源，名单外的一律保留，注入上下文交给客户端隐藏（它本来就会）。这样 goal 轮次、trigger 卡片与 `turnOutline` 预览都拿得到输入，并且「DSH 新增一个 source kind」不会自动变成新 bug。代价是本地日志多出节点，所以 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定必须跟着复核——这是本仓库自己记录过的漂移方向。
 
-远端 `plugin:*` 记录同样无损：`eventRole` 只把**本插件自己的** `plugin:dsh-waypoint/` 当作 `local-only`，其余 `plugin:` 类型按远端 bookkeeping 重放；`ignorable` 随线上传输并带到 seed，实时路径改用 `appendPluginRecord` 提交，于是 `pluginRecordOf` 认得出它。副作用落在方向相反的那一半——`MIRROR_LOCAL_APPENDS` 不再包含远端记录，所以 `#transcriptBeyondRecord` 现在会**发现**日志里的远端插件记录，而不是把它当成自己的簿记。`MIRROR_WRITES_TOO` 也在白名单那次改动里失去了 `user/message` 与 `turn/end`，这条判定因此更严格。
+远端 `plugin:*` 记录同样无损：`eventRole` 只把**本插件自己的** `plugin:dsh-waypoint/` 当作 `local-only`，其余 `plugin:` 类型按远端 bookkeeping 重放；`ignorable` 随线上传输并带到 seed，实时路径改用 `appendPluginRecord` 提交，于是 `pluginRecordOf` 认得出它。副作用落在方向相反的那一半——`MIRROR_LOCAL_APPENDS` 不再包含远端记录，所以 `#transcriptBeyondRecord` 现在会**发现**日志里的远端插件记录，而不是把它当成自己的簿记。`MIRROR_WRITES_TOO` 也失去了 `user/message`、`turn/end` 以及 `session/title`、`session/title-llm-request`，这条判定因此更严格：标题类型出现在水位线之上不再被当作本机写入放过，而是按远端内容证据处理。
 
 **本地写入留在日志之外（写侧，对应 §1.1 的表）。**
-队列读远端（随 poll snapshot 合并或受门控的 `session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；`#sendPrompt` 不追加本地节点；取消不合成 `turn/end`；`model/selection` 只转发；重命名与归档一律远端先（归档成功后由 `#deleteShadow` 删除影子，不写本地归档集合），能力缺失就拒绝而不是本地改一半；标题 pin 是写明的唯一豁免（理由见 §1.1 那一行）。代价要正面承认：入队、提示、模型选择各多一次往返；断连时队列回落到重放的 `inbox` 投影（§4.7）；取消之后 UI 会显示「仍在运行」直到远端真的结束。
+队列读远端（随 poll snapshot 合并或受门控的 `session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；`#sendPrompt` 不追加本地节点；取消不合成 `turn/end`；`model/selection` 只转发；重命名与归档一律远端先（归档成功后由 `#deleteShadow` 删除影子，不写本地归档集合），能力缺失就拒绝而不是本地改一半；标题也没有本地写点：重命名一律远端权威，草稿先物化远端并挂载再改名，原草稿日志不出现标题。代价要正面承认：入队、提示、模型选择各多一次往返；断连时队列回落到重放的 `inbox` 投影（§4.7）；取消之后 UI 会显示「仍在运行」直到远端真的结束。
 
 草稿的三种选择——权限预设、审批策略、模型——同样不在日志里，而是记在草稿记录上、物化时各转发一次（§4.7）。理由是那段日志会被物化**复用**成镜像的 transcript，任何本地写都会变成远端没写过的事实，而 `#transcriptBeyondRecord` 会把它读成远端内容。
 

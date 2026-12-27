@@ -79,7 +79,7 @@ describe('a mirrored Session continuing a turn', () => {
     })
   })
 
-  it('pins the title a replayed title event carries, so the local service stands down', async () => {
+  it('replays a remote title as the only title writer, without pinning locally', async () => {
     await withMounted(async test => {
       // The remote log's own title arrives through the replay like any other event.
       test.setSnapshot(parent.sessionId, {
@@ -102,10 +102,16 @@ describe('a mirrored Session continuing a turn', () => {
         ],
       })
       await test.service.advance(parent.sessionId)
-      assert.deepEqual(test.pinnedTitles, [{
-        sessionId: test.record.localSessionId,
+      assert.deepEqual(test.pinnedTitles, [], 'the local titler never pins a mirrored title')
+      const local = test.sessions.get(test.record.localSessionId)
+      assert.ok(local !== undefined)
+      assert.deepEqual(local.snapshotEvents()
+        .filter(event => event.type === 'session/title')
+        .map(event => event.data), [{
         title: 'Remote title',
-      }])
+        messageSeqs: [0],
+        source: { kind: 'fallback' },
+      }], 'only the remote fallback title is replayed; there is no second local user pin')
     })
   })
 })

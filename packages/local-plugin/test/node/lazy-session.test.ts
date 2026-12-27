@@ -944,6 +944,30 @@ describe('blank remote Session deduplication', () => {
 })
 
 describe('ephemeral remote drafts', () => {
+  it('fails closed before announce when a new Session cannot carry the title guard', async () => {
+    const test = harness()
+    try {
+      await test.service.start()
+      const localWorkspaceId = test.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId !== undefined)
+      test.setFailSessionGuard(true)
+      await assert.rejects(
+        test.service.startBlankSession('host-test', { localWorkspaceId }),
+        /not writable for title protection/u,
+      )
+      assert.equal(test.liveAgents.size, 0, 'an unprotected Session never registers an Agent')
+      assert.deepEqual(await test.state().then(state => Object.keys(state.sessions)), [], 'no mirror row is registered for the refused Session')
+      assert.deepEqual(test.remoteCreates, [], 'no remote Session is created for a local draft whose guard failed')
+      test.setFailSessionGuard(false)
+      const healthy = await test.service.startBlankSession('host-test', { localWorkspaceId })
+      assert.ok(test.sessions.has(healthy.localSessionId), 'a protectable Session still creates and announces normally')
+      assert.equal(test.liveAgents.has(healthy.localSessionId), true)
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
   it('deletes an unsent draft when the plugin is disposed', async () => {
     const test = harness()
     try {

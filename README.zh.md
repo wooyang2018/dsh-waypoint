@@ -344,6 +344,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 **`docs/specs/` 已批准的设计规格**
 
 - [镜像 pending 读取合并进 snapshot](docs/specs/2026-12-26-mirror-pending-snapshot.md)——把每轮 poll 的 pending 合并进 snapshot，显式刷新继续经过 `PollGate`，并按 `hostId` 查主机
+- [镜像会话标题的单一远端权威](docs/specs/2026-12-27-shadow-session-title-authority.md)——镜像与草稿仅以远端为标题写者、草稿先物化再改名、移除本地兜底，并让当前命名空白镜像行展示远端标题而不改空白语义
 - [SSE 健康时轮询降为对账频率](docs/specs/2026-12-26-mirror-stream-poll-reconcile.md)——流健康时降低 poll 频率、流异常立即恢复快轮询，并把每 follower 心跳改为每服务共享 ticker
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 - [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理

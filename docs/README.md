@@ -10,6 +10,7 @@
 | [`internals/`](internals/architecture.md) | 机制：一个远端目录怎么变成本地工作区 | 改代码的人 |
 | [`contributing/`](contributing/development.md) | 构建、测试、验收、适配新 DSH 版本 | 贡献者与维护者 |
 | [`specs/`](specs/2026-12-26-mirror-pending-snapshot.md) | 已批准的设计规格：背景、边界与验收 | 实施与评审的人 |
+| [镜像会话标题的单一远端权威](specs/2026-12-27-shadow-session-title-authority.md) | 已批准设计：镜像及草稿只认远端标题、禁用本地兜底，当前命名空白镜像行展示远端标题并保留空白语义 | 实施与评审的人 |
 
 ## 从这里开始
 
