@@ -614,6 +614,3 @@ export function mirroredPathOwner(mirrors: HttpGuardMirrors, path: string): stri
   if (outcome.kind === 'tie') return 'a mirrored host'
   return mirrors.ownsMirroredRemotePath(path) ? 'a mirrored host' : undefined
 }
-
-
-

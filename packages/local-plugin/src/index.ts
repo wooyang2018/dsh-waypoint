@@ -294,10 +294,20 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // Connection RPC route, not a Typert Remote method, and the open-in-app
   // directory opener is a plain Host HTTP route owned by another plugin. Both
   // are decided at the one public request waterfall before local route dispatch.
-  ctx.effect(
-    () => installHttpGuard(ctx, mirrors, service),
-    'dsh-waypoint: mirrored HTTP route guard',
-  )
+  // The guard calls `connection.admit()` to verify the request owner. On a
+  // real rc5 Host that call reads the `connection.authentication` sub-service
+  // through Cordis's injected scope: installed on the plugin root, or on a
+  // child that injected only `webServer`, it throws "cannot get property
+  // connection.authentication without inject". `admitOwner` catches the
+  // throw and falls through to the stock route, which unit doubles never see.
+  // Install the guard on a scope that injects both `webServer` and
+  // `connection.authentication`.
+  ctx.inject(['webServer', 'connection.authentication'], child => {
+    child.effect(
+      () => installHttpGuard(child, mirrors, service),
+      'dsh-waypoint: mirrored HTTP route guard',
+    )
+  })
   // OfficeKit's stock renderer compares `source.absolutePath` against
   // `ctx.fs.processPath`; for a mirror the adapter maps the former to the local
   // anchor and the latter to the remote path, so the stock renderer can only
