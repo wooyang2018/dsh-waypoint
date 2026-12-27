@@ -155,15 +155,15 @@
 
 **用户看到的行为**：对镜像会话打开时间线面板，改优先级、暂停/继续、添加一条讨论或导入一棵树；远端会话日志出现新的 `plugin:timeline/*` 记录，本地镜像 Session 的 JSONL 里没有新增 `plugin:timeline/*`，`mirrors.json` 的重放水位不异常抬高；即使本地也启用了 `@deepseek-ai/dsh-timeline`，等过一个报告间隔后本地仍无 `plugin:timeline/report|request|failure`，远端也不因本地 arm 而重复报告；PlanChip、权限当前值与时间线面板显示与远端一致。
 
-**为什么自动化不了**：本地闸门（`installMirrorTimelineStorageGate` 让 `timeline.available(session)` 对镜像返回 false）、HTTP 路由守卫（`/timeline/edit` 转发）和投影叠加桥都有单元测试，但三个都在双桩或真实 `node:http` 上证明；真正要证明的是一台真实主机上 `dsh-timeline` 的 Host 插件、远端存储、`mirrors.json` 落盘与浏览器界面一起工作时没有本地副作用。本会话的环境里没有可用的 SSH 测试主机与远端 `dsh web`，所以没有运行真实 acceptance 场景。
+**为什么自动化不了**：本地闸门（`installMirrorTimelineStorageGate` 让 `timeline.available(session)` 对镜像返回 false）、HTTP 路由守卫（`/timeline/edit` 转发）和投影叠加桥都有单元测试，但三个都在双桩或真实 `node:http` 上证明；真正要证明的是一台真实主机上 `dsh-timeline` 的 Host 插件、远端存储、`mirrors.json` 落盘与浏览器界面一起工作时没有本地副作用。本轮对着 SSH 别名 `native3` 实跑了 `node scripts/acceptance/run.mjs --target native3 --scenario env-certify --json --out test-results/rc5-timeline-accept`：退出 2、`environment-invalid`，主机上的 agent `2.2.3-dev-20261226-133808-1opj` 与本轮插件档案里的 `2.2.3-dev-20261227-164755-zjfy` 不是同一构建，需先经插件重新 provision（会重启远端 `dsh web`）才能在同一构建上测；此外套件里还没有远端启用 `dsh-timeline` 的镜像场景，临时 profile 需组合 `dsh-timeline` 并准备模型凭据，所以没有继续在共享主机上做会中断他人的重装。日志与判定在仓库的 `test-results/rc5-timeline-accept/run.log`、`verdict.json`（gitignored，仅本机证据）。
 
-试过/待试的路径：
+试过并失败的路径：
 
 | 尝试 | 结果 |
 |---|---|
 | 仅在本地单测里安装 `installMirrorTimelineStorageGate` 并断言 `available({id: mirror})` 为 false | 证明闸门逻辑；不证明真实 dsh-timeline 的 reports/reminders 在镜像上真的不再触发 |
 | 检查 rc5 源码中 reports/reminders/append 均经 `storage.available` 门 | 只读源码证据（`dsh-timeline` 的 `reports.ts`、`reminders.ts` 与 `storage.ts` 中都以 `storage.available(session)` 为闸门），不是运行证据 |
-| 真实主机上按 `docs/contributing/acceptance.md` 跑隔离 profile + 远端启用 timeline 的 scenario | 本会话不可用（无 SSH 主机/凭据） |
+| 对 `native3` 跑 `env-certify`（`--out test-results/rc5-timeline-accept`） | 可达；退出 2 `environment-invalid`：主机 agent 与插件档案里的 agent 版本不一致，未 provision，且没有 timeline 镜像 scenario |
 
 **人工验收怎么做**：
 
