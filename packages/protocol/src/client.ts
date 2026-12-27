@@ -59,8 +59,20 @@ import {
   terminalReadScreenPath,
   terminalShellsPath,
   terminalWatchPath,
+  forgePanelCallPath,
+  forgePanelWatchPath,
+  forgeEnsurePath,
   AGENT_ROUTES,
 } from './routes.ts'
+import {
+  ForgePanelNativeFailure,
+  isForgeEnsureResult,
+  isForgePanelOutcome,
+  isForgePanelWatchRefusal,
+  type ForgeEnsureResult,
+  type ForgePanelOutcome,
+  type ForgePanelRequest,
+} from './forge.ts'
 import { parseSseStream } from './sse.ts'
 import type {
   RemoteCatalogRequest,
@@ -1414,6 +1426,92 @@ export class RemoteAgentClient {
       })
     }
     return response
+  }
+
+  /**
+   * Call one allowed native Forge panel method on a remote Session.
+   *
+   * The route supplies `sessionId`; `request.args` are the other wire fields.
+   * A native refusal returns its outcome instead of being thrown, so its code
+   * and message reach the browser unchanged.
+   */
+  async callForgePanel(
+    sessionId: string,
+    request: ForgePanelRequest,
+    signal?: AbortSignal,
+  ): Promise<ForgePanelOutcome> {
+    return await this.#request(
+      forgePanelCallPath(sessionId),
+      isForgePanelOutcome,
+      { method: 'POST', body: request, ...(signal === undefined ? {} : { signal }) },
+    )
+  }
+
+  /**
+   * Watch one native Forge panel stream on a remote Session.
+   *
+   * The response is SSE (`event: frame` carrying one native JSON frame each) or
+   * a JSON refusal for a native failure before the first frame. After the first
+   * frame, an error or end simply ends this iterable; it is never converted
+   * into a made-up success state.
+   */
+  async *watchForgePanel(
+    sessionId: string,
+    request: ForgePanelRequest,
+    signal: AbortSignal,
+  ): AsyncGenerator<unknown> {
+    const headers = this.#headers()
+    headers.set('accept', 'text/event-stream, application/json')
+    headers.set('content-type', 'application/json')
+    let response: Response
+    try {
+      response = await this.#fetch(`${this.baseUrl}${forgePanelWatchPath(sessionId)}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(request),
+        redirect: 'error',
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) return
+      throw error
+    }
+    if (!response.ok) await this.#throwResponseError(response)
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.startsWith('application/json')) {
+      const envelope: unknown = await response.json().catch((error: unknown) => {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned invalid JSON', cause: error })
+      })
+      if (isForgePanelWatchRefusal(envelope)) throw new ForgePanelNativeFailure(envelope.error)
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an unrecognized envelope' })
+    }
+    if (!contentType.startsWith('text/event-stream')) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: `remote agent returned ${JSON.stringify(contentType)} instead of text/event-stream`,
+      })
+    }
+    const body = response.body
+    if (body === null) return
+    for await (const message of parseSseStream(body)) {
+      if (message.event !== 'frame' || message.data === '') continue
+      let frame: unknown
+      try {
+        frame = JSON.parse(message.data)
+      } catch (error) {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed forge panel JSON', cause: error })
+      }
+      yield frame
+    }
+  }
+
+  /** Read or reconcile the official Forge bundle through the remote native manager. */
+  async ensureForgeBundle(signal?: AbortSignal): Promise<ForgeEnsureResult> {
+    return await this.#request(
+      forgeEnsurePath(),
+      isForgeEnsureResult,
+      { method: 'POST', body: {}, ...(signal === undefined ? {} : { signal }) },
+    )
   }
 
   async #request<T>(

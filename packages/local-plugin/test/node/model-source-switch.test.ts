@@ -29,6 +29,7 @@ function fakeContext() {
   return {
     get: () => undefined,
     logger: { info() {}, warn() {}, error() {}, debug() {} },
+    emit() {},
   } as never
 }
 

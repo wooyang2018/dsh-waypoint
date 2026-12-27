@@ -74,6 +74,8 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 `requires.agentVersion` 由 `run.mjs` 从那个归档填入，不写进场景文件。场景自己写它只为钉一个旧构建（会以 `scenarios.lock.json` 的 diff 进评审），写 `false` 是「测部署本身」的退出，而 `pluginConfig.autoProvision: true` 把旧包降级成 warning：那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实。
 
+**镜像会话 Forge 面板 / 远端 worktree 的真实验收缺口。** 当前场景清单没有任何一条观察原生 Forge 面板或远端 worktree。规格 [2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的 A1–F2 矩阵（官方套件启用与 `autoProvision` 授权、原生 `restart-required` 的一次有界重启、草稿打开面板的单飞物化、原生开关/失败/恢复、远端模型工具进入退出、目录删除后恢复、归档真实删除与影子删除后的原生清理提示）仍**待真实主机 rc5 原生 UI 完整验证**；`native3` 目标只读取过版本，目前只有单元层证据（协议信封、桥与适配器替身、本地安全网）。单元测试通过不代表真实网关授权、原生 `follow` 首帧、原生重启实况或用户可见清理结果成立；证据状态与验收步骤见 [open-items.md](open-items.md#验收覆盖的缺口)。
+
 这四处判据的守卫在 `scripts/acceptance/env.test.mjs`，这一页不再复述。
 
 ## 驱动

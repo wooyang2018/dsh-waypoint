@@ -29,6 +29,8 @@ import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
 import { installRemoteFileReferences } from './remote/file-references.ts'
 import { installMirroredWorktreeRefusal } from './remote/worktree.ts'
+import { RemoteForgePanels } from './remote/forge.ts'
+import { installRemoteForgeController } from './remote/forge-controller.ts'
 import { installRemoteSessionQueue } from './remote/session-queue.ts'
 import { installHttpGuard } from './remote/http-guard.ts'
 import { installProjectionOverlay } from './remote/projection-bridge.ts'
@@ -103,6 +105,17 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   })
   const catalogInvalidators = new Set<(sessionId?: string, hostId?: string) => void>()
   const mirrors = new RemoteMirrorService(ctx, service, resolved)
+  const forgePanels = new RemoteForgePanels(ctx, service, mirrors)
+  ctx.effect(
+    () => mirrors.setForgeArchiveReceipts(() => {}),
+    'dsh-waypoint: Forge archive receipts',
+  )
+  ctx.effect(
+    () => ctx.on('dsh-waypoint/host-disconnected', hostId => {
+      mirrors.forgetForgeArchiveReceipts(hostId)
+    }),
+    'dsh-waypoint: forget Forge archive receipts on disconnect',
+  )
   mirrors.setCatalogInvalidator((sessionId, hostId) => {
     for (const invalidate of catalogInvalidators) invalidate(sessionId, hostId)
   })
@@ -234,6 +247,18 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   }, child => {
     const controller = child.get('terminalController')
     return controller === undefined ? () => {} : installRemoteTerminalController(child, controller, terminals)
+  })
+  // The official Forge bundle is optional. Install routing only when its native
+  // controller is present; its absence leaves the rest of the plugin running.
+  // The dispatcher in that controller is the only Forge state machine: this
+  // installer routes Session-scoped calls to the mirror's owning host and keeps
+  // every other method and every local Session on the stock implementation.
+  ctx.inject(['forgePanel'], child => {
+    child.effect(() => {
+      const controller = child.get('forgePanel') as unknown as object | undefined
+      if (controller === undefined) return () => {}
+      return installRemoteForgeController(child, controller, forgePanels)
+    }, 'dsh-waypoint: gateway Forge panel routing')
   })
 
   ctx.effect(

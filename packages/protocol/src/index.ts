@@ -298,8 +298,35 @@ export {
   terminalReadScreenPath,
   terminalShellsPath,
   terminalWatchPath,
+  forgePanelCallPath,
+  forgePanelWatchPath,
+  forgeEnsurePath,
 } from './routes.ts'
 export type { AgentRoute } from './routes.ts'
+
+export {
+  FORGE_BUNDLE,
+  FORGE_PANEL_METHODS,
+  ForgePanelNativeFailure,
+  forgePanelMethod,
+  isForgeEnsureResult,
+  isForgeJsonValue,
+  isForgePanelFailure,
+  isForgePanelOutcome,
+  isForgePanelRequest,
+  isForgePanelWatchRefusal,
+} from './forge.ts'
+export type {
+  ForgeEnsureResult,
+  ForgePanelFailure,
+  ForgePanelMethod,
+  ForgePanelMethodSpec,
+  ForgePanelOutcome,
+  ForgePanelRequest,
+  ForgePanelWatchRefusal,
+  ForgeUnavailableReason,
+  ForgeWaypointUnavailableReason,
+} from './forge.ts'
 
 export { parseSseStream } from './sse.ts'
 export type { SseMessage } from './sse.ts'

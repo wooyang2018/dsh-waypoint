@@ -62,3 +62,4 @@
 | [移除停机注记、`ask` 主机密钥选项与 `remoteDshVersion`](specs/2026-12-26-agent-discovery-config-cleanup.md) | 状态文件只写绑定事实、发现返回结构化结果与恢复规则表，以及两项配置删除的范围与验收 | 实施者、审查者 |
 | [模型凭据只保留按主机的两种模式](specs/2026-12-26-simplify-model-credential-modes.md) | 删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理 | 实施者、审查者 |
 | [配置键收敛为每个包一张字段表](specs/2026-12-26-config-fields-table.md) | 如何让每个包唯一的 `CONFIG_FIELDS` 表同时派生 schema、默认值、数值范围与 `resolveConfig`，以及两个跨键例外保留在哪 | 实施者、审查者 |
+| [镜像会话的完整远端 worktree](specs/2026-12-27-remote-worktree.md) | 镜像会话的原生 Forge 面板如何整面板委托给远端原生控制器、草稿何时物化、连接期怎样确保官方套件与每周期一次有界重启，以及归档清理与证据边界 | 实施者、评审者 |

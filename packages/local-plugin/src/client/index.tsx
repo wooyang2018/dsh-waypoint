@@ -19,7 +19,6 @@ import { installNativeWorkspaceRouting } from './routing.ts'
 import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
-import { installMirrorForgeWorktreeRefusal } from './mirror-worktree-refusal.ts'
 import { installMirrorGoalActivation, type RemoteGoalsCarrier } from './mirror-goal-activation.ts'
 import { installScheduleMerge, type RemoteScheduleCarrier } from './schedule-merge.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
@@ -113,15 +112,6 @@ export function apply(ctx: Context): void {
         return () => dispose?.()
       }, 'dsh-waypoint: merged Schedule')
     })
-    const forgeFace = (scope as unknown as { remote?: { forgePanel?: unknown } }).remote?.forgePanel
-    if (forgeFace !== undefined) {
-      ctx.effect(() => installMirrorForgeWorktreeRefusal(
-        ctx,
-        forgeFace as Parameters<typeof installMirrorForgeWorktreeRefusal>[1],
-        api,
-        t,
-      ), 'dsh-waypoint: refuse worktrees for mirrors')
-    }
   })
   installSessionIdCopy(ctx, api, t)
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')

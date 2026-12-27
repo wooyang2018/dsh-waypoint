@@ -143,8 +143,6 @@ export const zh = {
     '远端会话的预设由宿主管理，请新建一个会话来换预设。',
   'error.mirrorExportUnsupported':
     '导出读取的是远端会话日志，镜像会话在本地没有这份日志；请在远端 DSH 网页（{host}）里导出这个会话。',
-  'error.mirrorWorktreeUnsupported':
-    '镜像会话的 Git 工作树由远端主机管理，当前不支持在本地创建、切换或恢复。请在远端主机或远端终端里运行 git worktree。',
   'error.mirrorTimelineUnsupported':
     '时间线的编辑只能在拥有这段会话的远端主机上进行，而当前远端没有可写的时间线（未启用远端 Timeline，或远端 Agent 版本过旧）；本地不会写入镜像会话。请到远端 DSH 的 Web UI 中编辑时间线，或重装远端 Agent 后重试。',
   'error.mirrorTimelineDraft':
@@ -504,8 +502,6 @@ export const en: Record<CopyKey, string> = {
     'A remote Session\'s preset belongs to the host. Start a new Session to run under a different preset.',
   'error.mirrorExportUnsupported':
     'Export reads the Session log on the machine that owns the Session, which a mirrored Session does not have here. Open the Session in the remote DSH web UI ({host}) to export it.',
-  'error.mirrorWorktreeUnsupported':
-    'Git worktrees for a mirrored Session belong to the remote host. Creating, entering, or restoring one is not supported here; run git worktree on the remote host or in its terminal.',
   'error.mirrorTimelineUnsupported':
     'Timeline edits belong to the host that owns this Session, and the remote has no writable Timeline (the remote Timeline is not enabled or the remote agent is too old). Nothing was written to the local mirror. Edit Timeline in the remote DSH web UI, or reinstall the remote agent and try again.',
   'error.mirrorTimelineDraft':

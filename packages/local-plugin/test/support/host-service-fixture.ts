@@ -145,6 +145,14 @@ export async function hostServiceFixture(overrides: {
   readonly webUrlError?: { readonly code: string; readonly message: string }
   readonly capabilities?: readonly string[]
   readonly agentVersion?: string
+  /** Optional agent stub replacing the built-in health/web-url fake. */
+  readonly agentStub?: (options: {
+    readonly webUrl?: Record<string, unknown>
+    readonly capabilities?: readonly string[]
+    readonly agentVersion?: string
+  }) => Promise<{ url: string; close(): Promise<void> }>
+  /** Optional explicit per-host autoProvision persisted with the fixture record. */
+  readonly autoProvision?: boolean
   readonly startTunnel?: (options: TunnelOptions) => Promise<Tunnel>
   readonly startForward?: (options: PortForwardOptions) => Promise<PortForwardTunnel>
   /**
@@ -182,12 +190,19 @@ export async function hostServiceFixture(overrides: {
     connectTimeoutMs: 1_000,
     ...overrides.config,
   }, { DSH_HOME: home })
-  const agent = await fakeAgent({
-    ...overrides.webUrl === undefined ? {} : { webUrl: overrides.webUrl },
-    ...overrides.webUrlError === undefined ? {} : { webUrlError: overrides.webUrlError },
-    ...overrides.capabilities === undefined ? {} : { capabilities: overrides.capabilities },
-    ...overrides.agentVersion === undefined ? {} : { agentVersion: overrides.agentVersion },
-  })
+  const agent = overrides.agentStub === undefined
+    ? await fakeAgent({
+      ...overrides.webUrl === undefined ? {} : { webUrl: overrides.webUrl },
+      ...overrides.webUrlError === undefined ? {} : { webUrlError: overrides.webUrlError },
+      ...overrides.capabilities === undefined ? {} : { capabilities: overrides.capabilities },
+      ...overrides.agentVersion === undefined ? {} : { agentVersion: overrides.agentVersion },
+    })
+    : await overrides.agentStub({
+      ...overrides.webUrl === undefined ? {} : { webUrl: overrides.webUrl },
+      ...overrides.capabilities === undefined ? {} : { capabilities: overrides.capabilities },
+      ...overrides.agentVersion === undefined ? {} : { agentVersion: overrides.agentVersion },
+    })
+  const port = Number(new URL(agent.url).port)
   const tunnels: RecordedTunnel[] = []
   const forwards: RecordedForward[] = []
   const startTunnel = overrides.startTunnel ?? (async () => {
@@ -220,7 +235,10 @@ export async function hostServiceFixture(overrides: {
   })
   // The fixture host is seeded with an explicit source so cases unrelated to
   // model credentials do not need a local key to connect.
-  const target = parseSshTarget('user@127.0.0.1:1')
+  // The custom server must report its bound loopback URL; port zero is not
+  // a usable endpoint for the host record. Keep the real fixture target when
+  // a caller provides an already-running test server with its own URL.
+  const target = parseSshTarget(`user@127.0.0.1:${String(port === 0 ? 1 : port)}`)
   const label = validateHostLabel(target.host)
   const hostId = hostIdFor(target.canonical, label)
   await new HostStore(join(home, 'waypoint', 'hosts.json')).add({
@@ -232,6 +250,7 @@ export async function hostServiceFixture(overrides: {
     token: 'test-token-0123456789',
     modelSource: overrides.modelSource ?? 'direct',
     autoConnect: false,
+    ...overrides.autoProvision === undefined ? {} : { autoProvision: overrides.autoProvision },
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   })

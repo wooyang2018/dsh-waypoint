@@ -171,6 +171,7 @@ import { HeartbeatTicker } from './heartbeat.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { NativeTerminalBridge, resolveLoginShell } from './terminal.ts'
+import { NativeForgeBridge } from './forge.ts'
 import { RemoteCatalogService } from './catalog.ts'
 import { sessionReferenceCandidates } from './session-references.ts'
 
@@ -382,6 +383,8 @@ export class RemoteAgentService {
    * uplink queue.
    */
   readonly terminals: NativeTerminalBridge
+  /** Proxy of this Host's native Forge panel; worktree state stays native. */
+  readonly forge: NativeForgeBridge
   /**
    * Remote-side catalog and command execution.
    *
@@ -448,6 +451,7 @@ export class RemoteAgentService {
       dshVersion,
     })
     this.terminals = new NativeTerminalBridge(ctx, sessionId => resolveLiveAgent(ctx, sessionId))
+    this.forge = new NativeForgeBridge(ctx)
     this.catalog = new RemoteCatalogService(ctx, (sessionId, data, name) =>
       this.#admitForwardedFile(sessionId, data, name), sessionId => resolveLiveAgent(ctx, sessionId))
   }
@@ -630,6 +634,9 @@ export class RemoteAgentService {
         // terminal bridge forwards to. The old `terminal` capability named the
         // retired self-managed PTY surface and is deliberately not advertised.
         ...this.terminals.available() ? ['terminal.native' as const] : [],
+        // The native panel, gateway and owner peer must all exist in this
+        // process. Whether a worktree is editable remains the panel's answer.
+        ...this.forge.available() ? ['forge.panel' as const] : [],
         ...this.#fileUploadsService() === undefined ? [] : ['session.file-attachment' as const],
         ...this.#attachmentStore() === undefined ? [] : ['attachment.read' as const],
         // Execution is advertised separately from the catalog because a client

@@ -84,6 +84,8 @@ import {
 } from './http-bodies.ts'
 import { parseBearer, tokensEqual } from './auth.ts'
 import { entry, type RouteHandlers } from './handler-table.ts'
+import { asForgePanelRequest, type NativeForgeBridge } from './forge.ts'
+import type { ForgePanelRequest } from '@dsh-waypoint/protocol'
 import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
@@ -388,6 +390,23 @@ const AGENT_HANDLERS = {
       const sessionId = terminalSessionId(url)
       await streamTerminalFrames(ctx, service, req, res, `terminal ${route.terminalId} retention`, signal =>
         service.terminals.retain(sessionId, route.terminalId, signal))
+    },
+  }),
+  'forge-ensure': entry('forge-ensure', {
+    POST: async (_route, _body, { service, res }) => {
+      sendJson(res, await service.forge.ensureBundle())
+    },
+  }),
+  'forge-panel-call': entry('forge-panel-call', {
+    POST: async (route, body, { req, res, service }) => {
+      const request = asForgePanelRequest(body, 'call')
+      sendJson(res, await service.forge.call(route.sessionId, request, watchCancellation(req, res)))
+    },
+  }),
+  'forge-panel-watch': entry('forge-panel-watch', {
+    POST: async (route, body, { ctx, req, res, service }) => {
+      const request = asForgePanelRequest(body, 'stream')
+      await streamForgePanel(ctx, service, req, res, route.sessionId, request)
     },
   }),
   'terminal-read-screen': entry('terminal-read-screen', {
@@ -1433,6 +1452,102 @@ async function streamFileWatch(
     req.off('close', onClose)
     controller.abort()
   }
+}
+
+/**
+ * Stream one native Forge panel watch.
+ *
+ * The bridge pulls the first native frame before anything is written. A native
+ * refusal or unavailable service can therefore answer with a JSON failure
+ * envelope, which the protocol client raises as the same native code the local
+ * adapter rebuilds for the browser. Only after that first frame is accepted
+ * does the response become SSE `event: frame` with comment heartbeats; a later
+ * native error or end closes the stream. Closing the request aborts only this
+ * native watch, never a worktree request or creation.
+ */
+async function streamForgePanel(
+  ctx: Context,
+  service: RemoteAgentService,
+  req: IncomingMessage,
+  res: ServerResponse,
+  sessionId: string,
+  request: ForgePanelRequest,
+): Promise<void> {
+  // A POST is fully read before this handler runs, so "aborted" on the request
+  // and premature "close" on the response are the signals that the caller went
+  // away; a request "close" after its body ends is normal and must not abort
+  // the watch before its first frame.
+  const controller = new AbortController()
+  const onClose = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  req.on('aborted', onClose)
+  res.on('close', onClose)
+  let opened: Awaited<ReturnType<NativeForgeBridge['watch']>>
+  try {
+    opened = await service.forge.watch(sessionId, request, controller.signal)
+  } catch (error) {
+    const gone = controller.signal.aborted && !res.writableEnded
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    if (gone) return
+    if (error instanceof RemoteProtocolError) throw error
+    ctx.logger.warn('dsh-waypoint-agent: forgePanel/%s watch could not open: %s', request.method, String(error))
+    throw new RemoteProtocolError({
+      code: 'forge/unavailable',
+      message: `native forgePanel/${request.method} watch could not open`,
+      cause: error,
+    })
+  }
+  const goneBeforeHeaders = controller.signal.aborted && !res.writableEnded
+  if (opened.kind === 'refused') {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    if (!goneBeforeHeaders) sendNativeForgeRefusal(res, opened.error)
+    return
+  }
+  if (goneBeforeHeaders) {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    void opened.frames[Symbol.asyncIterator]().return?.(undefined).catch(() => undefined)
+    return
+  }
+  const sse = openSseStream(res, { cache: 'no-store', intervalMs: service.config.heartbeatMs })
+  try {
+    for await (const frame of opened.frames) {
+      if (controller.signal.aborted || res.writableEnded) break
+      sse.write('frame', frame)
+    }
+    sse.close()
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      ctx.logger.warn('dsh-waypoint-agent: forgePanel/%s %s stream failed: %s', request.method, sessionId, String(error))
+    }
+    sse.close()
+  } finally {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+  }
+}
+
+/**
+ * Answer a native refusal from the pre-first-frame pull. The call succeeded at
+ * the transport level and the native business outcome is the body, so it uses
+ * HTTP 200 with a JSON content type rather than a waypoint failure envelope.
+ */
+function sendNativeForgeRefusal(res: ServerResponse, error: { code: string, message: string, details?: unknown }): void {
+  if (res.writableEnded || res.destroyed) return
+  res.statusCode = 200
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store, no-transform')
+  res.end(JSON.stringify({
+    ok: false,
+    error: { code: error.code, message: error.message, ...error.details === undefined ? {} : { details: error.details } },
+  }))
 }
 
 /**

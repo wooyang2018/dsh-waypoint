@@ -88,13 +88,13 @@
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `autoProvision` | `true` | 发现不到 agent 时是否自己装 DSH 与 agent；发现已安装但未运行时是否自动重启 | 一台必须人工维护的主机：关掉它，插件只连不管（不装也不重启）。这是“人工维护”的受支持做法，比反复重装靠谱 |
+| `autoProvision` | `true` | 发现不到 agent 时是否自己装 DSH 与 agent；发现已安装但未运行时是否自动重启。**它同时是该主机连接期是否由插件代为确保官方 Forge 套件的授权**：生效值为真时每次连接都会调用远端 agent 的 `/forge/ensure`，经原生 `pluginManager` 选择安装自带的官方 `@deepseek-ai/dsh-experimental-forge-bundle`；原生回答 `restart-required` 时按 `remoteStart` 每显式连接周期最多自动重启一次。为假时不调用 ensure、不写远端 profile、不触发因 Forge 而起的重启 | 一台必须人工维护的主机：关掉它，插件只连不管（不装也不重启，也不代为确保 Forge 套件）。这是“人工维护”的受支持做法，比反复重装靠谱；远端已启用的官方 Forge 仍照常使用 |
 | `remoteDshHome` | `~/.dsh` | 远端 DSH home | 远端用独立的 home（测试环境、多账户）时 |
 | `remoteGlobalPrefix` | `''` → `npm prefix -g` | 拥有 `dsh` 与 `pnpm` 的 npm 全局前缀 | npm 写不了默认前缀时，设为你拥有的目录（如 `~/npm-global`）。**没有回退位置** |
 | `remotePnpmVersion` | `11.21.0` | 装到远端的 pnpm 版本 | pnpm 上游有影响你工作流的变更时；一般不必动 |
 | `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
 | `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |
-| `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none` |
+| `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none`。`systemd` 与 `nohup` 也允许连接期 Forge 启用遇到原生 `restart-required` 时使用既有重启路径执行一次有界重启；`none` 不代为启动或重启，只报告需手动重启的原因 |
 | `provisionTimeoutMs` | `600000`（60 000–1 800 000） | `ensureInstalled` 一次调用的总预算：目录准备、上传、bootstrap 脚本与等待 agent 就绪共用同一个截止时刻 | 极慢链路上首次装 DSH 时调大（默认预算同时覆盖安装脚本与等待 agent 两段）；调大它不如修网络 |
 
 `remoteStart` 的三个值差别很实际：
@@ -106,6 +106,17 @@
 安装与重启都选定一次部署方式，并把请求模式与实际模式记录在 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。**Restart remote DSH** 按记录（或旧安装的活跃单元/`web.pid`）重启，不重新探测；请求从 `systemd` 改为 `nohup`（或反向）时，重启会先停止原路径并确认它停下，停不下就失败，不会同时起两个 `dsh web`。`none` 下没有可重启的进程——那种部署由别的机制监督，安装/重启都不等待状态文件；若记录显示主机本来由 systemd 或 nohup 监督而后改为 `none`，会先停掉它再报告未启动。
 
 `autoProvision: false` 的语义常被读反：它不是“不装任何东西”，而是“发现不到或发现未运行时都不自动安装/重启”。一次已经成功的安装仍然会被手动 **Reinstall remote agent** 替换——那个按钮是显式的。
+
+### Forge 套件启用与连接周期
+
+官方套件 `@deepseek-ai/dsh-experimental-forge-bundle` 由远端安装的 DSH 自带，默认不在 `web` profile 的选中集合里。**没有新增配置键**：是否由 waypoint 代为确保，只看该主机生效的 `autoProvision`（主机记录覆盖全局）。在 `autoProvision` 生效值为真时，每次新连接在健康、agent 版本与模型环境对账之后、报告已连接之前调用一次 `/forge/ensure`：
+
+- 远端已经启用且原生 Forge 桥（原生 `forgePanel`、`typertGateway`、owner peer）与 `worktrees` 服务都活着：直接 `ready`，不调用 `setBundleEnabled`、不写 manifest、不重启；
+- 未启用、只选中但服务没运行或原生正在热加载：由远端原生 `pluginManager.setBundleEnabled` 决定选择、保存与重载，waypoint 不手改 profile 文件、不在远端 `pnpm add`；原生返回 `applied` 但服务仍缺时报 `unavailable`（`runtime-missing`），不自行重启；
+- 原生返回 `restart-required`：只有 `remoteStart` 为 `systemd` 或 `nohup` 时才用既有重启脚本重启远端一次，授权按**连接周期**计（从一次显式 Connect / Reconnect 或首次 provision 连接开始，同一次重启和它引起的自动重连仍属于该周期）。周期内已用过唯一一次自动重启后再次遇到 `restart-required`、或重启失败/脚本失败，就停止并在后续 Forge 调用里给出 `ensure-not-ready` 的可操作原因；手动 Reconnect 或下一次显式连接是新周期，可再授权一次。`remoteStart: none` 不代为重启，直接报告需手动重启；
+- 原生管理器缺失、套件缺失/不兼容或原生报错，返回 `unavailable` 并记录 `reason`（`manager-unavailable`、`bundle-missing`、`bundle-incompatible`、`native-failed`、`runtime-missing`）与原生消息摘要。任何非 `ready` 结果都不使主机连接失败：普通镜像、文件、终端仍可用，只有镜像的 Forge 委托以 `waypoint/forge-unavailable`（`details.reason: 'ensure-not-ready'`）说明刚才的原因，提示重连再检查。health tick 不调用 ensure、不形成新周期；连接故障引发的自动重连仍属同一显式周期，会再次核对 ensure 但不会因此获得第二次重启授权。
+
+`autoProvision` 生效值为假时，连接期协调器不调用 ensure、不写远端 manifest、不触发因 Forge 而起的重启，也不卸载或改变远端已有选择；镜像的 Forge 委托只由健康能力 `forge.panel` 与实际原生调用决定。已启用并运行的官方套件照常可用；未启用时调用得到 `waypoint/forge-unavailable`，消息提示远端未启用/没有可用配置，或在远端启用套件、为本主机开启 `autoProvision` 后重连。结果只活在本次连接内，连接断开或移除主机即清除；启用的选择由远端原生管理器永久保存在远端 profile，远端自己的 Web UI 也会看到该官方套件被选中，waypoint 不撤销它。
 
 ### 2.4 模型凭据
 

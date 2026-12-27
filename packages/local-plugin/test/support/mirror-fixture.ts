@@ -37,6 +37,7 @@ import type { HostView } from '../../src/hosts/types.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import type { MirrorRecordWriter } from '../../src/mirror/events.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
+import type { ForgeAvailability } from '../../src/remote/forge.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
 
 interface FixtureSelection { provider: string; model: string; reasoningEffort?: string }
@@ -1010,11 +1011,40 @@ export function harness(
     perHost?: Readonly<Record<string, readonly WorkspaceChoice[]>>
   } = {}
 
+  /** Per-host Forge availability and capability overrides; no host view owns them. */
+  const hostAdapters = new Map<string, {
+    readonly availability: ForgeAvailability
+    readonly capabilities?: readonly string[]
+  }>()
+  const projectHost = (choice: HostChoice): HostView => {
+    const adapter = hostAdapters.get(choice.id)
+    const advertised = adapter?.capabilities ?? (adapter === undefined ? undefined : capabilities)
+    return hostView({
+      ...choice,
+      ...(advertised === undefined ? {} : {
+        hostInfo: {
+          hostId: choice.id,
+          hostname: 'fixture-host',
+          platform: 'linux',
+          arch: 'x64',
+          dshVersion: '0.3.0-rc.5',
+          agentVersion: '2.2.3',
+          home: '/home/fixture',
+          loginShell: '/bin/sh',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          protocolVersion: 1,
+          capabilities: advertised,
+          workspaceCount: 1,
+          modelRouteIds: [],
+        },
+      }),
+    })
+  }
   const hosts = {
-    list: (): HostView[] => (catalogExtra.hosts ?? [host]).map(hostView),
+    list: (): HostView[] => (catalogExtra.hosts ?? [host]).map(projectHost),
     hostView: (id: string): HostView | undefined => {
       const choice = (catalogExtra.hosts ?? [host]).find(item => item.id === id)
-      return choice === undefined ? undefined : hostView(choice)
+      return choice === undefined ? undefined : projectHost(choice)
     },
     workspaces: async (hostId: string): Promise<readonly RemoteWorkspace[]> => {
       const scoped = catalogExtra.perHost?.[hostId]
@@ -1180,7 +1210,12 @@ export function harness(
      * not care about negotiation is not accidentally exercising the
      * "unsupported" path. `setCapabilities` narrows it.
      */
-    supportsAgent: (_hostId: string, capability: string) => capabilities.includes(capability),
+    supportsAgent: (hostId: string, capability: string) => {
+      const adapter = hostAdapters.get(hostId)
+      return (adapter === undefined ? capabilities : adapter.capabilities ?? capabilities).includes(capability)
+    },
+    /** The current connection's Forge observation, as the real host service reports it. */
+    forgeAvailability: (hostId: string): ForgeAvailability => hostAdapters.get(hostId)?.availability ?? { status: 'not-connected' },
     /**
      * The raw client a best-effort read reaches.
      *
@@ -1740,6 +1775,10 @@ export function harness(
     get catalogCalls() { return catalogCalls },
     /** Narrow what the fake host advertises, to exercise a host missing a capability. */
     setCapabilities(next: string[]) { capabilities = next },
+    /** Forge availability/capabilities this connection would expose to the adapter. */
+    setForgeHost(hostId: string, availability: ForgeAvailability, advertised?: readonly string[]) {
+      hostAdapters.set(hostId, { availability, ...(advertised === undefined ? {} : { capabilities: advertised }) })
+    },
     foldGoalProjections,
     /**
      * Pretend this process runs on `next` for every path decision.

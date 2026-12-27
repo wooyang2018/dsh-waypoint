@@ -238,6 +238,14 @@ export type AgentCapability =
    */
   | 'terminal.native'
   /**
+   * The agent forwards a mirrored Session's Forge panel to its own DSH Host's
+   * native `forgePanel` controller. Advertised only when `typertGateway`,
+   * `connection.browserPeer` and the native `forgePanel` service exist in that
+   * DSH Host. It says the panel can be addressed, not that a worktree is
+   * editable today.
+   */
+  | 'forge.panel'
+  /**
    * The agent admits prompt `file` parts into its own attachment store.
    *
    * Advertised separately from `session.unarchive` rather than folded into

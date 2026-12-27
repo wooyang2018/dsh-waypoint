@@ -461,6 +461,10 @@ export function localScriptedProvider(port) {
  * @property {'direct' | 'proxy'} [hostModelSource] Credential source written on
  *   the added host (default `direct`; local-scripted-model scenarios use `proxy`).
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
+ * @property {readonly string[]} [officialBundles] Official optional bundle
+ *   packages to install and select in the throwaway profile. Only these names
+ *   from the pinned release are accepted; no package is added to another
+ *   profile or to the remote installation.
  * @property {boolean} [addHost] Add and connect the host (default true).
  * @property {'web' | 'desktop'} [carrier] Which host renders the page (default `web`).
  */
@@ -507,8 +511,28 @@ export async function startHost(options) {
   // broken", the same misdiagnosis the line above exists to prevent. A scenario
   // that waits for a card then fails on a timeout that says nothing about why.
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-approval@${dshVersion}`], home)
+  for (const bundle of options.officialBundles ?? []) {
+    if (bundle !== '@deepseek-ai/dsh-experimental-forge-bundle') {
+      throw new Error(`startHost: unsupported official optional bundle ${JSON.stringify(bundle)}`)
+    }
+    runCli(launch, ['plugin', '--profile', 'web', 'add', `${bundle}@${dshVersion}`], home)
+  }
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
+  if ((options.officialBundles ?? []).length > 0) {
+    // `plugin add` installs the official optional bundle and saves the profile
+    // dependency. Native plugin-manager selection, not a hand-written profile
+    // edit, switches its patch layer on; the model comes from the real service.
+    const raw = readFileSync(join(home, 'profiles', 'web', 'package.json'), 'utf8')
+    const manifest = JSON.parse(raw)
+    manifest.dsh ??= {}
+    manifest.dsh.profile ??= {}
+    manifest.dsh.profile.bundles = [
+      ...(manifest.dsh.profile.bundles ?? []),
+      ...(options.officialBundles ?? []).filter(bundle => !(manifest.dsh.profile.bundles ?? []).includes(bundle)),
+    ]
+    writeFileSync(join(home, 'profiles', 'web', 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  }
   /** @type {import('../local-scripted-model.mjs').LocalScriptedModel | undefined} */
   let localModel
   let localProviders = ''

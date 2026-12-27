@@ -47,6 +47,8 @@
 
 `apply` 按依赖顺序挂载这些：先构造 `RemoteHostsService` 与 `RemoteMirrorService`，再 `mirrors.start()` → `service.start()` → `mirrors.sync()`，最后才注册 `/api` 路由、Host 服务替换与模型工具（`packages/local-plugin/src/index.ts` 的 `apply`）。顺序是刻意的：镜像必须在第一次读主机库或第一次 `await` 连接之前就拥有自己的关系表，否则启动时的重放会把远端会话当成本地会话处理。
 
+同一个 `apply` 还构造 `RemoteForgePanels` 并在 `ctx.inject(['forgePanel'], …)` 里安装 `installRemoteForgeController`（`packages/local-plugin/src/remote/forge-controller.ts`）：原生 Forge 面板只有在远端 DSH 组合了官方 Forge 套件时才存在，缺席时插件的其余部分照常启动。镜像会话的 Session 作用域 Forge 方法由这个适配器整面板委托给拥有它的远端原生控制器，本地不运行 Forge 的 `WorktreeCreations` 状态机（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)）。
+
 ## 2. 每个包拥有什么
 
 | 包 | 运行时角色 | 入口 |
@@ -60,7 +62,7 @@
 
 ## 3. 被替换的 Host 服务
 
-边界不在一个点上。`packages/local-plugin/src/index.ts` 在多个 Host 服务上替换方法，每个被补丁的服务都经过契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由。它们分四组。
+边界不在一个点上。`packages/local-plugin/src/index.ts` 在多个 Host 服务上替换方法；多数被补丁的服务经过契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由。它们分五组，最后一组是按协议允许清单直接安装的原生面板路由。
 
 要核对这份名单时不要相信这张表：`grep -o "ctx.get('[a-zA-Z]*')" packages/local-plugin/src/remote/*.ts | sort -u` 加上 `index.ts` 里那两张表才是答案。
 
@@ -70,6 +72,7 @@
 | 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
 | 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择）、`workspaceRegistry`（归档：只替换 `archiveSession`，远端成功后删除本地影子；`unarchiveSession` 不替换）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog`、`desktopFiles`（镜像路径的原生打开与关联应用查询拒绝） | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)）。`desktopFiles` 是按路径寻址（不经 Session），所以不改变右列的会话计数 |
 | 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`approval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)）。`approval` 是 `dsh-user-approval` 注册服务时用的名字，与包名不同 |
+| 原生 Forge 面板 | `forgePanel`（可选原生服务，仅当远端 DSH 组合了官方 Forge 套件时存在） | `installRemoteForgeController` 只替换 `FORGE_PANEL_METHODS` 里的 Session 作用域方法：非镜像会话原样交回原方法（保留每次调用的 `this` 与参数），镜像会话的整面板调用委托给所属主机的原生 `forgePanel`（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)、[protocol.md](protocol.md)）。原生网关的全局或 URL 寻址方法不在表里，保留本地原生实现；工作树建在远端，本地不复制状态机。原生拒绝保持原码，waypoint 自身故障才报 `waypoint/forge-unavailable` |
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
@@ -89,7 +92,7 @@
 | `remote/workspace-rename.ts` | 1 |
 | `remote/sandbox-policy.ts` | 1 |
 | `remote/patch-contract.ts` | 1（函数定义本身） |
-| 其余 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
+| 其余 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts`、`forge-controller.ts`、`forge.ts`、`forge-enable.ts` | **0** |
 
 （每一行的数字同样会变，`grep -c "checkPatchContract(" packages/local-plugin/src/remote/*.ts` 是核对它的方式。）
 
@@ -100,6 +103,7 @@
 - `sandbox-policy.ts` 使用 `REQUIRED_SANDBOX_POLICY_METHODS` 做契约检查，缺失或改名时会告警并不安装。
 - `tools` 只有**注册**，完全没有契约检查——它是本页唯一一个「替换表里有、契约检查里没有」的服务。
 - `archive.ts` 与 `rename.ts` 各自导出一个 `checkArchiveContract` / `checkRenameContract` 薄包装，`index.ts` 在安装前调用它们再告警。
+- `forge-controller.ts` 是可选原生 UI 服务的路由：`ctx.inject(['forgePanel'], …)` 只在活服务存在时安装，方法名单就是协议常量 `FORGE_PANEL_METHODS`，不进入 `patch-contract.ts` 的 `REQUIRED_*`；`FORGE_PANEL_METHODS` 与生成 descriptor 的对齐由协议表测试和真实主机验收负责，不在这里重造一份名单。`forge-enable.ts` 是连接期协调器，没有服务补丁。
 
 比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
 
@@ -160,6 +164,8 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 远端事件 → 本地会话 | `#appendEvent`、`toSeedEvent`、`isInjectedContext`、`seedWindow`（后两者在 `mirror/events.ts`） |
 | 新增一项远端能力 | `packages/protocol/src/routes.ts` + `packages/remote-agent/src/http.ts` + `RemoteAgentClient`（[protocol.md](protocol.md)） |
 | 文件与终端路由 | `src/remote/files.ts`、`src/remote/terminal-controller.ts`（[files-and-terminals.md](files-and-terminals.md)） |
+| 镜像会话的 Forge 面板与远端 worktree | `src/remote/forge-controller.ts`（方法补丁）、`src/remote/forge.ts`（`RemoteForgePanels` 与 `waypoint/forge-unavailable`）、`src/remote/forge-enable.ts`（连接期 ensure 与一次重启授权）、`packages/remote-agent/src/forge.ts`（`NativeForgeBridge`）、`packages/protocol/src/forge.ts`（`FORGE_PANEL_METHODS` 与信封）（[protocol.md](protocol.md)） |
+| 远端 Forge 套件启用与 native 失败原文 | `src/remote/forge-controller.ts`、`src/remote/forge.ts`、`src/remote/forge-enable.ts`、`packages/remote-agent/src/forge.ts`、`src/service.ts` 的 `#doConnect` / `#restartForForge`；连接期状态只活在本次主机连接周期，不写本地 profile（[configuration.md](../usage/configuration.md#23-部署provisioning)） |
 | 镜像会话的工作目录 | `src/remote/working-directory.ts`（[files-and-terminals.md](files-and-terminals.md)） |
 | 镜像里的 `/` 菜单与命令执行 | `src/remote/catalog.ts`、`packages/remote-agent/src/catalog.ts`、`catalogAddressFor` in `src/mirror/service.ts`（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 镜像里的 `@` 菜单 | `src/remote/file-references.ts`、`packages/remote-agent/src/file-references.ts`、`localPathReferences` in `src/mirror/events.ts`（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
@@ -235,6 +241,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 
 - `packages/local-plugin/test-e2e/` 放端到端跑法，包括 `remote-forward.e2e.ts`：它拿真实 `RemoteHostsService` 对着隔离的 `stateDir`、`autoProvision: false` 跑，并通过真实隧道驱动一个已发布端口。
 - `scripts/acceptance/scenarios/` 放真机场景。**数量不写在这里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数与它相等，`scenarios.test.mjs` 当场比对；把数字写死在这里，它会在场景增加之后变成一句读起来很像事实的错话。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces`、`host-restart-recovery` 与 `host-card-details`；[acceptance.md](../contributing/acceptance.md) 讲一台主机在被场景使用前如何先被认证、为何一次判定式检查必须引用一个真实存在的产物，以及**哪些行为确实需要人**——那份清单也在那一页，因为它是会变的东西。
+- 镜像会话的原生 Forge 面板与远端 worktree 目前**只有单元层证据**：`packages/protocol/test/forge-panel.test.ts`（方法表与信封）、`packages/remote-agent/test/forge.test.ts`（真实桥逻辑配替身原生网关与 manager）、`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts` 与 `test/node/remote-worktree.test.ts`（本地安全网）。真实 rc5 主机上的原生 UI 场景尚未完整验证，`native3` 目标只读取过版本；详见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口)。
 
 两层之外还有第三个判据，它不跑代码但会拦住一类错误：**一条断言引用的产物必须存在**。判定检查的引用、`run.identity-stable` 的 pid 比对、以及 `run.process-hygiene` 的进程数，都是这个形状——它们回答的不是「产品对不对」，而是「这一趟测的是不是一个东西」。
 

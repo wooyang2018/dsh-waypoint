@@ -19,6 +19,8 @@ export interface EndpointRecoveryInput {
   readonly autoProvision: boolean
   readonly startMode: RemoteStartMode
   readonly installBlocked: boolean
+  /** The Forge ensure already used this cycle's only automatic restart. */
+  readonly forgeRestartSpent?: boolean
   readonly cachedPort: number | null
   readonly cachedToken: string | null
 }
@@ -71,6 +73,15 @@ export function planEndpointRecovery(input: EndpointRecoveryInput): RecoveryPlan
     case 'live':
       return { kind: 'use-live', port: discovery.state.port, token: discovery.state.token }
     case 'not-running': {
+      if (input.autoProvision && input.startMode !== 'none' && input.forgeRestartSpent === true) {
+        return {
+          kind: 'fail',
+          code: 'agent/not-running',
+          reason: 'forge-restart-spent',
+          message: 'remote DSH is not running after this connection cycle already used its one automatic Forge restart; reconnect to try again',
+          details: { reason: 'forge-restart-spent' },
+        }
+      }
       if (input.autoProvision && input.startMode !== 'none') return { kind: 'restart' }
       const reason = input.autoProvision ? 'start-mode-none' : 'auto-provision-off'
       const message = input.autoProvision
@@ -85,6 +96,15 @@ export function planEndpointRecovery(input: EndpointRecoveryInput): RecoveryPlan
       }
     }
     case 'absent': {
+      if (input.autoProvision && input.startMode !== 'none' && input.forgeRestartSpent === true) {
+        return {
+          kind: 'fail',
+          code: 'agent/unavailable',
+          reason: 'forge-restart-spent',
+          message: 'remote DSH is not available after this connection cycle already used its one automatic Forge restart; reconnect to try again',
+          details: { reason: 'forge-restart-spent' },
+        }
+      }
       if (!input.autoProvision) {
         return {
           kind: 'fail',

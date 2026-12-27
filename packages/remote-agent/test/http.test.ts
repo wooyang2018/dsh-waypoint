@@ -47,6 +47,9 @@ import {
   terminalRetainPath,
   terminalShellsPath,
   terminalWatchPath,
+  forgeEnsurePath,
+  forgePanelCallPath,
+  forgePanelWatchPath,
   workspaceDeletePath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
@@ -1321,6 +1324,9 @@ describe('every agent route answers its own method', () => {
     'schedule-events': { path: AGENT_ROUTES.scheduleEvents, method: 'GET' },
     'timeline-edit': { path: AGENT_ROUTES.timelineEdit, method: 'POST' },
     'session-reference-candidates': { path: AGENT_ROUTES.sessionReferenceCandidates, method: 'POST' },
+    'forge-panel-call': { path: forgePanelCallPath('s1'), method: 'POST' },
+    'forge-panel-watch': { path: forgePanelWatchPath('s1'), method: 'POST' },
+    'forge-ensure': { path: forgeEnsurePath(), method: 'POST' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
   /** The narrowest host that survives every handler being dispatched. */
@@ -1371,6 +1377,16 @@ describe('every agent route answers its own method', () => {
         dispose: () => {},
       },
       catalog: { commands: accepted, skills: accepted, execute: accepted },
+      forge: {
+        ensureBundle: async () => ({ status: 'ready' as const, changed: false }),
+        call: async () => ({ ok: true as const }),
+        async watch() {
+          return {
+            kind: 'frames',
+            frames: (async function* () { yield { directory: '/x' }; await new Promise<void>(() => {}) })(),
+          }
+        },
+      },
       hostInfo: () => ({}),
       listWorkspaces: () => ({ workspaces: [] }),
       listSessions: async () => ({ sessions: [], archivedSessionIds: [] }),

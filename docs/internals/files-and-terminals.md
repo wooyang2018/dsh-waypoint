@@ -7,7 +7,7 @@
 | 你想知道 | 节 |
 |---|---|
 | 文件面板为什么只拦一层就够 | [§1](#1-文件面板与单层拦截) · [§2](#2-原生文件面板为什么一层拦截就够) |
-| Forge 面板与变更卡片的数据从哪来 | [§3](#3-审查数据forge-面板与变更卡片) |
+| Forge 面板与变更卡片的数据从哪来 | [§3](#3-审查数据forge-面板worktree-与变更卡片) |
 | 终端怎么到远端 | [§4](#4-终端) |
 | 这一层怎么被验证 | [§5](#5-这一层怎么被验证) |
 
@@ -75,16 +75,16 @@ return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 
 这个面板在本版本是只读的：不提供上传、编辑、重命名或删除，因为往锚点里写等于给远端已经拥有的字节造第二个权威。
 
-## 3. 审查数据：Forge 面板与变更卡片
+## 3. 审查数据：Forge 面板、worktree 与变更卡片
 
-两个原生界面展示"改了什么"，它们按设计互不相干：
+两个原生界面展示"改了什么"，它们按设计互不相干；第三个原生界面 **Forge 面板**还有一套工作树流程，它在镜像会话上整面板由拥有该会话的远端原生控制器回答：
 
 | 界面 | 归属 | 它回答什么问题 |
 |---|---|---|
 | Forge 页签里的 **Local changes** | `@deepseek-ai/dsh-experimental-client-ui-forge` | 这个分支相对它的 fork 点差在哪？ |
 | 一轮对话上的 **Changed files** 卡片 | `dsh-client-ui-deliverables` over `dsh-workspace-changes` | **这一轮**改了什么？ |
 
-两者在镜像工作区上都会退化成空，而两者都**在数据层**修好，不碰任一 UI。四个拦截点承担这件事：
+两者在镜像工作区上都会退化成空，而两者都**在数据层**修好，不碰任一 UI。下面三个适配点承担这件事：
 
 ### Forge 面板通过 `ctx.subprocess` 访问 Git
 
@@ -93,7 +93,8 @@ return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 - `packages/local-plugin/src/remote/subprocess.ts` 把 `cwd` 属于镜像工作区的 spec 路由给 agent 的 Git 桥。它不是通用远端 exec：非 `git` 的 `argv[0]` 会被同步拒绝；agent 接受 rc5 Forge/worktree 实际使用的读写子命令（包括 `write-tree` 与 `--literal-pathspecs`），并按 rc5 的做法清除继承的 Git 选择器环境变量，再把调用方显式覆盖叠加上去。
 - `packages/local-plugin/src/remote/fs.ts` 为它自己铸造的目标（`wp-remote:` key）提供 `resolve`、`processPath`、`stat`、`lstat`、`readText`、`readBytes`、`readByteRange`、`listDir`。写操作不动：镜像会话的文件工具跑在远端主机上，把一次本地写路由过去，等于为同一批字节开出第二个互相竞争的权威。
 - `packages/local-plugin/src/remote/sandbox.ts` 对镜像工作区原样返回 argv。`confine` 会把 argv 包进一个**本地**执法程序——Windows job object 启动器、macOS `sandbox-exec`、bubblewrap——它在远端主机上不存在，而且描述的是错的文件系统。结果报 `enforcement: 'partial'` 而不是声称 `'full'`，因为关于那个远端检出，什么都没被验证过。
-- **Git worktree 在镜像会话上明确拒绝。** rc5 的 worktree 服务需要本地 `node` 子进程准备目录并流式读取 stdout，当前没有远端对应；`packages/local-plugin/src/remote/worktree.ts` 与客户端 Forge 守卫在创建/进入/恢复前返回本地化的 `error.mirrorWorktreeUnsupported`，不会对本地锚点产生半截写入。
+- **镜像会话的 Forge 面板与 worktree 由远端原生 `forgePanel` 回答。** `packages/local-plugin/src/remote/forge-controller.ts` 的 `installRemoteForgeController` 在 `ctx.inject(['forgePanel'], …)` 里替换 `FORGE_PANEL_METHODS`（`packages/protocol/forge.ts`）列出的 Session 作用域原生方法。非镜像会话原样交给原方法（保留每次调用的 `this` 与调用参数）；镜像会话交给 `RemoteForgePanels`（`packages/local-plugin/src/remote/forge.ts`），经 `RemoteAgentClient` 的 `callForgePanel` / `watchForgePanel` 调远端 agent 的原生桥 `NativeForgeBridge`（`packages/remote-agent/src/forge.ts`），由它用 `typertGateway.invoke` / `stream` 以 owner peer 调远端原生 `forgePanel`。工作树因此建在远端，阶段、阻塞、失败与恢复就是原生值；全局或 URL 寻址的原生方法不在表里，仍留在本地原生实现。原生拒绝保留 `code`、`message`、`details` 回到浏览器的原生分支；只有 waypoint 自己的故障（未连接、能力缺失、ensure 未就绪、传输失败、草稿物化失败）是 `waypoint/forge-unavailable`。协议面、信封与回执映射见 [protocol.md](protocol.md)；启用协调与一次有界重启见 [operations.md](../usage/operations.md#8-镜像的原生规则)。
+- **本地 worktree 服务拒绝只是安全网，不是功能开关。** `packages/local-plugin/src/remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 仍在本地 `ctx.worktrees` 上安装；若某个原生或第三方调用误把镜像会话交给本地工作树服务，它在碰本地目录前拒绝（`mirror/unsupported`），不产生半截写入。正常委托路径（Forge 面板创建/进入/恢复、远端 `worktree_enter` / `worktree_exit` 工具、归档清理）不经过它；客户端曾有的 Forge 拒绝守卫与 `error.mirrorWorktreeUnsupported` 文案已移除，客户端不再拦截这些控件。
 
 **两个命名空间都必须被认出来，不能只认锚点。** 第一次检查会把 Git 打印出来的路径过一遍 `ctx.fs`，所以它一跑完，面板就在**远端**命名空间里工作：它 runner 的 `cwd` 是远端检出，每个变更文件都按相对它的路径读。只认本地锚点的拦截点因此在下一次调用就失效——`spawn` 看到一个它不认识的 POSIX `cwd`，委派给本地 provider，`resolve` 又把一条本地路径交给面板。`attributeRemotePath` in `packages/local-plugin/src/mirror/path-owner.ts` 就是回答这个的分层查找——先看认领该路径的工作区，再看最后一次解析出路径的会话，最后才看来源。`packages/local-plugin/src/remote/subprocess.ts` 直接调它（拿 `lastResolvedSession` 当会话证据），而 `packages/local-plugin/src/remote/fs.ts` 与 `packages/local-plugin/src/remote/sandbox.ts` 把同一套根路径测试与 `ownsMirroredRemotePath` 组合起来。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释写清了它们实现的规则。
 
@@ -185,6 +186,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 | 文件树、预览、搜索 | `test/node/remote-fs.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
 | `@` 菜单 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts` | **没有验收场景**：候选来自远端 fixture 目录这件事只由单元测试证明，还没有一条真主机场景敲 `@` 并读到那棵远端树 |
 | Git / 变更卡片 | `test/node/remote-fs.test.ts`、`test/node/remote-subprocess.test.ts`、`test/node/remote-workspace-changes.test.ts` | **没有真实主机证据**：见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口) |
+| Forge 面板与 worktree | `test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`（本地安全网）；protocol 的 `forge-panel.test.ts` 与 remote-agent 的 `forge.test.ts`（替身原生网关与 manager） | **没有真实主机证据、验收矩阵未跑**：真实 rc5 主机的原生 Forge UI 尚未完整验证（[open-items.md](../contributing/open-items.md#验收覆盖的缺口)）。单测只证明表内方法映射、原生失败保真、草稿单飞与协调器分类；原生网关对 `forgePanel` 的 owner-peer 授权、原生 `follow` 首帧、真实创建/恢复/归档清理与 `restart-required` 实况仍需真机场景证明，不能由这些单测代替 |
 | 终端 | `test/node/remote-terminal-controller.test.ts`、`test/node/remote-agent-adapters.test.ts`、remote-agent 的 `terminal.test.ts` | `terminal-remote`（提示符停在远端路径）、`terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`）；探针另行验证了原生 ack、单写者与序列化快照 |
 
 终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。

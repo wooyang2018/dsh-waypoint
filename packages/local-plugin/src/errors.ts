@@ -8,6 +8,7 @@
  */
 
 import type { UiText } from './messages.ts'
+import type { ForgeWaypointUnavailableReason } from '@dsh-waypoint/protocol'
 
 /** Stable local error codes. */
 export type LocalErrorCode =
@@ -123,6 +124,43 @@ export class LocalError extends Error {
     )
     this.ui = options.ui
   }
+}
+
+/**
+ * A Forge failure produced by waypoint itself, never by the native controller.
+ *
+ * The Gateway only keeps a failure's code when it carries the structural
+ * `RemoteError` marker. These failures therefore use the gateway-facing shape
+ * even though their code is ours: `waypoint/forge-unavailable` can never be
+ * mistaken for a native `forgePanel/*` refusal. The message is already in the
+ * plugin's UI language; `details` names the cause and whether reconnecting helps.
+ */
+export class ForgeUnavailableError extends Error {
+  readonly code = 'waypoint/forge-unavailable' as const
+  readonly isDSHRemoteError = true as const
+  readonly details: { readonly reason: ForgeWaypointUnavailableReason; readonly retryable: boolean; readonly [key: string]: unknown }
+
+  constructor(
+    reason: ForgeWaypointUnavailableReason,
+    message: string,
+    options: { readonly retryable?: boolean; readonly details?: Readonly<Record<string, unknown>>; readonly cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = 'RemoteError'
+    this.details = {
+      ...options.details,
+      reason,
+      retryable: options.retryable ?? (
+        reason === 'not-connected' || reason === 'transport-failed'
+        || reason === 'ensure-not-ready' || reason === 'materialize-failed'
+      ),
+    }
+  }
+}
+
+/** Whether a failure is waypoint's own Forge refusal rather than a native code. */
+export function isForgeUnavailableError(error: unknown): error is ForgeUnavailableError {
+  return error instanceof ForgeUnavailableError
 }
 
 /** Normalize unknown failures without leaking stack traces to the browser. */

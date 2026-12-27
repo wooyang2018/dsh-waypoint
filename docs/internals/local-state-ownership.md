@@ -152,6 +152,8 @@
 
 两个协作者的表也在这里：`ApprovalBridge` 的 `#pendingApprovals` / `#approvingApprovals` / `#approvalStreams`，`QuestionWaits` 的等待表，`ClientClaimState` 的 `#visibleSessions`（5 秒 TTL）、`#notices`（60 秒 TTL，上限 5 条）、`#openSessions`（60 秒，上限 8 条），以及 `WorkspaceAttribution` 的 `#mintedPaths`（上限 1024）、`#sessionHosts`、`#routingMisses`（上限 512）、`#lastResolved`（5 秒 TTL）。`#lastResolved` 这条特别值得警惕：它把「最近一次 sandbox policy 解析」当成「马上要跑的 Git 命令属于哪个会话」，5 秒之外一概不认。
 
+Forge 相关的三张表也都只在内存里，且**不是** worktree 或面板状态的副本：镜像服务的 `#forgeArchiveReceipts` 只保存「本地会话 id → 所属主机与远端 id」的延迟回执路由，远端归档已确认、准备删除影子前原子写入，只服务归档后的 `worktreeCleanup` 这一个查询，主机断开（`dsh-waypoint/host-disconnected`）或适配器停用时清空，不写日志、不发远端、不落盘；`RemoteHostsService` 的 `#forgeCycles`（`ForgeEnableCoordinator`）只记当前连接周期各主机的 `autoProvision` 结果、`restartUsed` 与不可用原因，健康 tick、自动重连（属于同一显式周期）、断开或进程退出时按周期清零或丢弃；适配器本身不缓存面板帧。面板的 `worktree`、进度、失败与 `retention` 状态不在本地，每次 `follow` 是对远端原生控制器的新订阅（[sessions.md](sessions.md) §8、[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)）。
+
 审计时还要把远端 agent 的协作者放在这里：`packages/remote-agent/src/approvals.ts` 的 `ApprovalBridge` 维护 `#pending`、`#streams` 和事件订阅，`questions.ts` 的 `QuestionBridge` 维护 `#pending`、`#expired`、`#streams`；它们都只活在远端进程内，不写入本地镜像日志，重启后由 DSH 当前进程重新认领。它们的 `#log` 只是诊断回调，不作为持久状态。
 
 ### 2.4 有意只属于本机的状态
@@ -166,6 +168,7 @@
 - 锚点目录本身（一个空目录）；
 - 端口转发（只在内存里，重启即失效）；
 - 终端会话由远端 DSH 的原生终端控制器持有；本地只保存可重建的 `environment` 缓存，以及 `stateDir/owned-terminals.json` 中“本插件创建过哪些终端”的归属记录（供安全开关跨重启清理）。
+- Forge 面板与 worktree 状态由远端 DSH 的原生 `forgePanel` / `worktrees` 持有：waypoint 不在本地保留工作树清单、阶段、阻塞、请求或 `ForgePanelState` 快照；镜像草稿的远端物化仍走 `PendingBlankSession` 单飞，不新增本地 worktree 记录。本地唯一与 Forge 有关的表是上节的 `#forgeArchiveReceipts` 延迟回执路由与 `#forgeCycles` 当前连接周期状态，二者都只活在进程内。`mirrors.json` 不因 Forge 增加字段；`plugin:client-ui-forge/worktree`、`plugin:worktree/created` / `entered` 仍是远端日志记录的重放投影。
 
 ## 3. 重建：seed 是一次有损投影
 
@@ -256,6 +259,8 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 | 归档 | **远端先** | `remote/archive.ts`：远端成功之后由 `archiveRemoteFor` 调 `#deleteShadow` 删除影子，不写 DSH 的本地归档集合；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | 同一条 `createMirrorInbox`：读宿主机，mutator 一律答 `false` / `[]`；编辑/删除/steer 走 `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机自己的 `sessionController.updateQueue` |
 | 标题 pin | 只本地 | `#pinMirroredTitle` |
+| Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`；`RemoteForgePanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
+| 归档后的 worktree 清理回执 | **只转发** | `#forgeArchiveReceipts` 只做 id 路由；`worktreeCleanup(localId, revision)` 发往原远端 id，原生结论原样回来，不在本地猜清理时机或合成结果 |
 
 归档先调远端，因为删除影子正是让镜像无法重试的动作；重命名本地先写会造成两份日志永久分叉，所以两者都只能远端先。真正的判据不是「先写哪边」，而是「这件事有没有本地副本」；新增路径时先问为什么需要两个写者。
 
@@ -311,6 +316,8 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 | `MODEL_CATALOG_TTL_MS`（60s） | `service.ts` | 模型目录晚 60 秒才反映远端的 provider 变化 | 缩小 | 保留。Settings 页几秒一刷，而这个目录只在远端凭据变化时才变 |
 | `SSH_SCAN_TTL_MS`（30s） | `service.ts` | SSH 清单晚 30 秒 | 缩小 | 保留，且面板有显式 rescan |
 | 可见性与通知 TTL | `mirror/client-claim.ts` | 一条通知过期未投递就丢 | 缩小 | 保留：丢一条提示，不会让某个操作看起来成功 |
+| `#forgeCycles`（当前连接周期） | `remote/forge-enable.ts`、`RemoteHostsService.#forgeCycles` | 本周期 Forge ensure 结果可能已陈旧；下一次显式连接或手动 Reconnect 重新 ensure，不缓存上次 `ready` | 缩小（只在连接周期内限制 Forge 委托的可用性，不放宽原生网关权限或工作树状态） | 保留：每主机每连接周期一份，断开/移除/退出即丢弃，不落盘；卫生 tick / 自动重连复用本周期 |
+| `#forgeArchiveReceipts`（延迟回执映射） | `mirror/service.ts` | 影子已删，本地不再能解析该归档会话的远端 id | 不适用（不是缓存答案，只路由一次清理查询） | 保留：只含归档确认后的 id 映射，只服务 `worktreeCleanup`，随断开或适配器停用清空，不落盘 |
 
 **为什么这张表比一眼看上去重要**：每一条"保留"都是一次判断，而判断会被后来的人推翻或误用。写清"为什么是缩小"是唯一让它可复核的方式——一条写不出理由的缓存，按 §7 的第三优先就该删掉。
 
