@@ -22,13 +22,26 @@
   while a truly missing handle stays `subagent/unknown-child`. The new
   `subagent.receipt-lifecycle` capability is advertised with `subagent.start`/`control`
   and required before a forwarded start; older agents are reported as outdated.
+- **Subagent model selection on a mirrored child uses the host's user-authority path.**
+  The dedicated child route passes the durable parent and child and returns the
+  host-normalized selection only after DSH confirms persistence. All local picker
+  entry points share that forwarding path without writing a local `model/selection`;
+  the selector shows the normalized receipt. An unconfirmed host answer clears the
+  old display and surfaces a dedicated non-retryable error rather than claiming the
+  old model still runs. Older hosts without `subagent.model-selection` fail closed.
 - **A mirrored subagent's Agent façade now uses subagent control instead of ordinary
   Session routes.** Prompt, steer and stop on a mirrored child go through the owning
   host's subagent prompt/interrupt routes, never the generic Session prompt/cancel
   routes that DSH refuses for subagent-owned Sessions; successful calls append no
-  local events and failed interrupts surface a visible notice. Selecting a model for a
-  mirrored child is refused by name at every entry point (`installSelection`,
-  `subagents.selectModelByUser`), not silently written or ignored.
+  local events and failed interrupts surface a visible notice.
+- **The reverse credential proxy forwards downstream disconnect to a streaming provider.**
+  Cancelling a remote child closes its held upstream model stream instead of leaving
+  that work running after the tunnel has gone.
+- **Acceptance can exercise real child model turns without a provider key.** The
+  scripted Messages peer supports multiple models, request rules and held responses;
+  the isolated native3 e2e now covers a completed parent turn, seeded `fork` child
+  and disposing the running child through the normal proxy. Its production
+  credential-backed mode remains an opt-in smoke.
 - **Subagent mirror identity comes from `origin`, not workspace attribution.**
   `listSessions` normalizes `workspaceId` to `null` for subagent summaries and excludes
   them from workspace-filtered lists. Local mirroring uses one placement classifier for

@@ -83,7 +83,7 @@
 | `job/kill` | forward | 停一个作业需要拥有它的那个注册表，而它现在有一条 `POST /sessions/:id/jobs/:jobId/kill`（`session.job-kill`）。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
 | `subagents/prompt`、`subagents/interruptByUser` | forward | 子会话控制作用于活的远端进程状态（收件箱与当前轮次）；本地提示会往这个进程的收件箱里塞一段远端驱动的对话。已实体化的镜像转发到拥有父会话的宿主机（`POST /sessions/:id/subagents/:childId/prompt` 与 `/interrupt`，能力 `subagent.prompt` / `subagent.interrupt`），草稿与本地会话保持原装实现 |
-| `subagents/selectModelByUser` | refuse | 为子会话选模型还没转发——它需要自己的路由，而这里的模型选择器只作用于本会话；显式拒绝而不是留成未分类 |
+| `subagents/selectModelByUser` | forward | 为已物化子会话选模型走独立子会话路由，不复用普通 `sessionController.selectModel`：`POST /sessions/:id/subagents/:childId/model`（能力 `subagent.model-selection`）。普通会话与草稿仍按原位处理 |
 | 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | forward | 反馈是写入会话日志，而日志的主人是另一台机器；已实体化的镜像把写发给宿主（`/sessions/:id/message-feedback`、`/message-feedback/delete`、`/feedback`，能力 `session.message-feedback`、`session.feedback`），结果联合原样回来（含 `version-conflict` 与 `session-not-found`）；草稿与本地会话保持原装实现。读（`messageFeedback/list`）是 `delegate`：那是“宿主机已经写下的东西”的读，本地答案是重放状态，凭空造一个更糟 |
 | `toolResults/watch` | refuse（空流） | 明确决定不转发：镜像转写已经重放持久化的 `tool/result`，工具卡片会显示结果；这个流只用于 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久、也不是历史。流不带着帧就结束是契约表达"没有更多活值"的方式，不是待办 |
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
@@ -111,7 +111,7 @@
 
 **停止一个不再持有句柄的子会话不能报成功。** `stopForwardedSubagent` 收到 `subagent/unknown-child` 时抛本地 `subagent/release-unconfirmed`（`retryable: false`，`ui: error.subagentReleaseUnconfirmed`）：旧 agent 可能只是淘汰了一个已终态的句柄，但也可能运行中的激活真的丢了句柄，这一侧无法证明它已释放，只能提示到远端 DSH 网页检查或结束。`awaitForwardedSubagent` 对同样的 `unknown-child` 仍报 `subagent/receipt-lost`，语义不变。
 
-**子会话镜像的 Agent 门面只走子会话路由。** `RemoteMirrorAgent` 根据镜像记录是否有 `parentSessionId` 分派：子会话镜像的 `prompt(runtime, message, mode)` 调 `forwardSubagentPrompt`（不是通用 `#sendPrompt`），`cancel(runtime)` 调 `forwardSubagentInterrupt`（不是通用 `cancelSession`）；成功不追加本地事件，运行态由重放到的 `turn/end` 结束，失败只设 `runtime.lastError` 并发可见 notice（`error.mirrorSubagentInterruptFailed`）。子会话镜像没有可续写的失败普通轮次，空内容 continuation 明确拒绝（`error.mirrorSubagentContinuationEmpty`）。`installSelection` 对子会话镜像具名拒绝（`mirror/unsupported` / `error.mirrorSubagentControlUnsupported`），`subagents.selectModelByUser` 适配器对镜像子会话作同样的具名拒绝，`sessionController.selectModel` 与 `host/session/model` 经 `installSelection` 得到同一答案；顶层镜像、草稿与本地会话行为不变。`subagents` 的运行时代际若没有 `selectModelByUser`，适配器就不安装该项，也不把它列进 `REQUIRED_SUBAGENT_METHODS`。
+**子会话镜像的 Agent 门面只走子会话路由。** `RemoteMirrorAgent` 根据镜像记录是否有 `parentSessionId` 分派：子会话镜像的 `prompt(runtime, message, mode)` 调 `forwardSubagentPrompt`（不是通用 `#sendPrompt`），`cancel(runtime)` 调 `forwardSubagentInterrupt`（不是通用 `cancelSession`）；成功不追加本地事件，运行态由重放到的 `turn/end` 结束，失败只设 `runtime.lastError` 并发可见 notice（`error.mirrorSubagentInterruptFailed`）。子会话镜像没有可续写的失败普通轮次，空内容 continuation 明确拒绝（`error.mirrorSubagentContinuationEmpty`）。`installSelection`、`subagents.selectModelByUser` 和 `sessionController.selectModel` 对已物化子会话走同一段 `forwardSubagentModel` 专用转发，`host/session/model` 也由这条共同路径返回可见的规范化回执；顶层镜像的普通 `host/session/model` 同样采用宿主规范化后的回执。草稿和本地子会话不投递远端。`subagents` 的运行时代际若没有 `selectModelByUser`，适配器就不安装该项，也不把它列进 `REQUIRED_SUBAGENT_METHODS`。
 
 ## 4. 下行提示、模型与取消
 
@@ -130,9 +130,9 @@
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
 - **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前——与「草稿标题」用同一个时机、同一种失败上报。
-- **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
+- **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`；主机的规范化回执落地时更新它，若期间已有重放的 `model/selection` 则保留重放的事实，迟到的确认不能覆盖它。
 
-被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
+被拒的选择**不会**被记下来：主机明确没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed`（子会话的具体原因用 `error.subagentModelUnavailable` 或 `error.subagentModelSelectionUnavailable`）回到点它的那个人。`subagent/model-unconfirmed` 不同：它可能已经生效，不能恢复旧选择并假装仍然有效；`selectionFor` 返回无选择、清除 `pendingSelection`，界面选择器也清除旧模型并显示 `error.subagentModelUnconfirmed`。只有后来重放的主机事实或另一次确认选择能解除不确定；本地从不把它写成 `model/selection`。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
 
 图片、模型选择与沙箱模式各自也有本地事件 → 远端调用的路径，而**这三条都不转发本地事件本身**，理由各不相同：
 
@@ -510,7 +510,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 |---|---|---|---|
 | 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **已覆盖**：`session-continuation` 在真主机、真 UI 里让第一轮以 `STREAM_CLOSED` 失败，真实点击输入框的 **继续生成** 后，远端日志出现空内容 `retry` 消息，脚本化模型端点收到带着原始提示的第二次主请求，`WP-CONTINUED-42` 显示在镜像转写里。它证明 DSH 0.3.0-rc.2 的续写链路，不证明真实大模型的语义连贯性 |
 | 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；seed 一侧由 `#pinSeededTitle` 在 `#createSeeded` 之后补上（seed 不产生事件，所以重放监听器对它不运行） | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle` | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
-| 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
+| 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`、`mirror-selection.test.ts`、`mirror-forwarding.test.ts` 的子代理模型选择用例 | 选择经正确入口转发、采用规范化回执、本地不写、提示体不重复携带 provider/model；未确认清除旧展示且不上报虚假成功 | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；子代理选择器与未确认在真实界面的表现仍无场景，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
 | 六 路径打开与关联应用 | `mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件；`patch-contract-shape.test.ts` 的 `matches the pinned desktop-files service the path refusal patches`；`patch-contract-coverage.test.ts` 的 `desktopFiles (open, applications)` | 在 `desktopFiles.open`/`applications` 上，宿主路径与镜像锚点下路径被拒并点名主机、**不**调用原生打开/关联实现，本地路径与本地应用的透传不变，形状变化时整体不安装，卸载后恢复原方法 | **适配器层已证明；真实界面触发另计**：原生菜单/按钮点击与「本机没有窗口/应用被拉起」仍属人工验收步骤（[open-items.md](../contributing/open-items.md#人工验收需要一个人不写进代码)），金测试需要真桌面 |
