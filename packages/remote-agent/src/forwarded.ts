@@ -265,6 +265,23 @@ export interface ForwardedSessionProjections {
 }
 
 /**
+ * The slice of the Host's optional `sessionReferenceResolver` a forwarded
+ * `@` session candidate read calls.
+ *
+ * `remoteExportCandidates` is the resolver's decorated Remote face and already
+ * produces remote Session ids and canonical mentions. It is optional because a
+ * profile that composes no resolver must still load this agent; the capability
+ * `session.references` is advertised only when the method is callable.
+ */
+export interface ForwardedSessionReferenceResolver {
+  remoteExportCandidates?(
+    agent: unknown,
+    query: string,
+    signal: AbortSignal,
+  ): Promise<readonly unknown[]>
+}
+
+/**
  * Read one of those services, or `undefined` when this profile omits it.
  *
  * `ctx.get` rather than the property accessor for every case: a profile that omits

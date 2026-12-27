@@ -63,6 +63,16 @@ export const AGENT_ROUTES = {
    * local mirror.
    */
   timelineEdit: `${AGENT_API_PREFIX}/timeline/edit`,
+  /**
+   * Ask the remote `sessionReferenceResolver` for `@` session mention candidates.
+   *
+   * A static POST rather than a `/sessions/:id/...` sub-resource: the request
+   * body carries the remote Session id and the optional query text, and the
+   * candidate list is about that Session's ranking context rather than the
+   * Session's own state. The resolver reads the remote registry without
+   * resuming a cold Session.
+   */
+  sessionReferenceCandidates: `${AGENT_API_PREFIX}/session-reference-candidates`,
 } as const
 
 /** Path of the Host-wide Schedule task catalog. */
@@ -151,6 +161,7 @@ export type AgentRoute =
   | { readonly kind: 'schedule-delivery-limits' }
   | { readonly kind: 'schedule-events' }
   | { readonly kind: 'timeline-edit' }
+  | { readonly kind: 'session-reference-candidates' }
   | { readonly kind: 'terminals' }
   | { readonly kind: 'terminal-environment' }
   | { readonly kind: 'terminal-shells' }
@@ -667,6 +678,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.scheduleDeliveryLimits]: { kind: 'schedule-delivery-limits' },
   [AGENT_ROUTES.scheduleEvents]: { kind: 'schedule-events' },
   [AGENT_ROUTES.timelineEdit]: { kind: 'timeline-edit' },
+  [AGENT_ROUTES.sessionReferenceCandidates]: { kind: 'session-reference-candidates' },
   [AGENT_ROUTES.terminals]: { kind: 'terminals' },
   [AGENT_ROUTES.terminalEnvironment]: { kind: 'terminal-environment' },
   [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },

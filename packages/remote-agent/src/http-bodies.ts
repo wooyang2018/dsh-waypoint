@@ -1178,6 +1178,28 @@ export function asChangesSummaryRequest(value: unknown): RemoteChangesSummaryReq
   return { sessionId: requiredString(body, 'sessionId'), turn: requiredIndex(body, 'turn') }
 }
 
+/**
+ * Read the Session and query out of one `@` session reference candidate request.
+ *
+ * `sessionId` is the **remote** Session whose cwd ranks the candidates, so it
+ * must be a non-empty string. `query` is intentionally not trimmed or bounded:
+ * it is the menu's raw text and an empty or omitted value is the opening state.
+ * The only rule beyond that is its type, so a non-string cannot arrive as
+ * `undefined` at the resolver.
+ *
+ * @param value - parsed JSON body.
+ * @returns the remote Session and the raw query (defaulting to `''`).
+ */
+export function asSessionReferenceCandidatesRequest(value: unknown): { sessionId: string; query: string } {
+  const body = objectBody(value)
+  const sessionId = requiredString(body, 'sessionId')
+  if (body.query === undefined) return { sessionId, query: '' }
+  if (typeof body.query !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'query must be a string' })
+  }
+  return { sessionId, query: body.query }
+}
+
 /** Read one file comparison request. */
 export function asChangesDiffRequest(value: unknown): RemoteChangesDiffRequest {
   const body = objectBody(value)

@@ -118,6 +118,7 @@ import {
   type RemoteJobListFrame,
   type RemoteSessionEventPage,
   type RemoteSessionProjectionsValue,
+  type RemoteSessionReferenceCandidatesResult,
   type RemoteTimelineEditResult,
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
@@ -140,6 +141,7 @@ import {
   type ForwardedPlanModeService,
   type ForwardedSessionFeedback,
   type ForwardedSessionProjections,
+  type ForwardedSessionReferenceResolver,
   type ForwardedSubagentControl,
   type ForwardedTeamService,
   type ForwardedTimelineService,
@@ -170,6 +172,7 @@ import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { NativeTerminalBridge, resolveLoginShell } from './terminal.ts'
 import { RemoteCatalogService } from './catalog.ts'
+import { sessionReferenceCandidates } from './session-references.ts'
 
 /** One page size used when a backend cannot report its event count. */
 const COLD_SCAN_PAGE = 500
@@ -658,6 +661,10 @@ export class RemoteAgentService {
         // the route is always here, but a controller release without the passive
         // read must not be advertised as able to answer it.
         ...typeof this.#sessionProjections()?.projections === 'function' ? ['session.projections' as const] : [],
+        // `@` session mention candidates come from the optional
+        // `sessionReferenceResolver`. A profile without it does not advertise the
+        // read; the route itself still answers an empty list.
+        ...this.#referenceResolver() === undefined ? [] : ['session.references' as const],
         // A host that composes no Schedule registry cannot answer for one, and
         // the manager must not offer a manager tab that only fails on use.
         ...scheduleService(this.ctx) === undefined ? [] : ['schedule.manage' as const],
@@ -2016,6 +2023,29 @@ export class RemoteAgentService {
   }
 
   /**
+   * List `@` session mention candidates from this Host's resolver, passively.
+   *
+   * The addressed Agent is looked up only through the live registry
+   * (`ctx.agents.get`), never through `resolveLiveAgent` or the controller's
+   * `resolveAgent`: opening the `@` menu must not resume a cold Session. A
+   * cold/unknown Session or a profile without `sessionReferenceResolver`
+   * answers `{ candidates: [] }`; a resolver failure becomes the named
+   * `session/references-unavailable`.
+   *
+   * @param sessionId - remote Session id whose cwd ranks the candidates.
+   * @param query - optional search text, passed to the resolver unchanged.
+   * @param signal - caller cancellation.
+   * @returns the trimmed remote candidates.
+   */
+  async sessionReferenceCandidates(
+    sessionId: string,
+    query: string,
+    signal: AbortSignal,
+  ): Promise<RemoteSessionReferenceCandidatesResult> {
+    return await sessionReferenceCandidates(this.ctx, sessionId, query, signal)
+  }
+
+  /**
    * Read one remote Session's exact registry projections, passively.
    *
    * Delegates to the remote Host's `sessionController.projections`, which reads
@@ -2188,6 +2218,18 @@ export class RemoteAgentService {
   /** The Host's Session controller, when it exposes the passive projections read. */
   #sessionProjections(): ForwardedSessionProjections | undefined {
     return contextService<ForwardedSessionProjections>(this.ctx, 'sessionController')
+  }
+
+  /**
+   * The optional `sessionReferenceResolver`, when this profile composes one with
+   * a callable `remoteExportCandidates`. A resolver without that method cannot
+   * answer the route, so it neither gets the capability nor is called.
+   */
+  #referenceResolver(): ForwardedSessionReferenceResolver | undefined {
+    const resolver = contextService<Partial<ForwardedSessionReferenceResolver>>(this.ctx, 'sessionReferenceResolver')
+    return resolver !== undefined && typeof resolver.remoteExportCandidates === 'function'
+      ? resolver as ForwardedSessionReferenceResolver
+      : undefined
   }
 
   /** The Host's `job` Remote owner, if this profile composes one. */

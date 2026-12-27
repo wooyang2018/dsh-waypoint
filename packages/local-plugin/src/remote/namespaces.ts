@@ -30,7 +30,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { RemoteFeedbackCategory } from '@dsh-waypoint/protocol'
+import type { RemoteAgentClient, RemoteFeedbackCategory } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRoutingPort } from '../mirror/contracts.ts'
 import type { ForwardOutcome } from '../mirror/types.ts'
@@ -211,6 +211,24 @@ interface SessionReferenceResolverLike {
 }
 
 /**
+ * The host-registry slice used to forward `@` session reference candidates.
+ *
+ * Structural, like every other host port here: a composition may mount this
+ * adapter before the host registry is ready, and a test double needs only these
+ * two members. `agentFor` returns the connected client's
+ * `sessionReferenceCandidates`; `supportsAgent` is optional so an older double
+ * can still call the installer — when omitted, the capability gate is skipped
+ * and the connected client answers for itself (the route is POST-only and
+ * answers empty on an old agent).
+ */
+export interface SessionReferenceHostPort {
+  /** Connected agent client for one host; throws when the host is not connected. */
+  agentFor(hostId: string): Pick<RemoteAgentClient, 'sessionReferenceCandidates'>
+  /** Whether the connected agent advertises `session.references`. */
+  supportsAgent?(hostId: string, capability: 'session.references'): boolean
+}
+
+/**
  * Keep a mirrored Session's `@` session mentions away from this Host's shadows.
  *
  * rc5's `sessionReferenceResolver.candidates` lists every Session in *this*
@@ -222,24 +240,27 @@ interface SessionReferenceResolverLike {
  * is both useless and harmful. The namespace policy therefore keeps the
  * default `delegate` for ordinary local Sessions, and this instance adapter
  * overrides the candidate read only when `mirrorFor` says the addressed Agent
- * belongs to a mirror (draft or materialized).
+ * belongs to a mirror.
  *
- * Until the remote agent exposes a session-reference candidate route (this
- * batch does not add one), a mirror answers an empty candidate list: the `@`
- * menu still shows file candidates from `remote/file-references.ts`, but no
- * session rows and therefore no local shadow id can be mentioned. The empty
- * list is a deliberate fail-safe rather than a claim that the remote project
- * has no other Sessions; TODO(T2/Lead): forward remote candidates once such a
- * route and capability exist, translating nothing (remote mentions already
- * name remote ids), and narrow this TODO when the protocol lands.
+ * For a mirror the answer comes from the owning host's resolver over
+ * `POST /session-reference-candidates` (capability `session.references`),
+ * addressed with the **remote** Session id. Remote candidates and their
+ * canonical mentions name remote ids already, so nothing is translated here.
+ * A draft mirror (no remote Session yet), a host without `session.references`,
+ * or a failed remote read all answer an empty candidate list: the local shadow
+ * candidates are never returned for a mirror, so no local id can enter a
+ * mention.
  *
  * @param ctx - Host context owning the `sessionReferenceResolver` service.
  * @param mirrors - mirror registry, the authority on whether a Session is remote.
+ * @param hosts - host registry slice providing the connected agent client; when
+ *   absent, mirrors fall back to the empty candidate list.
  * @returns a restorer that puts the decorated method back; safe to call twice.
  */
 export function installMirroredSessionReferences(
   ctx: Context,
   mirrors: Pick<SessionRoutingPort, 'mirrorFor'>,
+  hosts?: SessionReferenceHostPort,
 ): () => void {
   const resolver = ctx.get('sessionReferenceResolver') as unknown as SessionReferenceResolverLike | undefined
   if (resolver === undefined || typeof resolver.remoteExportCandidates !== 'function') return () => {}
@@ -258,9 +279,35 @@ export function installMirroredSessionReferences(
       // An ordinary local Session keeps this Host's real candidates: its
       // session index and mentions are the correct ones.
       if (mirror === undefined) return await original(agent, query, signal)
-      // Mirror (draft or materialized): never expose local shades. See the
-      // TODO above for the remote-candidate route this branch is waiting on.
-      return []
+      // Mirror: never expose local shadows. A draft has no remote Session yet,
+      // and a host that does not advertise `session.references` cannot answer.
+      if (hosts === undefined || mirror.remoteSessionId === '' || hosts.supportsAgent?.(mirror.hostId, 'session.references') === false) {
+        return []
+      }
+      try {
+        const answer = await hosts.agentFor(mirror.hostId).sessionReferenceCandidates(
+          mirror.remoteSessionId,
+          query,
+          signal,
+        )
+        // Remote candidates already carry remote ids and canonical mentions;
+        // forward them untouched, and never fall back to this Host's index.
+        return answer.candidates
+      } catch (error) {
+        // A failed remote read (resolver unavailable, timeout, disconnected
+        // host) is not the same fact as an empty remote index, but the menu
+        // must never list this Host's shadow ids, so it folds to an empty list.
+        try {
+          ctx.logger.debug(
+            'dsh-waypoint: remote session reference candidates unavailable on %s: %s',
+            mirror.hostId,
+            String(error),
+          )
+        } catch {
+          // Logging must not turn the fallback into a throw.
+        }
+        return []
+      }
     },
   })
 }

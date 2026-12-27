@@ -425,6 +425,17 @@ export type AgentCapability =
    * method; an agent without it refuses the edit instead of writing locally.
    */
   | 'session.timeline'
+  /**
+   * The agent serves `POST /session-reference-candidates`, asking the remote
+   * `sessionReferenceResolver` for `@` session mention candidates.
+   *
+   * The resolver lives on the Host that owns the Session and lists that Host's
+   * session index. A mirrored Session's local index holds shadow Sessions with
+   * local ids, and a mention built from one of those names a session that does
+   * not exist on the remote. Advertised only when the remote profile composes a
+   * `sessionReferenceResolver` with a callable `remoteExportCandidates`.
+   */
+  | 'session.references'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
@@ -1456,3 +1467,35 @@ export type RemoteGoalActivationFrame =
 
 /** One invalidation frame from the remote Host's command/plugin catalogs. */
 export type RemoteCatalogEventFrame = { readonly type: 'ready' | 'changed' }
+
+/**
+ * One `@` session mention candidate answered by the remote `sessionReferenceResolver`.
+ *
+ * Mirrors `SessionReferenceMentionCandidate` from the remote session-reference
+ * package field for field, declared here rather than imported for the same reason
+ * the rest of the protocol mirrors DSH shapes: the protocol stays free of DSH
+ * imports so the browser bundle can read it type-only. `sessionId` and the
+ * canonical `mention` name a **remote** Session; nothing is translated locally.
+ */
+export interface RemoteSessionReferenceCandidate {
+  /** Remote Session id; never a local mirror shadow id. */
+  readonly sessionId: string
+  /** Latest log-backed title, falling back to the Session id. */
+  readonly label: string
+  /** Presentation title, preferring a subagent's creation label over {@link label}. */
+  readonly displayTitle?: string
+  /** Remote Session working directory, when recorded. */
+  readonly cwd?: string
+  /** True when the candidate's recorded `cwd` equals the requesting Session's. */
+  readonly sameWorkspace: boolean
+  /** Remote Session creation time in Unix epoch milliseconds. */
+  readonly createdAt: number
+  /** Canonical `@[label](dsh-session:…)` mention serialized into the prompt draft. */
+  readonly mention: string
+}
+
+/** One `@` session mention candidate query's answer. */
+export interface RemoteSessionReferenceCandidatesResult {
+  /** Ranked candidates; an empty list when the remote has none. */
+  readonly candidates: readonly RemoteSessionReferenceCandidate[]
+}

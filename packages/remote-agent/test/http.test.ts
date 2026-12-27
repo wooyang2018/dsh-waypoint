@@ -1320,6 +1320,7 @@ describe('every agent route answers its own method', () => {
     'schedule-delivery-limits': { path: AGENT_ROUTES.scheduleDeliveryLimits, method: 'GET' },
     'schedule-events': { path: AGENT_ROUTES.scheduleEvents, method: 'GET' },
     'timeline-edit': { path: AGENT_ROUTES.timelineEdit, method: 'POST' },
+    'session-reference-candidates': { path: AGENT_ROUTES.sessionReferenceCandidates, method: 'POST' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
   /** The narrowest host that survives every handler being dispatched. */
@@ -1399,6 +1400,7 @@ describe('every agent route answers its own method', () => {
       pendingState: async () => ({ queue: { 'next-turn': [], 'next-step': [] }, plan: { active: false } }),
       sessionProjections: async () => ({ kind: 'sequenced' as const, asOfSeq: 0, values: {} }),
       timelineEdit: async () => ({ ok: true as const, value: { action: 'priority' } }),
+      sessionReferenceCandidates: async () => ({ candidates: [] }),
       // A recognition probe, not a behaviour one: any `accepted` receipt proves the
       // route dispatched. What makes `updateQueue` worth recognizing is that the
       // real one forwards to the Host's own controller, so a rename there must not

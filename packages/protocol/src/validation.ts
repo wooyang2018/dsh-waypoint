@@ -44,6 +44,7 @@ import type {
   RenameSessionResult,
   RenameWorkspaceResult,
   RemoteSessionProjectionsValue,
+  RemoteSessionReferenceCandidatesResult,
   RemoteGoalActivationFrame,
   RemoteTimelineEditResult,
   SessionSnapshot,
@@ -1336,4 +1337,34 @@ export function isRemoteSessionProjectionsValue(value: unknown): value is Remote
   }
   if (value.kind === 'migration-required') return true
   return false
+}
+
+/**
+ * Guard for one `@` session mention candidate.
+ *
+ * Strict per field: `sessionId`, `label` and `mention` are non-empty strings
+ * (an empty mention would insert nothing into the prompt draft), `sameWorkspace`
+ * is a boolean, and `createdAt` is a finite number. The optional `displayTitle`
+ * and `cwd` are checked only when present. Unknown extra keys are tolerated so a
+ * newer resolver can add detail without this client rejecting the candidate.
+ */
+function isRemoteSessionReferenceCandidate(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (!isString(value.sessionId) || value.sessionId === '') return false
+  if (!isString(value.label) || value.label === '') return false
+  if (!isString(value.mention) || value.mention === '') return false
+  if (typeof value.sameWorkspace !== 'boolean') return false
+  if (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)) return false
+  if (value.displayTitle !== undefined && !isString(value.displayTitle)) return false
+  if (value.cwd !== undefined && !isString(value.cwd)) return false
+  return true
+}
+
+/** Guard for one remote `@` session reference candidate answer. */
+export function isRemoteSessionReferenceCandidatesResult(
+  value: unknown,
+): value is RemoteSessionReferenceCandidatesResult {
+  return isRecord(value)
+    && Array.isArray(value.candidates)
+    && value.candidates.every(isRemoteSessionReferenceCandidate)
 }

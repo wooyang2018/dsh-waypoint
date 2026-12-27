@@ -22,8 +22,10 @@
  *    encode local `session-<uuid>` ids into `@[label](dsh-session:…)`
  *    mentions sent to the remote. The instance adapter must never let a local
  *    shadow id become a remote mention: non-mirrors keep the stock result, and
- *    mirrors answer an empty candidate list until a remote candidate route
- *    exists.
+ *    mirrors forward to the owning host's `session.references` route using the
+ *    remote Session id. A draft mirror, a host without the capability, a missing
+ *    host port, or a failed remote read all answer an empty candidate list —
+ *    never this Host's shadows.
  *
  * @module test/mirror-timeline-and-reference
  */
@@ -275,6 +277,255 @@ describe('sessionReferenceResolver candidates for a mirrored Session', () => {
     const { policyFor } = await import('../../src/remote/namespace-policy.ts')
     assert.equal(policyFor('sessionReferenceResolver'), 'delegate')
     assert.equal(policyFor('sessionReferenceResolver', 'candidates'), 'delegate')
+  })
+})
+
+describe('sessionReferenceResolver candidates forwarding to the owning host', () => {
+  const REMOTE_CANDIDATE = {
+    sessionId: 'session-remote-source',
+    label: 'Design notes',
+    displayTitle: 'Design notes',
+    cwd: '/srv/project',
+    sameWorkspace: true,
+    createdAt: 1_700_000_000_000,
+    mention: '@[Design notes](dsh-session:eyJzZXNzaW9uSWQiOiJzZXNzaW9uLXJlbW90ZS1zb3VyY2UifQ)',
+  }
+  const LOCAL_SHADOW = {
+    sessionId: 'session-0c2c-local-shadow',
+    label: 'Mirrored title seen locally',
+    displayTitle: 'Mirrored title seen locally',
+    sameWorkspace: true,
+    createdAt: 1,
+    mention: '@[Mirrored title seen locally](dsh-session:eyJzZXNzaW9uSWQiOiJzZXNzaW9uLTBjMmMtbG9jYWwtc2hhZG93In0)',
+  }
+
+  function resolverTouches(calls: Array<{ agent: unknown; query: string; signal: AbortSignal }>) {
+    return {
+      async remoteExportCandidates(agent: unknown, query: string, signal: AbortSignal) {
+        calls.push({ agent, query, signal })
+        return [LOCAL_SHADOW]
+      },
+    }
+  }
+
+  it('forwards a materialized mirror query to the owning host and passes remote candidates through verbatim', async () => {
+    const calls: Array<{ agent: unknown; query: string; signal: AbortSignal }> = []
+    const resolver = resolverTouches(calls)
+    const ctx = new Context()
+    ctx.provide('sessionReferenceResolver' as never, resolver as never)
+    const forwarded: Array<{ hostId: string; remoteSessionId: string; query: string; signal: AbortSignal }> = []
+    const supports: Array<{ hostId: string; capability: string }> = []
+    const restore = installMirroredSessionReferences(ctx as never, {
+      mirrorFor: (id: string) => (id === 'session-mirror' || id === 'session-draft'
+        ? { hostId: 'host-test', remoteSessionId: id === 'session-draft' ? '' : 'session-remote-mirror' }
+        : undefined),
+    }, {
+      agentFor: (hostId: string) => ({
+        async sessionReferenceCandidates(remoteSessionId: string, query = '', signal?: AbortSignal) {
+          forwarded.push({ hostId, remoteSessionId, query, signal: signal as AbortSignal })
+          return { candidates: [REMOTE_CANDIDATE] }
+        },
+      }),
+      supportsAgent: (hostId: string, capability: string) => {
+        supports.push({ hostId, capability })
+        return capability === 'session.references'
+      },
+    })
+    try {
+      const signal = new AbortController().signal
+      const answer = await resolver.remoteExportCandidates({ id: 'session-mirror' }, 'des', signal)
+      // Remote candidates flow through unchanged — remote ids and canonical mention included.
+      assert.deepEqual(answer, [REMOTE_CANDIDATE])
+      assert.equal(JSON.stringify(answer).includes('session-0c2c-local-shadow'), false)
+      assert.equal((answer[0] as { mention?: string }).mention, REMOTE_CANDIDATE.mention)
+      assert.deepEqual(forwarded, [{
+        hostId: 'host-test',
+        remoteSessionId: 'session-remote-mirror',
+        query: 'des',
+        signal,
+      }], 'the remote Session id, raw query and caller signal reach the owning host')
+      assert.deepEqual(supports, [{ hostId: 'host-test', capability: 'session.references' }])
+      assert.equal(calls.length, 0, 'the local resolver is never consulted for a mirror')
+
+      // Ordinary local Session: the stock method is delegated, host untouched.
+      const local = await resolver.remoteExportCandidates({ id: 'session-native' }, 'des', signal)
+      assert.deepEqual(local, [LOCAL_SHADOW])
+      assert.deepEqual(calls.map(call => [call.agent, call.query]), [[{ id: 'session-native' }, 'des']])
+      assert.equal(forwarded.length, 1)
+      // Without an Agent id nothing is known to be mirrored: delegate as before.
+      await resolver.remoteExportCandidates(undefined, '', signal)
+      assert.equal(calls.length, 2)
+      assert.equal(forwarded.length, 1)
+    } finally {
+      restore()
+    }
+  })
+
+  it('answers empty for a draft mirror, an unadvertised host, or a missing host port', async () => {
+    const calls: Array<{ agent: unknown; query: string; signal: AbortSignal }> = []
+    const resolver = resolverTouches(calls)
+    const ctx = new Context()
+    ctx.provide('sessionReferenceResolver' as never, resolver as never)
+    let agentForCalls = 0
+    const hosts = {
+      agentFor: (_hostId: string) => {
+        agentForCalls += 1
+        return {
+          async sessionReferenceCandidates() {
+            return { candidates: [REMOTE_CANDIDATE] }
+          },
+        }
+      },
+      supportsAgent: () => false,
+    }
+    const mirrors = {
+      mirrorFor: (id: string) => (id === 'session-draft'
+        ? { hostId: 'host-test', remoteSessionId: '' }
+        : id === 'session-mirror'
+          ? { hostId: 'host-test', remoteSessionId: 'session-remote-mirror' }
+          : undefined),
+    }
+    const restore = installMirroredSessionReferences(ctx as never, mirrors, hosts)
+    try {
+      const signal = new AbortController().signal
+      // Unadvertised host: a mirror answers empty and never even connects.
+      assert.deepEqual(await resolver.remoteExportCandidates({ id: 'session-mirror' }, 'des', signal), [])
+      assert.equal(agentForCalls, 0, 'an unadvertised host is not asked')
+      // Draft mirror: never forwarded even though it names a host.
+      const draftSupports: string[] = []
+      restore()
+      const draftHosts = {
+        agentFor: (_hostId: string) => {
+          agentForCalls += 1
+          return { async sessionReferenceCandidates() { return { candidates: [REMOTE_CANDIDATE] } } }
+        },
+        supportsAgent: (_hostId: string, capability: string) => {
+          draftSupports.push(capability)
+          return true
+        },
+      }
+      const restoreDraft = installMirroredSessionReferences(ctx as never, mirrors, draftHosts)
+      try {
+        assert.deepEqual(await resolver.remoteExportCandidates({ id: 'session-draft' }, '', signal), [])
+        assert.equal(agentForCalls, 0, 'a draft mirror has no remote Session to query')
+        assert.deepEqual(draftSupports, [], 'a draft mirror is answered before any capability check')
+      } finally {
+        restoreDraft()
+      }
+      // Hosts port absent (older caller double): mirrors still never leak local shadows.
+      const restoreNoHosts = installMirroredSessionReferences(ctx as never, mirrors)
+      try {
+        assert.deepEqual(await resolver.remoteExportCandidates({ id: 'session-mirror' }, 'des', signal), [])
+        assert.deepEqual(await resolver.remoteExportCandidates({ id: 'session-draft' }, 'des', signal), [])
+        assert.equal(agentForCalls, 0)
+        assert.equal(calls.length, 0, 'the local resolver is never consulted for any mirror')
+      } finally {
+        restoreNoHosts()
+      }
+    } finally {
+      restore()
+    }
+  })
+
+  it('forwards when the optional supportsAgent is omitted', async () => {
+    const calls: Array<{ agent: unknown; query: string; signal: AbortSignal }> = []
+    const resolver = resolverTouches(calls)
+    const ctx = new Context()
+    ctx.provide('sessionReferenceResolver' as never, resolver as never)
+    const forwarded: string[] = []
+    const restore = installMirroredSessionReferences(ctx as never, {
+      mirrorFor: (id: string) => (id === 'session-mirror' ? { hostId: 'h1', remoteSessionId: 'remote-1' } : undefined),
+    }, {
+      // Structural double with only `agentFor`: absent supportsAgent skips the capability gate.
+      agentFor: (_hostId: string) => ({
+        async sessionReferenceCandidates(remoteSessionId: string) {
+          forwarded.push(remoteSessionId)
+          return { candidates: [] }
+        },
+      }),
+    })
+    try {
+      assert.deepEqual(await resolver.remoteExportCandidates({ id: 'session-mirror' }, '', new AbortController().signal), [])
+      assert.deepEqual(forwarded, ['remote-1'])
+      assert.equal(calls.length, 0)
+    } finally {
+      restore()
+    }
+  })
+
+  it('folds a failed remote read into an empty list without falling back to local shadows or throwing', async () => {
+    const calls: Array<{ agent: unknown; query: string; signal: AbortSignal }> = []
+    const resolver = resolverTouches(calls)
+    const ctx = new Context()
+    ctx.provide('sessionReferenceResolver' as never, resolver as never)
+    const restore = installMirroredSessionReferences(ctx as never, {
+      mirrorFor: (id: string) => (id === 'session-mirror' ? { hostId: 'host-test', remoteSessionId: 'session-remote-mirror' } : undefined),
+    }, {
+      agentFor: () => ({
+        async sessionReferenceCandidates() {
+          throw new Error('the host is connected but the resolver failed')
+        },
+      }),
+      supportsAgent: () => true,
+    })
+    try {
+      const signal = new AbortController().signal
+      const answer = await resolver.remoteExportCandidates({ id: 'session-mirror' }, 'des', signal)
+      assert.deepEqual(answer, [], 'a remote failure is an empty menu for the mirror, not a local-shadow fallback')
+      assert.equal(JSON.stringify(answer).includes('dsh-session:'), false)
+      assert.equal(calls.length, 0, 'the local resolver is never consulted for the mirror')
+
+      // agentFor itself throwing (host disconnected) is the same fail-safe.
+      restore()
+      const restoreDisconnected = installMirroredSessionReferences(ctx as never, {
+        mirrorFor: (id: string) => (id === 'session-mirror' ? { hostId: 'host-test', remoteSessionId: 'session-remote-mirror' } : undefined),
+      }, {
+        agentFor: () => { throw new Error('host/not-connected') },
+        supportsAgent: () => true,
+      })
+      try {
+        assert.deepEqual(
+          await resolver.remoteExportCandidates({ id: 'session-mirror' }, '', new AbortController().signal),
+          [],
+        )
+        assert.equal(calls.length, 0)
+        // A local Session still delegates even when the host port throws.
+        assert.deepEqual(
+          await resolver.remoteExportCandidates({ id: 'session-local-only' }, '', new AbortController().signal),
+          [LOCAL_SHADOW],
+        )
+        assert.equal(calls.length, 1)
+      } finally {
+        restoreDisconnected()
+      }
+    } finally {
+      restore()
+    }
+  })
+
+  it('restores the decorated method after forwarding was installed with a host port', async () => {
+    const ctx = new Context()
+    const original = async (_agent: unknown, _query: string, _signal: AbortSignal) => ['stock' as unknown]
+    const resolver = { remoteExportCandidates: original }
+    ctx.provide('sessionReferenceResolver' as never, resolver as never)
+    const restore = installMirroredSessionReferences(ctx as never, {
+      mirrorFor: (id: string) => (id === 'm' ? { hostId: 'h', remoteSessionId: 'r' } : undefined),
+    }, {
+      agentFor: () => ({
+        async sessionReferenceCandidates() {
+          return { candidates: [REMOTE_CANDIDATE] }
+        },
+      }),
+      supportsAgent: () => true,
+    })
+    assert.notEqual(resolver.remoteExportCandidates, original)
+    assert.deepEqual(
+      await resolver.remoteExportCandidates({ id: 'm' }, '', new AbortController().signal),
+      [REMOTE_CANDIDATE],
+    )
+    restore()
+    assert.equal(resolver.remoteExportCandidates, original, 'restore puts back the decorated method itself')
+    assert.deepEqual(await resolver.remoteExportCandidates({ id: 'm' }, '', new AbortController().signal), ['stock'])
   })
 })
 

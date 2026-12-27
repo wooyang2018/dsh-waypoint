@@ -67,6 +67,7 @@ import {
   asPresetRequest,
   asSearchRequest,
   asSelectModelRequest,
+  asSessionReferenceCandidatesRequest,
   asSessionFeedbackRequest,
   asSubagentPromptRequest,
   asSubagentStartRequest,
@@ -742,6 +743,24 @@ const AGENT_HANDLERS = {
   'timeline-edit': entry('timeline-edit', {
     POST: async (_route, body, { service, res }) => {
       sendJson(res, await service.timelineEdit(body))
+    },
+  }),
+  /**
+   * `@` session mention candidates for a mirrored Session, listed on the Host
+   * that owns the remote session index. `service.sessionReferenceCandidates`
+   * looks the addressed Agent up only in the live registry and never resumes a
+   * cold Session; a non-live Session or a profile without the resolver answers
+   * `{ candidates: [] }`, while a resolver failure is the named
+   * `session/references-unavailable` (409) JSON failure.
+   */
+  'session-reference-candidates': entry('session-reference-candidates', {
+    POST: async (_route, body, { req, res, service }) => {
+      const request = asSessionReferenceCandidatesRequest(body)
+      sendJson(res, await service.sessionReferenceCandidates(
+        request.sessionId,
+        request.query,
+        watchCancellation(req, res),
+      ))
     },
   }),
   'changes-diff': entry('changes-diff', {

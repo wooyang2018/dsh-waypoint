@@ -222,6 +222,16 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'session/projections-unavailable',
   /**
+   * The remote Host cannot answer a Session reference candidate read.
+   *
+   * Its profile composes no `sessionReferenceResolver` with a callable
+   * `remoteExportCandidates` method, or the resolver threw while listing.
+   * `details: { sessionId }`. A cold Session is not an error: the route answers
+   * an empty candidate list without resuming it, because opening the `@` menu
+   * must not activate a Session.
+   */
+  'session/references-unavailable',
+  /**
    * The remote Host cannot apply a Timeline edit.
    *
    * The profile composes no `timeline` service with a callable `edit` method.
@@ -315,6 +325,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'terminal/unavailable':
     case 'terminal/limit-reached':
     case 'session/projections-unavailable':
+    case 'session/references-unavailable':
     case 'timeline/unavailable':
     case 'schedule/target-archived':
       return 409

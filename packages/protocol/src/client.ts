@@ -100,6 +100,7 @@ import type {
   RenameWorkspaceRequest,
   RenameWorkspaceResult,
   RemoteSessionProjectionsValue,
+  RemoteSessionReferenceCandidatesResult,
   RemoteGoalActivationFrame,
   RemoteTimelineEditResult,
   SessionSnapshot,
@@ -203,6 +204,7 @@ import {
   isRemoteQuestionFrame,
   isRenameSessionResult,
   isRemoteSessionProjectionsValue,
+  isRemoteSessionReferenceCandidatesResult,
   isRemoteTimelineEditResult,
   isApiFailure,
   isCreateSessionResult,
@@ -852,6 +854,34 @@ export class RemoteAgentClient {
   sessionProjections(remoteSessionId: string, signal?: AbortSignal): Promise<RemoteSessionProjectionsValue> {
     return this.#request(sessionProjectionsPath(remoteSessionId), isRemoteSessionProjectionsValue, {
       method: 'GET',
+      ...signal === undefined ? {} : { signal },
+    })
+  }
+
+  /**
+   * List `@` session mention candidates from the remote `sessionReferenceResolver`.
+   *
+   * The resolver lists the remote Host's own session index, so every returned
+   * `sessionId` and canonical `mention` names a remote Session. `sessionId` is
+   * the **remote** Session whose working directory ranks the answer (and which
+   * is excluded from its own candidates). The route never resumes that Session:
+   * a cold Session answers an empty list rather than activating for a menu. A
+   * remote Host without the resolver, or a resolver that fails, reports
+   * `session/references-unavailable`.
+   *
+   * @param sessionId - remote Session id (not a local mirror id).
+   * @param query - optional search text; omitted or empty is the menu's opening state.
+   * @param signal - caller cancellation, forwarded with the round trip.
+   * @returns the remote candidates, already carrying their canonical mentions.
+   */
+  sessionReferenceCandidates(
+    sessionId: string,
+    query = '',
+    signal?: AbortSignal,
+  ): Promise<RemoteSessionReferenceCandidatesResult> {
+    return this.#request(AGENT_ROUTES.sessionReferenceCandidates, isRemoteSessionReferenceCandidatesResult, {
+      method: 'POST',
+      body: { sessionId, query },
       ...signal === undefined ? {} : { signal },
     })
   }
