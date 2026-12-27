@@ -295,7 +295,11 @@ export interface ForwardingPort {
    * `undefined` means this Session is not a mirror, which is the answer that
    * leaves DSH's own local start in place.
    */
-  forwardSubagentStart(localSessionId: string, spec: ForwardedSubagentSpec): Promise<ForwardedSubagentStart | undefined>
+  forwardSubagentStart(
+    localSessionId: string,
+    spec: ForwardedSubagentSpec,
+    signal?: AbortSignal,
+  ): Promise<ForwardedSubagentStart | undefined>
   /**
    * Deliver one browser-authored message to a mirrored child on its host.
    *

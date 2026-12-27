@@ -626,8 +626,10 @@ export class RemoteAgentClient {
    * Close one forwarded child's activation on the host.
    *
    * This is `activation.dispose()` on the process that owns it — release the run
-   * and its slot — not a cancel of the child Session's current turn. Idempotent:
-   * closing an activation that already finished releases nothing and succeeds.
+   * and its slot — not a cancel of the child Session's current turn. Idempotent
+   * for a finished activation whose handle the host still remembers or has
+   * proven terminal. A host that holds no handle and no terminal proof answers
+   * `subagent/unknown-child`: the release cannot be confirmed.
    *
    * @param sessionId - remote Session that owns the child.
    * @param childId - the child Session id the start answered with.

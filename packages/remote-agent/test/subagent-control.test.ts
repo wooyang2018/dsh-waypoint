@@ -75,6 +75,9 @@ function host(options: {
       return { accepted: true as const }
     }
   }
+  if (options.withoutService !== true) {
+    runtime.startActivation = async () => { throw new Error('startActivation is not exercised by control tests') }
+  }
   if (options.withoutService !== true) services.set('subagents', runtime)
   services.set('sessions', {
     get: (id: string) => {
@@ -418,6 +421,9 @@ describe('subagent control routes', () => {
           `${capability} under ${JSON.stringify(options)}`,
         )
       }
+      assert.equal(capabilities.includes('subagent.start'), options?.withoutService !== true)
+      assert.equal(capabilities.includes('subagent.control'), options?.withoutService !== true)
+      assert.equal(capabilities.includes('subagent.receipt-lifecycle'), options?.withoutService !== true)
     }
   })
 })

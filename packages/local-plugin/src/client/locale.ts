@@ -145,6 +145,12 @@ export const zh = {
     '镜像会话的 Git 工作树由远端主机管理，当前不支持在本地创建、切换或恢复。请在远端主机或远端终端里运行 git worktree。',
   'error.mirrorForkFailed':
     '远端主机已经分叉出这个会话，但这个分支无法在本地建立镜像。它仍可在远端 DSH 网页里继续。',
+  'error.subagentReleaseUnconfirmed':
+    '远端已经不再持有这个子会话的激活句柄，无法确认它已被释放；它可能仍在远端运行。请到远端 DSH 网页查看或结束它。',
+  'error.mirrorSubagentInterruptFailed':
+    '停止子会话当前轮次的操作没有到达远端，子会话可能仍在运行；请检查远端连接或到远端 DSH 网页里停止它。',
+  'error.mirrorSubagentContinuationEmpty':
+    '子会话没有可续写的失败轮次：请给子会话发一条消息，而不是重试上一条空消息。',
   'error.operationFailed': '操作失败',
   'error.unavailable': '无法连接本地远程宿主服务',
   'error.internal': '插件内部错误',
@@ -498,6 +504,12 @@ export const en: Record<CopyKey, string> = {
     'Git worktrees for a mirrored Session belong to the remote host. Creating, entering, or restoring one is not supported here; run git worktree on the remote host or in its terminal.',
   'error.mirrorForkFailed':
     'The host forked this Session, but its branch could not be mirrored here. It is still available in the remote DSH web UI.',
+  'error.subagentReleaseUnconfirmed':
+    'The host no longer holds the activation handle for this subagent, so its release could not be confirmed; it may still be running there. Check or stop it in the remote DSH web UI.',
+  'error.mirrorSubagentInterruptFailed':
+    'The request to stop this subagent\'s current turn did not reach the host, so the child may still be running. Check the connection or stop it in the remote DSH web UI.',
+  'error.mirrorSubagentContinuationEmpty':
+    'The subagent has no failed turn to continue. Send it a message instead of retrying an empty prompt.',
   'error.operationFailed': 'Operation failed',
   'error.unavailable': 'Cannot reach the local remote-host service',
   'error.internal': 'Plugin internal error',

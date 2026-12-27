@@ -81,7 +81,7 @@ function namedRefusal(
 function host(options: {
   workspaces: ReadonlyArray<{ path: string; title: string; sessionIds: readonly string[] }>
   archived?: readonly string[]
-  headers?: ReadonlyArray<{ id: string; cwd: string; createdAt: number }>
+  headers?: ReadonlyArray<{ id: string; cwd: string; createdAt: number; origin?: string; parentSession?: string }>
   /** Persisted event logs used to resolve the newest `session/title`. */
   logs?: Readonly<Record<string, ReadonlyArray<{ type: string; data?: unknown }>>>
   /** Session ids whose archived log cannot be opened. */
@@ -264,6 +264,39 @@ describe('workspace projection', () => {
     // The ids travel so a mirror already holding s2 can learn it is archived
     // rather than gone; the grouping list itself still leaves it out.
     assert.deepEqual(result.archivedSessionIds, ['s2'])
+  })
+
+  it('normalizes workspace attribution for subagent Sessions in the unfiltered list only', async () => {
+    const h = host({
+      workspaces: [{ path: '/srv/project', title: 'project', sessionIds: ['s1', 'child-attributed'] }],
+      headers: [
+        { id: 's1', cwd: '/srv/project', createdAt: Date.parse('2026-01-01T00:00:00.000Z') },
+        {
+          id: 'child-attributed',
+          cwd: '/srv/project',
+          createdAt: Date.parse('2026-01-01T00:01:00.000Z'),
+          origin: 'subagent',
+          parentSession: 's1',
+        },
+      ],
+    })
+    const service = await agentFor(h)
+    const result = await service.listSessions()
+    const child = result.sessions.find(summary => summary.sessionId === 'child-attributed')
+    assert.ok(child !== undefined)
+    assert.equal(child.origin, 'subagent')
+    assert.equal(child.parentSession, 's1')
+    assert.equal(child.workspaceId, null, 'a child is never attributed to a workspace on the wire')
+    assert.equal(result.sessions.find(summary => summary.sessionId === 's1')?.workspaceId, 'workspace-0')
+    // Filtering by a workspace excludes subagents even when upstream bootstrap
+    // listed them in its sessionIds; only the parent belongs to the group.
+    const filtered = await service.listSessions('workspace-0')
+    assert.deepEqual(filtered.sessions.map(summary => summary.sessionId), ['s1'])
+    // The Settings browser keeps the origin facts it uses to label a row.
+    const settings = await service.listWorkspaceSessions('workspace-0')
+    const settingsChild = settings.sessions.find(session => session.sessionId === 'child-attributed')
+    assert.equal(settingsChild?.origin, 'subagent')
+    assert.equal(settingsChild?.parentSession, 's1')
   })
 
   it('lists active and archived sessions by workspace with the newest title, and degrades unreadable rows', async () => {

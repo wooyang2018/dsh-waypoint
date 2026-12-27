@@ -86,6 +86,16 @@ export type AgentCapability =
    */
   | 'subagent.control'
   /**
+   * The agent keeps forwarded activations without evicting a running one.
+   *
+   * A host with only `subagent.control` keeps a bounded handle table with
+   * oldest-first eviction, including handles whose run has not settled. Such a
+   * host cannot promise that a handle it returned is still releaseable later, so
+   * a client that starts forwarded subagents requires this capability and
+   * reports an older agent as outdated instead of inheriting silent loss.
+   */
+  | 'subagent.receipt-lifecycle'
+  /**
    * The agent's `POST /sessions/:id/subagents` admits `file` prompt parts.
    *
    * Its own name rather than part of `subagent.start`, because the two answer

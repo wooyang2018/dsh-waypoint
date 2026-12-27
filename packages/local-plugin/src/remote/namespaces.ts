@@ -36,7 +36,7 @@ import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRou
 import type { ForwardOutcome } from '../mirror/types.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
-import { remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
+import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
   checkPatchContract,
   checkReplacementShape,
@@ -123,6 +123,16 @@ interface SubagentRuntimeLike {
   prompt(request: { readonly childSessionId: string }): unknown
   interruptByUser(childSessionId: string): unknown
   startActivation(spec: SubagentActivationSpecLike): Promise<SubagentActivationLike>
+  /** Present on DSH releases that let a user choose a continuable child's model. */
+  selectModelByUser?(request: SubagentSelectModelRequestLike, signal?: AbortSignal): unknown
+}
+
+/** One child-model choice, as DSH's user-authority call takes it. */
+interface SubagentSelectModelRequestLike {
+  readonly childSessionId: string
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
 }
 
 /** The serializable half of DSH's activation spec, plus the parent it names. */
@@ -142,6 +152,8 @@ interface SubagentActivationSpecLike {
   readonly agentPreset?: string
   readonly maxDepth?: number
   readonly outputSchema?: unknown
+  /** The caller's local cancellation signal; its lifetime ends at this adapter. */
+  readonly signal?: AbortSignal
   readonly parent: { readonly session: { readonly id: string } }
 }
 
@@ -525,8 +537,16 @@ export function installMirroredSubagentControl(
     prompt: subagents.prompt.bind(subagents),
     interruptByUser: subagents.interruptByUser.bind(subagents),
     startActivation: subagents.startActivation.bind(subagents),
+    ...subagents.selectModelByUser === undefined
+      ? {}
+      : { selectModelByUser: subagents.selectModelByUser.bind(subagents) },
   }
-  if (checkStockShape(subagents as unknown as object, SUBAGENT_SIGNATURES).length > 0) {
+  // `selectModelByUser` is optional: only compare it when the release exposes
+  // it, so an older runtime without the method still installs prompt/interrupt.
+  const selectModelShape = original.selectModelByUser === undefined
+    ? []
+    : checkStockShape(subagents as unknown as object, { selectModelByUser: { arity: 2, returnsPromise: true } })
+  if (checkStockShape(subagents as unknown as object, SUBAGENT_SIGNATURES).length > 0 || selectModelShape.length > 0) {
     ctx.logger.warn('dsh-waypoint: subagent control is inactive (subagents changed shape); a mirrored Session accepts local control')
     return () => {}
   }
@@ -608,7 +628,7 @@ export function installMirroredSubagentControl(
         ...spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset },
         ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
         ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema },
-      })
+      }, spec.signal)
       if (forwarded === undefined) return original.startActivation(spec)
       return {
         childId: forwarded.localSessionId,
@@ -620,6 +640,22 @@ export function installMirroredSubagentControl(
         result: mirrors.awaitForwardedSubagent(forwarded),
         dispose: () => mirrors.stopForwardedSubagent(forwarded),
       }
+    },
+    // DSH's own user-authority control for a child's model is a different
+    // surface from the Session-level controller. Not forwarding it means a
+    // mirrored child must refuse it explicitly; otherwise the stock method
+    // would pick against this machine's catalog and write to a projection.
+    ...original.selectModelByUser === undefined ? {} : {
+      selectModelByUser: (request: SubagentSelectModelRequestLike, signal?: AbortSignal) => {
+        if (!mirrored(String(request.childSessionId))) {
+          return (original.selectModelByUser as NonNullable<typeof original.selectModelByUser>)(request, signal)
+        }
+        throw mirrorRefusal('subagents/selectModelByUser', {
+          namespace: 'subagents',
+          method: 'selectModelByUser',
+          localSessionId: String(request.childSessionId),
+        })
+      },
     },
   })
 }

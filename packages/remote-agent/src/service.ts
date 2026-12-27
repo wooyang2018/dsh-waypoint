@@ -120,7 +120,11 @@ import {
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
 import { prepareWorkspacePath } from './workspace-path.ts'
-import { SubagentReceipts, type ForwardedSubagentActivation } from './subagent-receipts.ts'
+import {
+  SubagentReceiptCapacityError,
+  SubagentReceipts,
+  type ForwardedSubagentActivation,
+} from './subagent-receipts.ts'
 import {
   resolveConfig,
   resolveDshHome,
@@ -560,7 +564,9 @@ export class RemoteAgentService {
         // Same argument as the fork above: the route is always here, but the
         // child is started by this profile's own `subagents` service, so a host
         // that composes none must not invite a start the mirror would trust.
-        ...this.#canStartSubagent() ? ['subagent.start' as const, 'subagent.control' as const] : [],
+        ...this.#canStartSubagent()
+          ? ['subagent.start' as const, 'subagent.control' as const, 'subagent.receipt-lifecycle' as const]
+          : [],
         // Separate from `subagent.start` because it is a separate fact: a start
         // still works without it and only a file in that start does not. A client
         // that cannot see it must refuse the file before sending, exactly as
@@ -794,13 +800,21 @@ export class RemoteAgentService {
     const seen = new Set<string>()
     const add = (sessionId: string): void => {
       if (archived.has(sessionId) || seen.has(sessionId)) return
-      seen.add(sessionId)
-      const sessionWorkspace = owner.get(sessionId) ?? null
-      if (workspaceId !== undefined && sessionWorkspace !== workspaceId) return
       const live = this.ctx.sessions.get(sessionId as SessionId)
       const snapshot = persisted.get(sessionId)
       const header = live?.header ?? snapshot?.header
       if (header === undefined) return
+      // A subagent belongs to its parent, never to a workspace-sidebar group.
+      // Upstream bootstrap can still account a child under a matching cwd; that
+      // registry membership must not reach clients as ordinary attribution.
+      const subagent = header.origin === 'subagent'
+      const attributed = owner.get(sessionId) ?? null
+      const sessionWorkspace = subagent ? null : attributed
+      if (workspaceId !== undefined) {
+        if (subagent) return
+        if (sessionWorkspace !== workspaceId) return
+      }
+      seen.add(sessionId)
       summaries.push(projectSession({
         header: toHeaderLike(header),
         live: live !== undefined,
@@ -3071,6 +3085,21 @@ export async function startForwardedSubagent(
     }
   }))
   const parent = await resolveLiveAgent(ctx, sessionId)
+  let reservation
+  try {
+    reservation = receipts.reserve(sessionId)
+  } catch (error) {
+    if (error instanceof SubagentReceiptCapacityError) {
+      throw new RemoteProtocolError({
+        code: 'subagent/refused',
+        message: error.message,
+        details: { sessionId, provider: request.provider, reason: 'RECEIPT_LIMIT_REACHED' },
+        cause: error,
+      })
+    }
+    throw error
+  }
+  let recorded = false
   let activation: ForwardedSubagentActivation
   try {
     activation = await subagents.startActivation({
@@ -3092,13 +3121,19 @@ export async function startForwardedSubagent(
       ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
     })
   } catch (error) {
+    receipts.release(reservation)
     throw translateSubagentStartError(error, sessionId, request)
   }
   const childId = String(activation.childId)
   // Keep the handle. `result` and `dispose` are the verbs the caller owns, and
   // neither can be rebuilt later from the child's log: one is DSH's computed
   // contract value, the other closes *this* activation rather than a turn.
-  receipts.record(sessionId, activation)
+  try {
+    receipts.record(sessionId, activation, reservation)
+    recorded = true
+  } finally {
+    if (!recorded) receipts.release(reservation)
+  }
   // The name is display text only; a runtime that answers without one still gets
   // a usable address back rather than an empty label in the client.
   return {
@@ -3146,8 +3181,32 @@ export async function disposeForwardedSubagent(
   sessionId: string,
   childId: string,
 ): Promise<void> {
+  const outcome = await closeForwardedSubagent(receipts, sessionId, childId)
+  if (outcome === 'unknown') throw unknownSubagentChild(sessionId, childId)
+}
+
+/**
+ * Close one activation and say what the host could prove about it.
+ *
+ * `terminal` is a handle whose run already settled or was already closed by a
+ * caller; its full receipt may have been evicted while a tombstone remembers it,
+ * and repeating `dispose` is still the accepted no-op DSH promises. `disposed`
+ * is an activation closed by this request. `unknown` is neither: this process
+ * holds no handle and no terminal proof, so the caller must not report release
+ * as confirmed.
+ * @param receipts - this process's activation handles.
+ * @param sessionId - Session that owns the child.
+ * @param childId - the child Session id the start answered with.
+ * @returns the outcome of this close.
+ * @throws RemoteProtocolError `subagent/refused` for a teardown failure.
+ */
+export async function closeForwardedSubagent(
+  receipts: SubagentReceipts,
+  sessionId: string,
+  childId: string,
+): Promise<'disposed' | 'terminal' | 'unknown'> {
   try {
-    if (!await receipts.close(sessionId, childId)) throw unknownSubagentChild(sessionId, childId)
+    return await receipts.closeActivation(sessionId, childId)
   } catch (error) {
     if (error instanceof RemoteProtocolError) throw error
     throw new RemoteProtocolError({

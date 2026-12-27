@@ -59,7 +59,7 @@ export interface SyncHostResult {
 
 **只有当主机把这个会话归属到某个已镜像工作区时，它才会被镜像。** 目标只用 `summary.workspaceId` 查；`cwd` 从不被用来猜。跑在工作区子目录里的会话在主机上仍然属于那个工作区，而主机保留在所有工作区之外的会话（`workspaceId` 为 null，远端侧显示在 Ungrouped）在这里谁也不属于：没有本地兜底桶，不镜像，也不会为它们创建或保留影子。`#ensureMirrorFor` 唯一的兜底分支是给**子代理**会话的（挂到父会话的锚点上，见下），对无归属的普通会话没有。（`host/session/create` 带一个裸 `cwd` 没有 UI 调用方；面向模型的 `remote_session_create` 工具在主机上创建但不镜像。）已有影子对应的远端会话如果失去归属，下一趟同步会删除它。
 
-子代理会话挂到父会话的锚点上，父会话已经消失的子代理由 `#pruneMirroredSubagents` 剪掉，而不是留成一条孤儿行。
+子代理会话按 `origin === 'subagent'` 这一唯一事实分类（`mirror/subagent-identity.ts` 的 `mirrorPlacement`）：即使主机的工作区注册表把它的 id 记在某个 `sessionIds` 里（上游 bootstrap 可能这样记），它也永远不成为顶层镜像，只挂在已镜像父会话的锚点下，忽略自己的 `workspaceId`。同步与按需 `#ensureMirrorFor` 共用这一分类；远端 `listSessions` 也把带 `origin: 'subagent'` 的行的 `workspaceId` 规范为 `null`，带 `workspaceId` 过滤的列表则跳过子代理。畸形（`origin: 'subagent'` 但无 `parentSession`）的摘要不建影子，已有影子由 prune 删除。`#mirrorSubagentDag` 用远端 id 到摘要的映射沿父链走到未处理的最上层祖先，再从那里向下按拓扑顺序一次收敛任意深度链，不依赖摘要返回顺序；成环、缺父或父摘要本身不是子代理的链不安装，并记 warn。每个已存在的记录都会重新校验/修复角色。`#pruneMirroredSubagents` 删除远端不再报告为本子代理、锚点已移除、或 `parentSessionId` 在当前主机找不到对应本地记录的子代理影子；父被删除时 `#deleteShadow` 另会递归删除其子代，不是 prune 的功劳。
 
 ## 4. 移除、恢复与三态
 

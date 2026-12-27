@@ -78,6 +78,7 @@ import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
+import { mirrorPlacement } from './subagent-identity.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { MirrorReplayWindows } from './replay-windows.ts'
@@ -926,6 +927,25 @@ function translatedSubagentStartFailure(
   }
   if (code === 'subagent/unsupported') return outdatedAgent('subagent start', hostId, localSessionId)
   return asLocalError(error)
+}
+
+/**
+ * The abort a forwarded start reports when the caller's signal is already set.
+ *
+ * `name: 'AbortError'` is the shape DSH's subagent manager recognizes as caller
+ * cancellation before publication; `cause` carries whether an already-started
+ * remote child was actually disposed.
+ */
+function subagentStartAborted(cleanup?: 'disposed' | 'failed'): Error {
+  return Object.assign(new Error('subagent start was cancelled by its caller'), {
+    name: 'AbortError',
+    ...cleanup === undefined ? {} : { cause: { cleanup } },
+  })
+}
+
+/** A fresh read of a caller's abort state, never narrowed by an earlier check. */
+function callerAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
 }
 
 /**
@@ -2697,33 +2717,29 @@ export class RemoteMirrorService {
    */
   async #ensureMirrorFor(host: HostView, remoteSessionId: string): Promise<string | undefined> {
     const hostId = host.id
-    const workspaces = await this.#hosts.workspaces(hostId)
-    for (const workspace of workspaces) {
-      if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) continue
-      const sessions = await this.#hosts.sessions(hostId, workspace.workspaceId, true)
-      const summary = sessions.sessions.find(item => item.sessionId === remoteSessionId)
-      if (summary === undefined) continue
-      const localWorkspace = await this.#ensureWorkspace(host, workspace)
-      if (localWorkspace === undefined) return undefined
-      const record = await this.#ensureMirror(host, summary, {
-        workspace: localWorkspace,
-        anchor: this.#anchorFor(localWorkspace),
-      })
-      return record?.localSessionId
-    }
     const all = await this.#hosts.sessions(hostId, undefined, true)
     const summary = all.sessions.find(item => item.sessionId === remoteSessionId)
     if (summary === undefined) return undefined
-    if (this.isSessionWorkspaceRemoved(hostId, summary.workspaceId, summary.cwd)) return undefined
-    if (summary.cwd !== null && isTestHidden(summary.cwd, '', this.#testVisibility)) return undefined
-    if (summary.origin === 'subagent' && summary.parentSession !== undefined) {
+    const placement = mirrorPlacement(summary)
+    if (placement.kind === 'subagent') {
       // Children are only reachable through their mirrored parent's catalog.
-      const parent = this.#sessionRows[key(hostId, summary.parentSession)]
+      // Whatever workspace a registry lists them under is ignored here exactly
+      // as it is in the periodic pass; only the mirrored parent anchors them.
+      const parent = this.#sessionRows[key(hostId, placement.parentRemoteSessionId)]
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
-    // A Session the host leaves outside every workspace is not mirrored.
-    return undefined
+    if (placement.kind === 'none') return undefined
+    const workspace = (await this.#hosts.workspaces(hostId)).find(item => item.workspaceId === placement.remoteWorkspaceId)
+    if (workspace === undefined || isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) return undefined
+    if (this.isSessionWorkspaceRemoved(hostId, summary.workspaceId, summary.cwd)) return undefined
+    const localWorkspace = await this.#ensureWorkspace(host, workspace)
+    if (localWorkspace === undefined) return undefined
+    const record = await this.#ensureMirror(host, summary, {
+      workspace: localWorkspace,
+      anchor: this.#anchorFor(localWorkspace),
+    })
+    return record?.localSessionId
   }
 
   #detached(runtime: MirrorRuntime): boolean {
@@ -2917,6 +2933,22 @@ export class RemoteMirrorService {
       if (mode === 'steer') throw new Error('remote mirror is no longer active')
       return
     }
+    if (runtime.record.parentSessionId !== undefined) {
+      if (promptParts(message).length === 0) {
+        // DSH continues a failed ordinary turn with an empty prompt; a subagent
+        // has its own continuation controls and no ordinary turn to continue.
+        this.#reportPromptError(runtime, new LocalError(
+          'mirror/unsupported',
+          'subagent continuation: this child has no failed ordinary turn to continue; send it a message instead',
+          { retryable: false, ui: { key: 'error.mirrorSubagentContinuationEmpty' } },
+        ))
+        return
+      }
+      void this.#sendSubagentPrompt(runtime, message, mode).catch(error => {
+        this.#reportPromptError(runtime, error)
+      })
+      return
+    }
     if (promptParts(message).length === 0) {
       // DSH's own "continue the turn that just ended": an empty-content prompt is
       // a continuation, not a prompt with nothing in it. Dropping it here is what
@@ -3070,6 +3102,63 @@ export class RemoteMirrorService {
       const index = runtime.pendingUsers.indexOf(pending)
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
     }
+  }
+
+  /**
+   * Route one prompt from a mirrored child's Agent façade to the owning host.
+   *
+   * A child Session is addressed through its parent on DSH's subagent routes.
+   * The generic Session prompt route refuses a subagent-owned Session, so the
+   * façade must not send there. Text `@` resolution, image admission and `file`
+   * refusal stay in {@link forwardSubagentPrompt}, shared with the browser
+   * adapter, so the two callers cannot drift.
+   */
+  async #sendSubagentPrompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): Promise<void> {
+    const rpcId = messageRpcId(message)
+    const receipt = await this.forwardSubagentPrompt(runtime.record.localSessionId, {
+      requestId: rpcId ?? randomUUID(),
+      delivery: mode,
+      content: promptParts(message).map(part => ({
+        type: part.type,
+        ...part.type === 'text'
+          ? { text: part.text }
+          : { attachment: part.attachment, ...part.name === undefined ? {} : { name: part.name } },
+      })),
+    })
+    if (receipt === undefined) {
+      throw new LocalError('mirror/unsupported', 'subagent prompt: this child is not a materialized mirror', {
+        retryable: false,
+        ui: { key: 'error.mirrorUnsupported' },
+      })
+    }
+    if (this.#detached(runtime)) return
+    // The host accepted the message into its own child inbox. Nothing is
+    // appended locally: the host's durable user message returns through replay.
+    // Only now is there a remote turn to follow; a refused prompt left the
+    // idle/running state exactly as it was.
+    if (!runtime.running) runtime.awaitingTurn = runtime.latestTurn + 1
+    if (runtime.stopped || runtime.timer === undefined) {
+      runtime.stopped = false
+      runtime.lastError = null
+    }
+    this.#setRunning(runtime, true)
+    this.#schedule(runtime)
+  }
+
+  /** Interrupt a mirrored subagent through the owning host's child route. */
+  async #interruptSubagentMirror(runtime: MirrorRuntime): Promise<void> {
+    if (this.#detached(runtime)) return
+    const receipt = await this.forwardSubagentInterrupt(runtime.record.localSessionId)
+    if (receipt === undefined) {
+      throw new LocalError('mirror/unsupported', 'subagent interrupt: this child is not a materialized mirror', {
+        retryable: false,
+        ui: { key: 'error.mirrorUnsupported' },
+      })
+    }
+    // Only the host ends a turn. Its `turn/end` arrives through replay and
+    // drives `#setRunning(false)`; a poll makes that arrival prompt when no
+    // live stream is attached.
+    if (!this.#detached(runtime)) this.#schedule(runtime)
   }
 
   /**
@@ -3540,6 +3629,20 @@ export class RemoteMirrorService {
   /** Route cancellation to the remote session only after the remote accepts it. */
   cancel(runtime: MirrorRuntime): void {
     if (this.#detached(runtime)) return
+    if (runtime.record.parentSessionId !== undefined) {
+      void this.#interruptSubagentMirror(runtime).catch(error => {
+        runtime.lastError = error instanceof Error ? error.message : String(error)
+        this.#log.warn('dsh-waypoint: subagent interrupt failed: %s', runtime.lastError)
+        this.#queueNotice({
+          kind: 'mirrorPromptFailed',
+          localSessionId: runtime.record.localSessionId,
+          ui: error instanceof LocalError && error.ui !== undefined
+            ? error.ui
+            : { key: 'error.mirrorSubagentInterruptFailed' },
+        })
+      })
+      return
+    }
     void this.#hosts.cancelSession(runtime.record.hostId, runtime.record.remoteSessionId).then(() => {
       // Drop the entries the cancel just invalidated. They are the prompts the
       // remote may or may not have accepted; keeping them would let one of them
@@ -4510,16 +4613,26 @@ export class RemoteMirrorService {
     const toMirror: { summary: RemoteSessionSummary, target: MirrorTarget }[] = []
     for (const summary of all.sessions) {
       if (archivedRemote.has(summary.sessionId)) continue
-      if (summary.origin === 'subagent') {
+      const placement = mirrorPlacement(summary)
+      if (placement.kind === 'subagent') {
         subagents.add(summary.sessionId)
         children.push(summary)
+        continue
+      }
+      if (placement.kind === 'none') {
+        if (placement.reason === 'subagent-without-parent') {
+          this.#log.warn(
+            'dsh-waypoint: remote subagent %s reports no parent Session; it cannot be mirrored and any existing shadow is pruned',
+            summary.sessionId,
+          )
+          children.push(summary)
+        }
         continue
       }
       // Only a Session the host attributes to a registered, mirrored workspace is
       // mirrored. `cwd` is never used to infer a workspace, and ungrouped
       // Sessions have no local shadow.
-      if (summary.workspaceId === null) continue
-      const target = byId.get(summary.workspaceId)
+      const target = byId.get(placement.remoteWorkspaceId)
       if (target === undefined) continue
       activeTopLevel.add(summary.sessionId)
       toMirror.push({ summary, target: { workspace: target.workspace, anchor: target.anchor } })
@@ -4586,23 +4699,21 @@ export class RemoteMirrorService {
     }
   }
 
-  /** Remove local mirrors of remote subagent Sessions the remote no longer reports. */
   /**
    * Mirror remote subagent children under the local parents that named them.
    *
-   * A mirrored parent transcript carries the remote `subagent/catalog` events,
-   * whose child ids name remote Sessions. Each becomes a local subagent Session
-   * under its parent so the client can open that conversation here.
-   *
-   * The nesting depth is not known in advance, so this is a fixed-point pass rather
-   * than one walk: anything whose parent is not mirrored yet is deferred and retried
-   * next pass. It stops when a pass defers everything it was given — the rest name
-   * parents that are not in this catalog at all, which is the honest answer for a
-   * child whose own parent failed to mirror. The pass bound guards a catalog that
-   * describes a cycle, which would otherwise spin here holding the sync pass.
+   * The remote catalog lists children with `origin: 'subagent'` and the parent id
+   * they name. Each becomes a local subagent Session under its mirrored parent.
+   * Because the catalog can arrive in any order and nests to any depth, every
+   * starting summary walks its parent links to the topmost unvisited ancestor and
+   * installs from there down. One pass therefore converges the whole DAG without
+   * assuming a depth bound. A missing or non-subagent parent stops that chain with
+   * a warning; a cycle is reported and its members left unmirrored. Existing
+   * records are revisited too, so their stored role and live header are checked.
    *
    * @param host - the host whose catalog these children came from.
-   * @param children - summaries the catalog marked `origin: 'subagent'`.
+   * @param children - summaries classified as subagent children, including
+   *   malformed `origin: 'subagent'` summaries that lack a parent.
    * @param failed - collected failures, appended to by `#mirrorOne`.
    */
   async #mirrorSubagentDag(
@@ -4610,24 +4721,84 @@ export class RemoteMirrorService {
     children: readonly RemoteSessionSummary[],
     failed: string[],
   ): Promise<void> {
-    let pending = [...children]
-    for (let pass = 0; pass < 8 && pending.length > 0; pass += 1) {
-      const deferred: RemoteSessionSummary[] = []
-      for (const summary of pending) {
-        const parent = summary.parentSession === undefined
-          ? undefined
-          : this.#sessionRows[key(host.id, summary.parentSession)]
+    const byId = new Map<string, RemoteSessionSummary>()
+    for (const summary of children) byId.set(summary.sessionId, summary)
+    const processed = new Set<string>()
+    const resolveChain = async (start: RemoteSessionSummary): Promise<void> => {
+      const chain: RemoteSessionSummary[] = []
+      const seen = new Set<string>()
+      let cursor: RemoteSessionSummary | undefined = start
+      while (cursor !== undefined) {
+        if (processed.has(cursor.sessionId)) break
+        const placement = mirrorPlacement(cursor)
+        if (placement.kind !== 'subagent') {
+          processed.add(cursor.sessionId)
+          return
+        }
+        if (seen.has(cursor.sessionId)) {
+          this.#log.warn(
+            'dsh-waypoint: subagent catalog reports a parent cycle at %s; its members stay unmirrored unless already mirrored',
+            cursor.sessionId,
+          )
+          for (const node of seen) processed.add(node)
+          return
+        }
+        seen.add(cursor.sessionId)
+        chain.push(cursor)
+        const parentSummary = byId.get(placement.parentRemoteSessionId)
+        if (parentSummary === undefined) {
+          // The parent is outside the reported subagent set: it must be a
+          // mirrored top-level Session, or it is genuinely missing.
+          if (this.#sessionRows[key(host.id, placement.parentRemoteSessionId)] === undefined) {
+            this.#log.warn(
+            'dsh-waypoint: subagent %s names parent %s, which is not reported as a subagent on %s and has no mirrored parent shadow',
+            cursor.sessionId,
+            placement.parentRemoteSessionId,
+            host.id,
+            )
+            for (const node of seen) processed.add(node)
+          }
+          break
+        }
+        if (mirrorPlacement(parentSummary).kind !== 'subagent') {
+          this.#log.warn(
+            'dsh-waypoint: subagent %s names parent %s, whose reported summary is not a subagent on %s',
+            cursor.sessionId,
+            placement.parentRemoteSessionId,
+            host.id,
+          )
+          for (const node of seen) processed.add(node)
+          return
+        }
+        cursor = parentSummary
+      }
+      // Revalidate or install from the topmost ancestor down, so every child
+      // sees its parent's anchor and local id as soon as `#mirrorOne` returns.
+      // Existing records are visited too: that is where a stored role or live
+      // header that disagrees with the reported identity is repaired.
+      for (const node of chain.reverse()) {
+        const placement = mirrorPlacement(node)
+        if (placement.kind !== 'subagent') continue
+        const parent = this.#sessionRows[key(host.id, placement.parentRemoteSessionId)]
         if (parent === undefined) {
-          deferred.push(summary)
+          this.#log.warn(
+            'dsh-waypoint: subagent %s could not find a local parent shadow for %s after ordering; it stays unmirrored',
+            node.sessionId,
+            placement.parentRemoteSessionId,
+          )
+          processed.add(node.sessionId)
           continue
         }
-        await this.#mirrorOne(host, summary, { anchor: parent.anchor }, failed, parent.localSessionId)
+        await this.#mirrorOne(host, node, { anchor: parent.anchor }, failed, parent.localSessionId)
+        processed.add(node.sessionId)
       }
-      if (deferred.length === pending.length) break
-      pending = deferred
+    }
+    for (const summary of children) {
+      await resolveChain(summary)
     }
   }
 
+  /** Remove mirrored children no longer reported, anchored or attached to a parent record. */
   async #pruneMirroredSubagents(
     hostId: string,
     subagents: ReadonlySet<string>,
@@ -4636,7 +4807,22 @@ export class RemoteMirrorService {
     for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
       if (record.parentSessionId === undefined) continue
-      if (subagents.has(record.remoteSessionId) && !this.#anchorRemoved(hostId, record.anchor)) continue
+      // A parent that was deleted earlier in this loop also took its descendants
+      // with it through `#deleteShadow`; those records no longer exist and must
+      // not be visited again.
+      if (this.#sessionRows[key(hostId, record.remoteSessionId)]?.localSessionId !== record.localSessionId) continue
+      const parent = Object.values(this.#sessionRows).find(candidate =>
+        candidate.hostId === hostId
+        && candidate.localSessionId === record.parentSessionId)
+      if (subagents.has(record.remoteSessionId) && !this.#anchorRemoved(hostId, record.anchor) && parent !== undefined) continue
+      if (parent === undefined) {
+        this.#log.info(
+          'dsh-waypoint: pruning mirrored subagent %s on %s because its local parent record %s is gone',
+          record.remoteSessionId,
+          hostId,
+          String(record.parentSessionId),
+        )
+      }
       await this.#deleteShadow(record.localSessionId)
       changed = true
     }
@@ -4942,20 +5128,36 @@ export class RemoteMirrorService {
    * built from the host's own answer, so a refusal leaves both logs unchanged.
    *
    * @param localSessionId - the mirrored Session that becomes the child's parent.
-   * @param spec - DSH's activation spec, minus the live Agent and the signal.
+   * @param spec - DSH's activation spec minus the live Agent and the caller's signal.
+   * @param signal - the caller's optional local cancellation. It is checked before
+   *   every remote call and while that call or the local mirror is in flight. Once
+   *   the host has created the child, cancellation waits for its id and is
+   *   compensated on the owning host through the dedicated activation dispose,
+   *   never a generic Session cancel; any local shadow already built for it is
+   *   removed. The error is an `AbortError` whose `cause.cleanup` says whether that
+   *   dispose succeeded. A mirror that throws or cannot be built is compensated the
+   *   same way, with `cleanup` in the refusal's `details` and the mirror failure as
+   *   its `cause`.
    * @returns the child's identity on both sides, or undefined when this Session is
    *   not a mirror (the caller then delegates to DSH's own local start).
-   * @throws LocalError for a draft parent, an agent that predates the route, a
-   *   backend the host never composed, or a child that could not be mirrored.
+   * @throws LocalError for a draft parent, an agent that predates the route or
+   *   the receipt lifecycle capability, a backend the host never composed, or a
+   *   child that could not be mirrored.
+   * @throws AbortError when `signal` is aborted before or during the start.
    */
   async forwardSubagentStart(
     localSessionId: string,
     spec: ForwardedSubagentSpec,
+    signal?: AbortSignal,
   ): Promise<ForwardedSubagentStart | undefined> {
     const target = this.mirrorFor(localSessionId)
     // Not a mirror: an ordinary local Session starts its child locally, exactly as
     // it always did, and DSH's own parent binding is already correct there.
     if (target === undefined) return undefined
+    // An already-cancelled start never touches the host, and is answered before
+    // even draft, connectivity or capability checks that could otherwise turn a
+    // cancellation into a refusal.
+    if (callerAborted(signal)) throw subagentStartAborted()
     if (target.remoteSessionId === '') {
       // A draft's log is this machine's, but a child started under it would still
       // inherit the anchor as its directory — a subagent that looks started and
@@ -4970,6 +5172,12 @@ export class RemoteMirrorService {
     if (!this.#hosts.supportsAgent(hostId, 'subagent.start')) {
       throw outdatedAgent('subagent start', hostId, localSessionId)
     }
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.receipt-lifecycle')) {
+      throw outdatedAgent('subagent start', hostId, localSessionId)
+    }
+    // An already-cancelled start is answered before any remote request, including
+    // reading attachment bytes or resolving `@` references.
+    if (callerAborted(signal)) throw subagentStartAborted()
     const directory = spec.cwd === undefined
       ? undefined
       : this.#remoteSubagentDirectory(localSessionId, hostId, spec.cwd)
@@ -4990,25 +5198,35 @@ export class RemoteMirrorService {
       ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
       ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema as Record<string, unknown> },
     }
+    if (callerAborted(signal)) throw subagentStartAborted()
     let child: StartSubagentResult
     try {
       child = await this.#hosts.startRemoteSubagent(hostId, target.remoteSessionId, request)
     } catch (error) {
       throw translatedSubagentStartFailure(error, hostId, localSessionId, spec.provider)
     }
-    const localChild = await this.ensureRemoteSession(hostId, child.childId)
+    if (callerAborted(signal)) {
+      const cleanup = await this.#discardStartedChild(hostId, target.remoteSessionId, child.childId, true)
+      throw subagentStartAborted(cleanup)
+    }
+    let localChild: string | undefined
+    let mirrorFailure: unknown
+    try {
+      localChild = await this.ensureRemoteSession(hostId, child.childId)
+    } catch (error) {
+      mirrorFailure = error
+    }
+    // Once the host has created the child, every unsuccessful path owns its
+    // cleanup. A shadow can exist even when the mirror later threw, so remove
+    // whatever the local registry still holds for this id.
+    if (callerAborted(signal)) {
+      await this.#discardLocalShadow(hostId, child.childId)
+      const cleanup = await this.#discardStartedChild(hostId, target.remoteSessionId, child.childId, true)
+      throw subagentStartAborted(cleanup)
+    }
     if (localChild === undefined) {
-      // The child is real and running on the host; only this side's mirror is
-      // missing. The caller is told its start failed, so nothing will ever read
-      // that child — stop it rather than leaving an invisible one behind.
-      void this.#hosts.cancelSession(hostId, child.childId).catch((error: unknown) => {
-        this.#log.warn(
-          'dsh-waypoint: could not cancel the orphaned remote subagent %s on %s: %s',
-          child.childId,
-          hostId,
-          String(error),
-        )
-      })
+      await this.#discardLocalShadow(hostId, child.childId)
+      const cleanup = await this.#discardStartedChild(hostId, target.remoteSessionId, child.childId)
       throw new LocalError(
         'mirror/unsupported',
         `subagent start: the host started ${child.childId} under ${target.remoteSessionId}, but its child could not be `
@@ -5016,7 +5234,8 @@ export class RemoteMirrorService {
         {
           retryable: false,
           ui: { key: 'error.mirrorUnsupported' },
-          details: { localSessionId, hostId, remoteSessionId: child.childId },
+          details: { localSessionId, hostId, remoteSessionId: child.childId, cleanup },
+          ...mirrorFailure === undefined ? {} : { cause: mirrorFailure },
         },
       )
     }
@@ -5171,6 +5390,13 @@ export class RemoteMirrorService {
       ?.parentSessionId
   }
 
+  /** Whether a local Session is a mirror of a remote subagent child. */
+  #subagentMirror(localSessionId: string): boolean {
+    const record = Object.values(this.#sessionRows)
+      .find(entry => entry.localSessionId === localSessionId)
+    return record?.parentSessionId !== undefined
+  }
+
   /**
    * Interrupt a running mirrored child's turn on its host.
    *
@@ -5304,6 +5530,18 @@ export class RemoteMirrorService {
   async installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean> {
     const target = this.mirrorFor(localSessionId)
     if (target === undefined) return false
+    if (this.#subagentMirror(localSessionId)) {
+      throw new LocalError(
+        'mirror/unsupported',
+        'session model selection: a mirrored subagent picks its own model on the host through subagent control; '
+          + 'that choice is not forwarded through the Session-level picker',
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorSubagentControlUnsupported' },
+          details: { localSessionId, hostId: target.hostId },
+        },
+      )
+    }
     if (target.remoteSessionId === '') {
       const pending = this.#pendingBlanks.get(localSessionId)
       const previous = pending === undefined ? undefined : this.selectionForBlank(pending.session, pending)
@@ -5672,11 +5910,90 @@ export class RemoteMirrorService {
     try {
       await this.#hosts.disposeRemoteSubagent(start.hostId, start.parentRemoteSessionId, start.remoteSessionId)
     } catch (error) {
-      if ((error as { details?: { remoteCode?: unknown } }).details?.remoteCode !== 'subagent/unknown-child') throw error
-      this.#log.debug(
-        'dsh-waypoint: %s holds no activation for subagent %s; nothing to release',
-        start.hostId,
-        start.remoteSessionId,
+      const remoteCode = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+      if (remoteCode !== 'subagent/unknown-child') throw error
+      // The host no longer has a handle. A newer host also says this only for a
+      // handle it never held; an older one also says it for a settled receipt it
+      // evicted. In neither case can this side prove the activation is released,
+      // so reporting success would claim something nobody observed.
+      throw new LocalError(
+        'subagent/release-unconfirmed',
+        `subagent stop: ${start.hostId} holds no activation handle for ${start.remoteSessionId}, so its release `
+          + 'cannot be confirmed; the child may still be running on that host',
+        {
+          retryable: false,
+          ui: { key: 'error.subagentReleaseUnconfirmed' },
+          details: {
+            hostId: start.hostId,
+            localSessionId: start.localSessionId,
+            remoteSessionId: start.remoteSessionId,
+          },
+          cause: error,
+        },
+      )
+    }
+  }
+
+  /**
+   * Dispose a child the host already started, when this side is abandoning it.
+   *
+   * This is the owning host's `activation.dispose()`, never a generic Session
+   * cancel: DSH's ordinary `sessionController.cancel` refuses a subagent Session,
+   * so the old "cancel the orphan" compensation could not stop one at all.
+   * Failure is reported instead of hidden: the child may still be running.
+   */
+  async #discardStartedChild(
+    hostId: string,
+    parentRemoteSessionId: string,
+    childId: string,
+    callerAborted = false,
+  ): Promise<'disposed' | 'failed'> {
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.control')) {
+      this.#log.warn(
+        'dsh-waypoint: cannot dispose abandoned subagent %s on %s; the host lacks subagent.control',
+        childId,
+        hostId,
+      )
+      if (callerAborted) {
+        throw Object.assign(new Error('subagent start was cancelled by its caller, and the host cannot dispose the started child'), {
+          name: 'AbortError',
+          cause: { cleanup: 'failed' as const },
+        })
+      }
+      return 'failed'
+    }
+    try {
+      await this.#hosts.disposeRemoteSubagent(hostId, parentRemoteSessionId, childId)
+      return 'disposed'
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: could not dispose abandoned subagent %s on %s: %s',
+        childId,
+        hostId,
+        String(error),
+      )
+      if (callerAborted) {
+        throw Object.assign(new Error('subagent start was cancelled by its caller, and the started child could not be disposed'), {
+          name: 'AbortError',
+          cause: { cleanup: 'failed' as const, error },
+        })
+      }
+      return 'failed'
+    }
+  }
+
+  /** Remove the local shadow for a child a start has abandoned, when one was recorded. */
+  async #discardLocalShadow(hostId: string, remoteSessionId: string): Promise<void> {
+    const record = this.#sessionRows[key(hostId, remoteSessionId)]
+    if (record === undefined) return
+    try {
+      await this.#deleteShadow(record.localSessionId)
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: could not remove cancelled subagent mirror %s on %s: %s',
+        remoteSessionId,
+        hostId,
+        String(error),
       )
     }
   }
@@ -6548,23 +6865,48 @@ export class RemoteMirrorService {
     const existing = this.#sessionRows[ref]
     let reuse: Session | undefined
     if (existing !== undefined) {
-      const live = this.#sessions.get(existing.localSessionId as SessionId)
-      const runtime = this.#runtimes.get(existing.localSessionId)
+      const expectedRole = parentLocalId === undefined ? 'top-level' : 'subagent'
+      const storedRole = existing.parentSessionId === undefined ? 'top-level' : 'subagent'
+      if (expectedRole !== storedRole || existing.parentSessionId !== parentLocalId) {
+        // A previous on-demand call may have built the remote child as an
+        // ordinary top-level mirror, or under a different local parent. It can
+        // never self-heal through the fast path above, so delete it and seed
+        // the correct role fresh.
+        await this.#deleteShadow(existing.localSessionId)
+        delete this.#sessionRows[ref]
+      }
+    }
+    const current = this.#sessionRows[ref]
+    if (current !== undefined) {
+      const live = this.#sessions.get(current.localSessionId as SessionId)
+      const header = live?.header
+      const headerMatchesRole = parentLocalId === undefined
+        ? header !== undefined && header.origin !== 'subagent' && header.parentSession === undefined
+        : header !== undefined && header.origin === 'subagent' && String(header.parentSession ?? '') === parentLocalId
+      if (live !== undefined && !headerMatchesRole) {
+        await this.#deleteShadow(current.localSessionId)
+        delete this.#sessionRows[ref]
+      }
+    }
+    const kept = this.#sessionRows[ref]
+    if (kept !== undefined) {
+      const live = this.#sessions.get(kept.localSessionId as SessionId)
+      const runtime = this.#runtimes.get(kept.localSessionId)
       if (live !== undefined && runtime !== undefined && (!runtime.stopped || !remote.live)) {
-        await this.#attach(target.workspace, live.id)
+        await this.#attach(parentLocalId === undefined ? target.workspace : undefined, live.id)
         if (this.#anchorRemoved(host.id, target.anchor) || this.#disposed) return undefined
         runtime.remoteLive = remote.live
         if (remote.live) this.#startStream(runtime)
         this.#syncAssistantStream(runtime)
-        return existing
+        return kept
       }
       if (live !== undefined) {
         // A draft being materialized keeps the local Session the user is
         // looking at; a stopped runtime is revived on its live Session. Only a
         // cold record (no live Session) is deleted and seeded fresh below.
-        reuse = await this.#teardownStalled(existing)
+        reuse = await this.#teardownStalled(kept)
       } else {
-        await this.#deleteShadow(existing.localSessionId)
+        await this.#deleteShadow(kept.localSessionId)
       }
     }
 
@@ -6598,15 +6940,15 @@ export class RemoteMirrorService {
     await seedAttachments(this.#forAttachments(), this.#hosts, host.id, built.filtered)
 
     const context: SeedContext = { host, remote, target, anchor }
-    if (reuse !== undefined) {
-      return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built)
+    if (reuse !== undefined && kept !== undefined) {
+      return this.#reattachExisting(context, kept as MirrorRecord, reuse, snapshot, built)
     }
     // Every creation gets a fresh local identity. The remote snapshot is the
     // only history a shadow has, so there is nothing to resume under an old id.
     const localId = parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId
     const session = await this.#createSeeded(context, localId, built, parentLocalId)
     if (session === undefined) return undefined
-    const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
+    const record = this.#persistRecord(context, ref, kept, session, localId, built, snapshot, parentLocalId)
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
       await this.#saveCritical()
       return undefined
@@ -6623,6 +6965,9 @@ export class RemoteMirrorService {
         turn,
       })
     })
+    // A top-level shadow keeps its workspace grouping; a subagent is addressed
+    // by its parent Session and must never be attached to the workspace row.
+    await this.#attach(parentLocalId === undefined ? target.workspace : undefined, session.id)
     this.#log.info(
       'dsh-waypoint: mirrored remote session %s as local %s',
       remote.sessionId,
@@ -6659,7 +7004,7 @@ export class RemoteMirrorService {
     built: SeedBuild,
   ): Promise<MirrorRecord | undefined> {
     const { remote, target, anchor } = context
-    await this.#attach(target.workspace, reuse.id)
+    await this.#attach(record.parentSessionId === undefined ? target.workspace : undefined, reuse.id)
     if (this.#anchorRemoved(context.host.id, anchor) || this.#disposed) return undefined
     await this.#mountRuntime(
       record,
@@ -7012,7 +7357,7 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Create the local Session a fresh mirror is seeded into, and attach it.
+   * Create the local Session a fresh mirror is seeded into.
    *
    * @param context - the host, remote Session, placement and anchor.
    * @param localId - the local Session id this mirror is being given.
@@ -7026,7 +7371,7 @@ export class RemoteMirrorService {
     built: SeedBuild,
     parentLocalId: string | undefined,
   ): Promise<Session | undefined> {
-    const { remote, target, anchor } = context
+    const { remote, anchor } = context
     const { events, seqMap, questionAnchor } = built
     let session: Session
     try {
@@ -7050,7 +7395,6 @@ export class RemoteMirrorService {
       this.#log.warn('dsh-waypoint: could not seed mirror for %s: %s', remote.sessionId, String(error))
       return undefined
     }
-    await this.#attach(target.workspace, session.id)
     try {
       await this.#sessions.flush(session)
     } catch (error) {
@@ -7103,7 +7447,7 @@ export class RemoteMirrorService {
           ...existing,
           localSessionId: localId,
           anchor,
-          ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
+          parentSessionId: parentLocalId,
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
           localSeqAtLastSeq: session.seq,
           updatedAt: this.#clock.stamp(),

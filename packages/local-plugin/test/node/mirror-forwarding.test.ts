@@ -12,6 +12,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { LocalError } from '../../src/errors.ts'
+import { HOST_API_PATH } from '../../src/host-api/contract.ts'
+import { registerHostApi } from '../../src/host-api/handler.ts'
 import { mirroredNamespaceFixture } from '../support/mirrored-namespace-fixture.ts'
 
 /** Assert the non-forwarding refusal shape: `mirror/unsupported` with the given ui key. */
@@ -204,6 +206,165 @@ describe('mirrored subagent interrupt forwarding', () => {
     try {
       assert.equal(await f.mirrors.forwardSubagentInterrupt('session-native'), undefined)
       assert.deepEqual(f.calls.subagentInterrupts, [])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('routes the child Agent façade through dedicated subagent control, never generic Session routes', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const { childAgent, genericCancelCalls, genericPromptCalls } = f.façade()
+      const childLocal = f.hostCalls.sessions.get(f.childSessionId)
+      const before = childLocal?.snapshotEvents().length
+      const runtime = f.mirrors.runtimeForLocalSession(f.childSessionId)
+      childAgent.send({ role: 'user', content: [{ type: 'text', text: 'keep going' }] })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.deepEqual(f.calls.subagentPrompts.map(sent => ({
+        parent: sent.sessionId,
+        child: sent.childId,
+        delivery: sent.request.delivery,
+        text: sent.request.content,
+      })), [{
+        parent: 'session-parent',
+        child: 'child-1',
+        delivery: 'queue',
+        text: [{ type: 'text', text: 'keep going' }],
+      }])
+      assert.deepEqual(genericPromptCalls, [], 'the ordinary Session prompt route is never asked')
+      assert.deepEqual(f.services.subagents.calls, [], 'nor the local subagent inbox')
+      assert.equal(childLocal?.snapshotEvents().length, before, 'the accepted prompt appends no local event')
+      assert.equal(runtime?.running, true, 'an accepted prompt follows the remote turn')
+
+      childAgent.steer({ role: 'user', content: [{ type: 'text', text: 'go there' }] })
+      childAgent.cancel()
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.deepEqual(f.calls.subagentInterrupts, [
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1' },
+      ])
+      assert.deepEqual(genericCancelCalls, [], 'the ordinary Session cancel route is never asked')
+      assert.equal(f.services.subagents.calls.some(call => call === 'interrupt'), false)
+      assert.equal(f.calls.subagentPrompts.at(-1)?.request.delivery, 'steer')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('preserves the caller message identity and staged image bytes through the child façade', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const { childAgent } = f.façade()
+      childAgent.send({
+        role: 'user',
+        source: { kind: 'user', rpcId: 'rpc-child-1' },
+        content: [{ type: 'text', text: 'with an id' }],
+      })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 1)
+      assert.equal(f.calls.subagentPrompts[0]?.request.requestId, 'rpc-child-1')
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [{ type: 'text', text: 'with an id' }])
+
+      childAgent.send({ role: 'user', content: [{ type: 'text', text: 'no id' }] })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 2)
+      const generated = f.calls.subagentPrompts[1]?.request.requestId
+      assert.equal(typeof generated, 'string')
+      assert.notEqual(generated, '')
+      assert.notEqual(generated, 'rpc-child-1')
+
+      const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      const ref = { attachmentId: 'sha256:child-image' }
+      f.setLocalAttachment(ref, { data: image, mediaType: 'image/png', name: 'shot.png' })
+      childAgent.send({
+        role: 'user',
+        source: { kind: 'user', rpcId: 'rpc-child-2' },
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image', attachment: ref, name: 'shot.png' },
+        ],
+      })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 3)
+      assert.equal(f.calls.subagentPrompts[2]?.request.requestId, 'rpc-child-2')
+      assert.deepEqual(f.calls.subagentPrompts[2]?.request.content, [
+        { type: 'text', text: 'look' },
+        { type: 'image', data: image.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('leaves the child idle and appends nothing when the host refuses a prompt', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const { childAgent, genericPromptCalls } = f.façade()
+      const childLocal = f.hostCalls.sessions.get(f.childSessionId)
+      const before = childLocal?.snapshotEvents().length
+      const runtime = f.mirrors.runtimeForLocalSession(f.childSessionId)
+      assert.equal(runtime?.running, false, 'the mirrored child starts idle after seeding')
+      f.setSubagentPromptFailure(new LocalError('agent/error', 'remote agent: the child inbox refused the message', {
+        details: { remoteCode: 'subagent/not-resumable' },
+      }))
+      childAgent.send({
+        role: 'user',
+        source: { kind: 'user', rpcId: 'rpc-refused' },
+        content: [{ type: 'text', text: 'will be refused' }],
+      })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 1, 'the message reached the dedicated route')
+      assert.equal(runtime?.running, false, 'a refused prompt never marks the child running')
+      assert.equal(runtime?.awaitingTurn, null, 'or arms a turn that does not exist')
+      assert.match(String(runtime?.lastError), /child inbox refused/u)
+      const notice = f.mirrors.takeNotices(f.childSessionId).find(entry => entry.kind === 'mirrorPromptFailed')
+      assert.ok(notice !== undefined, 'the refusal is reported to the user, not swallowed')
+      assert.equal(childLocal?.snapshotEvents().length, before, 'no local event is appended')
+      assert.deepEqual(genericPromptCalls, [])
+
+      f.setSubagentPromptFailure(undefined)
+      childAgent.send({
+        role: 'user',
+        source: { kind: 'user', rpcId: 'rpc-accepted' },
+        content: [{ type: 'text', text: 'accepted' }],
+      })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 2)
+      assert.equal(f.calls.subagentPrompts[1]?.request.requestId, 'rpc-accepted')
+      assert.equal(runtime?.running, true, 'only the accepted prompt follows a remote turn')
+      assert.equal(childLocal?.snapshotEvents().length, before)
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('refuses an empty continuation on a mirrored child and reports a failed interrupt as a notice', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const { childAgent, genericPromptCalls } = f.façade()
+      const childLocal = f.hostCalls.sessions.get(f.childSessionId)
+      const before = childLocal?.snapshotEvents().length
+      const runtime = f.mirrors.runtimeForLocalSession(f.childSessionId)
+      childAgent.send({ role: 'user', content: [] })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 0, 'empty content has no subagent continuation to forward')
+      assert.equal(runtime?.running, false, 'the refused continuation changes no running state')
+      const emptyNotice = f.mirrors.takeNotices(f.childSessionId).find(notice => notice.kind === 'mirrorPromptFailed')
+      assert.equal(emptyNotice?.ui?.key, 'error.mirrorSubagentContinuationEmpty')
+      assert.equal(genericPromptCalls.length, 0)
+
+      childAgent.send({ role: 'user', content: [{ type: 'text', text: 'run' }] })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.calls.subagentPrompts.length, 1)
+      assert.equal(childLocal?.snapshotEvents().length, before, 'no local transcript node was added')
+      assert.equal(runtime?.running, true)
+      f.setSubagentInterruptFailure(new Error('interrupt tunnel dropped'))
+      childAgent.cancel()
+      await new Promise(resolve => { setImmediate(resolve) })
+      const interruptNotice = f.mirrors.takeNotices(f.childSessionId).find(notice => notice.kind === 'mirrorPromptFailed')
+      assert.equal(interruptNotice?.ui?.key, 'error.mirrorSubagentInterruptFailed')
+      assert.match(String(runtime?.lastError), /interrupt tunnel dropped/u)
+      assert.equal(runtime?.running, true, 'only the host replay ends a running turn')
+      assert.equal(childLocal?.snapshotEvents().length, before, 'a failed interrupt writes nothing locally')
     } finally {
       await f.teardown()
     }
@@ -419,6 +580,107 @@ describe('mirrored feedback adapters', () => {
         { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1' },
       ])
       assert.deepEqual(f.services.subagents.calls, [], 'the local child never sees either call')
+    } finally {
+      await f.teardown()
+    }
+  })
+})
+
+describe('subagent model selection refusal', () => {
+  it('refuses every entry point for a mirrored child without touching local or generic host state', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const selection = { provider: 'fixture', model: 'model' }
+      await assert.rejects(
+        f.mirrors.installSelection(f.childSessionId, selection),
+        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
+      )
+      const { childAgent, genericSelectCalls } = f.façade()
+      const controller = f.services.sessionController as unknown as {
+        selectModel(request: { sessionId: string; provider: string; model: string }): Promise<unknown>
+      }
+      await assert.rejects(
+        Promise.resolve().then(() => controller.selectModel({ sessionId: f.childSessionId, ...selection })),
+        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
+      )
+      childAgent.model.select(selection)
+      await new Promise(resolve => { setImmediate(resolve) })
+      const notice = f.mirrors.takeNotices(f.childSessionId).find(entry => entry.kind === 'mirrorPromptFailed')
+      assert.equal(notice?.ui?.key, 'error.mirrorSubagentControlUnsupported')
+      if (typeof f.services.subagents.selectModelByUser !== 'function') {
+        assert.fail('the subagent runtime should expose user model selection to intercept it')
+      }
+      await assert.rejects(
+        Promise.resolve().then(() => {
+          const face = f.services.subagents as unknown as { selectModelByUser(request: unknown): unknown }
+          return face.selectModelByUser({ childSessionId: f.childSessionId, ...selection })
+        }),
+        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
+      )
+      assert.deepEqual(genericSelectCalls, [], 'no generic sessionController.selectModel')
+      assert.deepEqual(f.hostCalls.selections, [], 'no host model selection')
+      const events = f.localSession().snapshotEvents()
+      assert.equal(events.some(event => event.type === 'model/selection'), false)
+      const childEvents = f.hostCalls.sessions.get(f.childSessionId)?.snapshotEvents() ?? []
+      assert.equal(childEvents.some(event => event.type === 'model/selection'), false)
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('keeps top-level model selection forwarding unchanged through the controller and the host route', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const selection = { provider: 'fixture', model: 'model', reasoningEffort: 'high' }
+      const controller = f.services.sessionController as unknown as {
+        selectModel(request: { sessionId: string } & typeof selection): Promise<unknown>
+      }
+      assert.deepEqual(
+        await controller.selectModel({ sessionId: f.localSessionId, ...selection }),
+        { accepted: true },
+        'the stock controller answer is kept for a forwarded top-level selection',
+      )
+      assert.deepEqual(f.hostCalls.selections, [selection], 'the top-level choice reaches its host exactly once')
+
+      let routeFetch: ((request: Request) => Promise<Response>) | undefined
+      const dispose = registerHostApi({
+        connection: {
+          fetch: {
+            register: (route: { fetch(request: Request): Promise<Response> }) => {
+              routeFetch = request => route.fetch(request)
+              return async () => {}
+            },
+          },
+        },
+        get: (name: string) => f.ctx.get(name as never),
+      } as never, f.hostCalls.hosts, f.mirrors)
+      const ask = async (localSessionId: string): Promise<{ ok: boolean; code?: string; key?: string; value?: unknown }> => {
+        assert.ok(routeFetch !== undefined)
+        const response = await routeFetch(new Request(`http://localhost${HOST_API_PATH}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            endpoint: 'host/session/model',
+            payload: { localSessionId, provider: 'route-provider', model: 'route-model' },
+          }),
+        }))
+        const body = await response.json() as {
+          ok: boolean
+          error?: { code?: string; ui?: { key?: string } }
+          value?: unknown
+        }
+        return { ok: body.ok, code: body.error?.code, key: body.error?.ui?.key, value: body.value }
+      }
+      const refused = await ask(f.childSessionId)
+      assert.equal(refused.ok, false)
+      assert.equal(refused.code, 'mirror/unsupported')
+      assert.equal(refused.key, 'error.mirrorSubagentControlUnsupported')
+      assert.equal((await ask(f.localSessionId)).ok, true)
+      assert.deepEqual(f.hostCalls.selections, [
+        selection,
+        { provider: 'route-provider', model: 'route-model' },
+      ], 'the host heard only the two top-level picks')
+      assert.deepEqual(f.hostCalls.sessions.get(f.childSessionId)?.snapshotEvents().some(e => e.type === 'model/selection'), false)
+      dispose()
     } finally {
       await f.teardown()
     }

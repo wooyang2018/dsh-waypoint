@@ -105,6 +105,14 @@
 
 **被转发的子会话是一个句柄，不是一个会话。** 一次启动在宿主机上创建一个 `SubagentActivation`，那个对象除身份外还有两个动词。`result` 是 DSH 的**计算出来的**契约值——最后一段非空助手内容、暂存的 `structured` 载荷、在拆卸时决定的停止原因——所以这一侧去**观察**它（`GET …/subagents/:childId`），而不是从镜像日志里折叠出来，因为镜像日志是一个滑动窗口，不是 DSH 计算的东西。`dispose` 关闭的是**那个激活**（`POST …/dispose`），不是一次会话取消，而这个区别是可见的：DSH 拒绝为已经结束的子会话取消，而关闭一个已结束的激活正是它承诺的合法释放。因为句柄活在宿主机进程里，一次重启就丢了它——此时答案是 `subagent/unknown-child`，本地侧把它转成 `subagent/receipt-lost`：DSH 对丢失捕获的契约是一个被拒绝的结果，绝不合成一个值。连接中的 agent 没有 `subagent.control` 时明确拒绝并提示重装，不再用会话取消冒充关闭激活。
 
+**运行中的句柄不会被容量背压挤掉。** 主机的回执表（上限 256）只淘汰终态回执；运行中与启动中的句柄保留到 `result` 结算或调用方 `dispose()` 完成为止，终态后被淘汰的回执记在有限的墓碑里，所以重复 `dispose()` 仍答 `accepted: true`。表满且全是运行中激活时，主机在 DSH 真正创建子会话之前答 `subagent/refused`（`reason: 'RECEIPT_LIMIT_REACHED'`），本地把它作为启动失败报给调用方，不会留下一个没人持有句柄的运行中子会话。这一承诺由 `subagent.receipt-lifecycle` 能力单独广告，本地在发送 start 之前要求它（见 [protocol.md](protocol.md#13-写面的保证)）。
+
+**本地取消只覆盖这里的等待窗口，不穿过隧道。** DSH 的 `ActivationSpec.signal` 只在激活发布之前有效，之后由 `dispose()` 管；协议不提供取消一条在途 start 的通道，所以主机的 `startForwardedSubagent` 仍交给 DSH 一个永不 abort 的 `AbortController().signal`。本地 `forwardSubagentStart` 接受调用方自己的可选 `signal`：开始前的取消直接抛 `AbortError` 且不向主机发任何请求；已发出 start 后取消的，仍等主机答回 `childId`，再调用**专用的** `disposeRemoteSubagent(hostId, parentRemoteId, childId)`（不是 `cancelSession`），删除可能已建立的本地影子（无论取消发生在镜像完成前还是完成后），然后抛 `AbortError`。镜像无法建立时的补偿同样只走专用 dispose；`ensureRemoteSession` 返回 `undefined` 或抛错都先删除该子会话已记录的本地影子，再释放远端激活，错误以 `cause` 保留原镜像失败，`details.cleanup` 为 `'disposed'` 或 `'failed'`。dispose 失败会记 warn，取消路径的错误在 `cause.cleanup` 标 `'failed'`，绝不宣称子会话已停止。
+
+**停止一个不再持有句柄的子会话不能报成功。** `stopForwardedSubagent` 收到 `subagent/unknown-child` 时抛本地 `subagent/release-unconfirmed`（`retryable: false`，`ui: error.subagentReleaseUnconfirmed`）：旧 agent 可能只是淘汰了一个已终态的句柄，但也可能运行中的激活真的丢了句柄，这一侧无法证明它已释放，只能提示到远端 DSH 网页检查或结束。`awaitForwardedSubagent` 对同样的 `unknown-child` 仍报 `subagent/receipt-lost`，语义不变。
+
+**子会话镜像的 Agent 门面只走子会话路由。** `RemoteMirrorAgent` 根据镜像记录是否有 `parentSessionId` 分派：子会话镜像的 `prompt(runtime, message, mode)` 调 `forwardSubagentPrompt`（不是通用 `#sendPrompt`），`cancel(runtime)` 调 `forwardSubagentInterrupt`（不是通用 `cancelSession`）；成功不追加本地事件，运行态由重放到的 `turn/end` 结束，失败只设 `runtime.lastError` 并发可见 notice（`error.mirrorSubagentInterruptFailed`）。子会话镜像没有可续写的失败普通轮次，空内容 continuation 明确拒绝（`error.mirrorSubagentContinuationEmpty`）。`installSelection` 对子会话镜像具名拒绝（`mirror/unsupported` / `error.mirrorSubagentControlUnsupported`），`subagents.selectModelByUser` 适配器对镜像子会话作同样的具名拒绝，`sessionController.selectModel` 与 `host/session/model` 经 `installSelection` 得到同一答案；顶层镜像、草稿与本地会话行为不变。`subagents` 的运行时代际若没有 `selectModelByUser`，适配器就不安装该项，也不把它列进 `REQUIRED_SUBAGENT_METHODS`。
+
 ## 4. 下行提示、模型与取消
 
 `#sendPrompt`（`packages/local-plugin/src/mirror/service.ts`）是把本地输入送到远端的唯一出口：

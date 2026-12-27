@@ -426,7 +426,7 @@ SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
 
 `packages/local-plugin/test-e2e/subagent-start.e2e.ts` 是「转发子 agent」这条路上唯一对着真实主机跑的一端。单元测试在每条边界的某一侧打桩，而这个特性的失败模式恰好住在那里：一个哪里都不存在的子 agent，或者一个在这里但目录错的子 agent。这次运行把真实零件装配起来——`RemoteHostsService.startRemoteSubagent` → `RemoteAgentClient.startSubagent` → `POST /sessions/:id/subagents` → `RemoteAgentService.startSubagent` → `ctx.subagents.startActivation` → 子 agent 被 `GET /sessions` 列出——然后再走一遍那次 start 创建的句柄：`observeSubagent` 与 `disposeSubagent`。
 
-只有真实主机答得出的三个问题都在下面问到：装上的 agent 是否宣传 `subagent.start` 与 `subagent.control`；那台主机的 profile 是否装配了调用方点名的后端（尤其是 `fork`）；以及关掉一个**已完成**的子 agent 是否就是 `dispose()` 承诺的那种合法释放——而一次会话取消恰恰不是。
+只有真实主机答得出的三个问题都在下面问到：装上的 agent 是否宣传 `subagent.start`、`subagent.control` 与 `subagent.receipt-lifecycle`；那台主机的 profile 是否装配了调用方点名的后端（尤其是 `fork`）；以及关掉一个**已完成**的子 agent 是否就是 `dispose()` 承诺的那种合法释放——而一次会话取消恰恰不是。
 
 纯管道不需要模型调用：一个 `spawn` 子 agent 在它第一步跑之前就被创建了，而「没有已完成轮的 `fork`」能把「后端缺失」（`subagent/unknown-provider`）与「后端拒绝」（别的任何东西）分开。需要完成过父轮的用例——一个真的 `fork` 子 agent、关掉一个**正在跑**的——以 `SUBAGENT_START_E2E_MODEL=1` 加 `DEEPSEEK_API_KEY` 为条件，也就是「目标上花掉几次模型调用可以接受」的声明。
 

@@ -205,7 +205,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 
 它们**几乎不碰枢纽**，所以"降低枢纽可达性"对它们无效；它们长是因为各自在**做一串决策**。对这类方法的正确做法是把每一步命名，不是把代码搬到别的文件——搬走会立刻需要那串兄弟方法，而每个兄弟方法才真的碰枢纽。
 
-于是有了三个具名步骤：`#settleColdRemote`（一次冷远端轮询意味着什么）、`#enterAgentScope`（注册 façade 与回收陈旧注册）、`#mirrorSubagentDag`（把子代理按父挂载到不动点）。模型选择不在这份名单里：它只走 `installSelection` 一条路，提示不携带选择，所以「远端不认这个选型」直接变成一个报给用户的失败（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)）。
+于是有了三个具名步骤：`#settleColdRemote`（一次冷远端轮询意味着什么）、`#enterAgentScope`（注册 façade 与回收陈旧注册）、`#mirrorSubagentDag`（按远端父链自顶向下，一次拓扑收敛全部子代理）。模型选择不在这份名单里：它只走 `installSelection` 一条路，提示不携带选择，所以「远端不认这个选型」直接变成一个报给用户的失败（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)）。
 
 拆与不拆的判据是拆走后是否拥有自己的状态机和测试，而不是块的大小。
 

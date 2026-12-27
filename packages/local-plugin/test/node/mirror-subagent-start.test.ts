@@ -124,6 +124,210 @@ describe('a mirrored Session starting a subagent', () => {
     }, { subagentStart: false })
   })
 
+  it('refuses a host that only predates the receipt lifecycle capability', async () => {
+    await withMounted(async test => {
+      test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.receipt-lifecycle'))
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, SPEC),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.deepEqual(error.ui, { key: 'error.agentOutdated' })
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [], 'an old host is never asked to create a handle it cannot keep')
+    })
+  })
+
+  it('answers a pre-aborted start before any remote call', async () => {
+    await withMounted(async test => {
+      const controller = new AbortController()
+      controller.abort()
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal),
+        (error: unknown) => {
+          assert.equal((error as Error).name, 'AbortError')
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [])
+      assert.deepEqual(test.attachmentReads, [])
+      assert.deepEqual(test.subagentObservations, [])
+      assert.deepEqual(test.subagentDisposals, [])
+      assert.equal(test.sessions.size, 1, 'no local child mirror was created')
+    })
+  })
+
+  it('disposes a child the host started while the start was pending, and creates no mirror', async () => {
+    await withMounted(async test => {
+      let releaseStart!: () => void
+      let entered!: () => void
+      const gate = new Promise<void>(resolve => { releaseStart = resolve })
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      test.setSubagentStartGate(gate, entered)
+      const controller = new AbortController()
+      const pending = test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal)
+      // Wait until the host has actually been asked and has not answered yet.
+      await inside
+      assert.deepEqual(test.subagentStarts.map(start => start.sessionId), [parent.sessionId])
+      controller.abort()
+      releaseStart()
+      await assert.rejects(pending, (error: unknown) => {
+        assert.equal((error as Error).name, 'AbortError')
+        return true
+      })
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: 'session-subagent-1',
+      }], 'the already-started child is disposed through the dedicated route')
+      assert.deepEqual(test.cancelled, [], 'never a generic Session cancel')
+      assert.equal(test.sessions.has('session-subagent-1'), false)
+      assert.equal(test.sessions.size, 1)
+      assert.equal(Object.values((await test.state()).sessions).some(record => record.remoteSessionId === 'session-subagent-1'), false)
+    })
+  })
+
+  it('marks cleanup as failed when disposing a cancelled child fails, never claiming it stopped', async () => {
+    await withMounted(async test => {
+      let releaseStart!: () => void
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      test.setSubagentStartGate(new Promise<void>(resolve => { releaseStart = resolve }), entered)
+      const controller = new AbortController()
+      const pending = test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal)
+      await inside
+      test.setFailSubagentDispose(new Error('teardown failed'))
+      controller.abort()
+      releaseStart()
+      await assert.rejects(pending, (error: unknown) => {
+        const abort = error as Error & { cause?: { cleanup?: string; error?: Error } }
+        assert.equal(abort.name, 'AbortError')
+        assert.equal(abort.cause?.cleanup, 'failed')
+        assert.match(String(abort.cause?.error), /teardown failed/u)
+        return true
+      })
+      assert.equal(test.sessions.has('session-subagent-1'), false, 'no unusable mirror is published')
+      assert.ok(test.warnings.some(line => line.includes('could not dispose abandoned subagent')), 'the failure is visible')
+    })
+  })
+
+  it('marks cleanup failed when a cancelled child cannot be disposed because the host lacks subagent.control', async () => {
+    await withMounted(async test => {
+      let releaseStart!: () => void
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      test.setSubagentStartGate(new Promise<void>(resolve => { releaseStart = resolve }), entered)
+      const controller = new AbortController()
+      const pending = test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal)
+      await inside
+      // The capability can disappear while the start is in flight (e.g. host
+      // reconnects to an older build). Compensation must refuse honestly.
+      test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.control'))
+      controller.abort()
+      releaseStart()
+      await assert.rejects(pending, (error: unknown) => {
+        const abort = error as Error & { cause?: { cleanup?: string } }
+        assert.equal(abort.name, 'AbortError')
+        assert.equal(abort.cause?.cleanup, 'failed')
+        return true
+      })
+      assert.deepEqual(test.subagentDisposals, [], 'no disposal route is attempted without the capability')
+      assert.deepEqual(test.cancelled, [], 'never a generic Session cancel')
+      assert.equal(test.sessions.has('session-subagent-1'), false)
+    })
+  })
+
+  it('waits for the host answer before disposing, even when cancellation happens while the start is pending', async () => {
+    await withMounted(async test => {
+      let releaseStart!: () => void
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      test.setSubagentStartGate(new Promise<void>(resolve => { releaseStart = resolve }), entered)
+      const controller = new AbortController()
+      let settled = false
+      const pending = test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal)
+        .finally(() => { settled = true })
+      await inside
+      controller.abort()
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(settled, false, 'the start does not reject before the host answered its child id')
+      assert.deepEqual(test.subagentDisposals, [], 'dispose needs the child id the host has not returned yet')
+      releaseStart()
+      await assert.rejects(pending, (error: unknown) => {
+        assert.equal((error as Error).name, 'AbortError')
+        return true
+      })
+      assert.deepEqual(
+        test.subagentDisposals.map((disposal: { childId: string }) => disposal.childId),
+        ['session-subagent-1'],
+      )
+      assert.deepEqual(test.cancelled, [])
+    })
+  })
+
+  it('removes a partially built shadow when cancellation lands while the child snapshot is loading', async () => {
+    await withMounted(async test => {
+      let releaseSnapshot!: () => void
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      test.setSnapshotGate('session-subagent-1', new Promise<void>(resolve => { releaseSnapshot = resolve }), entered)
+      const controller = new AbortController()
+      const pending = test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal)
+      await inside
+      controller.abort()
+      releaseSnapshot()
+      await assert.rejects(pending, (error: unknown) => {
+        const abort = error as Error & { cause?: { cleanup?: string } }
+        assert.equal(abort.name, 'AbortError')
+        assert.equal(abort.cause?.cleanup, 'disposed')
+        return true
+      })
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: 'session-subagent-1',
+      }])
+      assert.equal(test.sessions.has('session-subagent-1'), false, 'the child shadow is removed')
+      assert.equal(Object.values((await test.state()).sessions).some(record => record.remoteSessionId === 'session-subagent-1'), false)
+      assert.equal(test.sessions.size, 1)
+    })
+  })
+
+  it('disposes the child and removes the local shadow when cancellation lands during mirror creation', async () => {
+    await withMounted(async test => {
+      const controller = new AbortController()
+      // Abort as soon as the host answered: `ensureRemoteSession` is then in
+      // flight, and the only safe compensation is local shadow removal plus the
+      // owning host's dedicated dispose.
+      const original = test.hosts.startRemoteSubagent
+      let calls = 0
+      test.hosts.startRemoteSubagent = async (...args) => {
+        const result = await original.apply(test.hosts, args)
+        calls += 1
+        controller.abort()
+        return result
+      }
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, SPEC, controller.signal),
+        (error: unknown) => {
+          assert.equal((error as Error).name, 'AbortError')
+          return true
+        },
+      )
+      assert.equal(calls, 1)
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: 'session-subagent-1',
+      }])
+      assert.equal(test.sessions.has('session-subagent-1'), false, 'a shadow built during cancellation is removed')
+      assert.equal(test.sessions.size, 1)
+      assert.equal(Object.values((await test.state()).sessions).some(record => record.remoteSessionId === 'session-subagent-1'), false)
+    })
+  })
+
   it('says which backend the host never composed instead of reporting a generic failure', async () => {
     await withMounted(async test => {
       // This is the shape `#remoteFailure` produces for the host's own refusal.
@@ -154,10 +358,73 @@ describe('a mirrored Session starting a subagent', () => {
           assert.ok(error instanceof LocalError)
           assert.equal(error.code, 'mirror/unsupported')
           assert.match(error.message, /could not be mirrored here/u)
+          assert.equal((error.details as { cleanup?: unknown }).cleanup, 'disposed')
           return true
         },
       )
-      assert.deepEqual(test.cancelled, ['session-subagent-unlisted'])
+      // Compensation is the owning host's activation.dispose(), not a generic
+      // Session cancel: DSH's ordinary cancel refuses a subagent Session.
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: 'session-subagent-unlisted',
+      }])
+      assert.deepEqual(test.cancelled, [])
+    })
+  })
+
+  it('compensates a start whose child mirror throws, removes any record, and reports cleanup', async () => {
+    await withMounted(async test => {
+      test.setSnapshotFailure(new Error('child snapshot transport failed'))
+      // The child snapshot fetch rejects rather than returning an answer the
+      // seeder could process, so `ensureRemoteSession` throws instead of
+      // answering `undefined`.
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, SPEC),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'a mirror failure is reported as a start failure')
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.equal(error.retryable, false)
+          assert.deepEqual(error.ui, { key: 'error.mirrorUnsupported' })
+          assert.equal((error.details as { cleanup?: unknown }).cleanup, 'disposed')
+          assert.match(String(error.cause), /child snapshot transport failed/u, 'the mirror failure travels as the cause')
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: 'session-subagent-1',
+      }], 'the child is closed through the dedicated owning-host route')
+      assert.deepEqual(test.cancelled, [])
+      assert.equal(test.sessions.has('session-subagent-1'), false)
+      assert.equal(Object.values((await test.state()).sessions).some(record => record.remoteSessionId === 'session-subagent-1'), false)
+      test.setSnapshotFailure(undefined)
+    })
+  })
+
+  it('also reports a failed compensation when the child mirror could not be built and disposal fails', async () => {
+    await withMounted(async test => {
+      test.setStartSubagentUnlisted(true)
+      test.setFailSubagentDispose(new Error('teardown backend is down'))
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, SPEC),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.deepEqual(error.ui, { key: 'error.mirrorUnsupported' })
+          assert.deepEqual(error.details, {
+            localSessionId: test.record.localSessionId,
+            hostId: 'host-test',
+            remoteSessionId: 'session-subagent-unlisted',
+            cleanup: 'failed',
+          })
+          return true
+        },
+      )
+      assert.deepEqual(test.cancelled, [])
+      assert.equal(test.subagentDisposals.length, 1)
+      assert.ok(test.warnings.some(line => line.includes('could not dispose abandoned subagent')))
     })
   })
 
@@ -271,14 +538,19 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
-  it('treats a host that holds nothing as an idempotent release', async () => {
+  it('reports release as unconfirmed when the host holds no activation handle', async () => {
     await withMounted(async test => {
       const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
       assert.ok(started !== undefined)
       test.setSubagentUnknown(true)
-      // Closing an activation that is already gone releases nothing, which is the
-      // success `dispose()` promises — and it must not fall back to a Session cancel.
-      await test.service.stopForwardedSubagent(started)
+      // The host holds no handle and this side has no proof the child already
+      // ended. Reporting success would hide a child that may still be running.
+      await assert.rejects(test.service.stopForwardedSubagent(started), (error: unknown) => {
+        assert.ok(error instanceof LocalError)
+        assert.equal(error.code, 'subagent/release-unconfirmed')
+        assert.deepEqual(error.ui, { key: 'error.subagentReleaseUnconfirmed' })
+        return true
+      })
       assert.deepEqual(test.cancelled, [])
       // It did ask the host first.
       assert.equal(test.subagentDisposals.length, 1)

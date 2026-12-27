@@ -13,6 +13,43 @@
 
 ### Changed
 
+- **Forwarded subagent activations are kept until they can be released.** The host no
+  longer evicts a running DSH activation handle when its 256-receipt table is full:
+  only terminal receipts are evicted, and when no terminal receipt is left a new start
+  is refused before DSH creates the child (`subagent/refused` with
+  `reason: RECEIPT_LIMIT_REACHED`). Settled or closed activations leave a bounded
+  terminal tombstone, so a repeated `dispose` is still the accepted no-op DSH promises,
+  while a truly missing handle stays `subagent/unknown-child`. The new
+  `subagent.receipt-lifecycle` capability is advertised with `subagent.start`/`control`
+  and required before a forwarded start; older agents are reported as outdated.
+- **A mirrored subagent's Agent façade now uses subagent control instead of ordinary
+  Session routes.** Prompt, steer and stop on a mirrored child go through the owning
+  host's subagent prompt/interrupt routes, never the generic Session prompt/cancel
+  routes that DSH refuses for subagent-owned Sessions; successful calls append no
+  local events and failed interrupts surface a visible notice. Selecting a model for a
+  mirrored child is refused by name at every entry point (`installSelection`,
+  `subagents.selectModelByUser`), not silently written or ignored.
+- **Subagent mirror identity comes from `origin`, not workspace attribution.**
+  `listSessions` normalizes `workspaceId` to `null` for subagent summaries and excludes
+  them from workspace-filtered lists. Local mirroring uses one placement classifier for
+  periodic sync and on-demand `ensureMirrorFor`, anchors children under their parent
+  even when a workspace registry lists them, converges arbitrary-depth parent chains in
+  one pass regardless of summary order, warns on cycles, missing parents and malformed
+  `origin: 'subagent'` summaries, validates record/header roles before reuse, and prunes
+  children whose parent record is gone. `#deleteShadow` still cascades to descendants.
+- **Cancelling a forwarded subagent start or failing to mirror it disposes the child
+  through the dedicated activation route.** `forwardSubagentStart` accepts the
+  caller's optional `AbortSignal`: a pre-aborted start makes no remote request, a
+  cancellation while the host is starting the child waits for its id and then calls
+  `disposeRemoteSubagent` (not a Session cancel), removes any local shadow created for the
+  child, and reports `AbortError` (with `cause.cleanup: 'failed'` if disposal failed).
+  Mirror-start failures, whether the child mirror returns nothing or throws, first remove
+  any recorded local shadow and then report compensation as `disposed` or `failed` (with
+  the original mirror failure as the error's `cause`) instead of cancelling an invisible
+  Session. Local `stopForwardedSubagent` maps `subagent/unknown-child` to the new
+  `subagent/release-unconfirmed` error (with `error.subagentReleaseUnconfirmed` copy)
+  rather than claiming success; `awaitForwardedSubagent` keeps `subagent/receipt-lost`.
+
 - **Mirrored terminals now run on the remote DSH instance's native terminal controller.** The waypoint
   agent becomes a thin proxy (`terminal.native`) over the process-local `typertGateway` and
   `terminalController`: PTYs, serialized screen snapshots, `ack`/`inputWindow`, writer ownership,
