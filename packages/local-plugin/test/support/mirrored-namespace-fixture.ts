@@ -110,6 +110,8 @@ export interface MirroredNamespaceFixture {
   readonly childSessionId: string
   readonly goals: FakeGoalService
   readonly calls: HostCalls
+  /** Subagent model picks forwarded to the fake host. */
+  readonly subagentSelections: Array<{ hostId: string; sessionId: string; childId: string; request: Record<string, unknown>; signal?: AbortSignal }>
   /** Frames the fake roster stream will yield. */
   setJobRoster(frames: readonly RemoteJobListFrame[]): void
   /** Frames the fake job-output stream will yield. */
@@ -142,6 +144,11 @@ export interface MirroredNamespaceFixture {
   /** Make the next forwarded subagent prompt fail with this error. */
   setSubagentPromptFailure(error: Error | undefined): void
   setSubagentInterruptFailure(error: Error | undefined): void
+  setFailSelectModel(error: Error | undefined): void
+  setSelectModelAnswer(answer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined): void
+  setSubagentSelectionFailure(error: Error | undefined): void
+  setSubagentSelectionAnswer(answer: ((request: Record<string, unknown>) => unknown) | undefined): void
+  gateSubagentSelection(gate: Promise<void> | undefined): void
   setMessageFeedbackFailure(error: Error | undefined): void
   setSessionFeedbackFailure(error: Error | undefined): void
   setMessageFeedbackAnswer(answer: unknown): void
@@ -277,7 +284,7 @@ export async function mirroredNamespaceFixture(
     ...options.forwarding === false
       ? []
       : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-          'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'session.message-feedback', 'session.feedback'],
+          'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback'],
   ])
   await f.service.sync()
 
@@ -460,12 +467,30 @@ export async function mirroredNamespaceFixture(
   let forkFailure: { code: string; message: string } | undefined
   let forkSeq = 0
   let subagentPromptFailure: Error | undefined
+  let failSelectModel: Error | undefined
+  let selectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined
   let subagentInterruptFailure: Error | undefined
+  let subagentSelectionFailure: Error | undefined
+  let subagentSelectionAnswer: ((request: Record<string, unknown>) => unknown) | undefined
+  let subagentSelectionGate: Promise<void> | undefined
+  const subagentSelections: MirroredNamespaceFixture['subagentSelections'] = []
   let messageFeedbackFailure: Error | undefined
   let sessionFeedbackFailure: Error | undefined
   let messageFeedbackAnswer: unknown
   let sessionFeedbackAnswer: unknown
+  const baseSelectModel = f.hosts.selectModel.bind(f.hosts)
   Object.assign(f.hosts as unknown as object, {
+    async selectModel(
+      hostId: string,
+      sessionId: string,
+      selection: { provider: string; model: string; reasoningEffort?: string },
+    ): Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }> {
+      // Reuse the base double's recording and failure hook, then layer this
+      // fixture's configurable normalized receipt on top.
+      if (failSelectModel !== undefined) throw failSelectModel
+      const base = await baseSelectModel(hostId, sessionId, selection)
+      return selectModelAnswer?.(selection) ?? base
+    },
     /**
      * Cut a child the way the owning host does, then publish it.
      *
@@ -574,6 +599,14 @@ export async function mirroredNamespaceFixture(
       if (subagentPromptFailure !== undefined) throw subagentPromptFailure
       return { messageId: `child-message-${String(calls.subagentPrompts.length)}` }
     },
+    async selectRemoteSubagentModel(hostId: string, sessionId: string, childId: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }> {
+      subagentSelections.push({ hostId, sessionId, childId, request, ...signal === undefined ? {} : { signal } })
+      if (subagentSelectionGate !== undefined) await subagentSelectionGate
+      if (subagentSelectionFailure !== undefined) throw subagentSelectionFailure
+      const answer = subagentSelectionAnswer?.(request)
+      if (answer !== undefined) return answer as { selected: { provider: string; model: string } }
+      return { selected: request as { provider: string; model: string; reasoningEffort?: string } }
+    },
     async interruptRemoteSubagent(hostId: string, sessionId: string, childId: string) {
       calls.subagentInterrupts.push({ hostId, sessionId, childId })
       if (subagentInterruptFailure !== undefined) throw subagentInterruptFailure
@@ -627,6 +660,7 @@ export async function mirroredNamespaceFixture(
     childSessionId,
     goals,
     calls,
+    subagentSelections,
     services: {
       goals,
       teams,
@@ -648,6 +682,11 @@ export async function mirroredNamespaceFixture(
     setForkFailure(failure) { forkFailure = failure },
     setSubagentPromptFailure(error: Error | undefined) { subagentPromptFailure = error },
     setSubagentInterruptFailure(error: Error | undefined) { subagentInterruptFailure = error },
+    setSubagentSelectionFailure(error: Error | undefined) { subagentSelectionFailure = error },
+    setSubagentSelectionAnswer(answer: ((request: Record<string, unknown>) => unknown) | undefined) { subagentSelectionAnswer = answer },
+    gateSubagentSelection(gate: Promise<void> | undefined) { subagentSelectionGate = gate },
+    setFailSelectModel(error: Error | undefined) { failSelectModel = error },
+    setSelectModelAnswer(answer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined) { selectModelAnswer = answer },
     setMessageFeedbackFailure(error: Error | undefined) { messageFeedbackFailure = error },
     setSessionFeedbackFailure(error: Error | undefined) { sessionFeedbackFailure = error },
     setMessageFeedbackAnswer(answer: unknown) { messageFeedbackAnswer = answer },
@@ -684,7 +723,7 @@ export async function mirroredNamespaceFixture(
         'session.prompt', 'session.cancel', 'llm.catalog',
         ...enabled
           ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-            'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'session.message-feedback', 'session.feedback']
+            'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback']
           : [],
       ])
     },

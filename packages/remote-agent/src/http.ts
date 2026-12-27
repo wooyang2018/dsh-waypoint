@@ -70,6 +70,7 @@ import {
   asSessionFeedbackRequest,
   asSubagentPromptRequest,
   asSubagentStartRequest,
+  asSubagentModelRequest,
   asTeamModeRequest,
   asTerminalCreate,
   asTerminalHandBack,
@@ -520,6 +521,16 @@ const AGENT_HANDLERS = {
   'session-subagent-interrupt': entry('session-subagent-interrupt', {
     POST: async (route, _body, { service, res }) => {
       sendJson(res, await service.interruptSubagent(route.sessionId, route.childId))
+    },
+  }),
+  'session-subagent-model': entry('session-subagent-model', {
+    POST: async (route, body, { service, res, req }) => {
+      sendJson(res, await service.selectSubagentModel(
+        route.sessionId,
+        route.childId,
+        asSubagentModelRequest(body),
+        req.signal,
+      ))
     },
   }),
   'session-message-feedback': entry('session-message-feedback', {

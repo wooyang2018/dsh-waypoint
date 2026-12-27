@@ -15,6 +15,7 @@ import { LocalError } from '../../src/errors.ts'
 import { HOST_API_PATH } from '../../src/host-api/contract.ts'
 import { registerHostApi } from '../../src/host-api/handler.ts'
 import { mirroredNamespaceFixture } from '../support/mirrored-namespace-fixture.ts'
+import { REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 
 /** Assert the non-forwarding refusal shape: `mirror/unsupported` with the given ui key. */
 function refusesWith(error: unknown, key: string): true {
@@ -586,39 +587,43 @@ describe('mirrored feedback adapters', () => {
   })
 })
 
-describe('subagent model selection refusal', () => {
-  it('refuses every entry point for a mirrored child without touching local or generic host state', async () => {
+describe('mirrored subagent model selection', () => {
+  it('forwards every entry point for an owned child with the host-normalized receipt and no local log write', async () => {
     const f = await mirroredNamespaceFixture()
     try {
       const selection = { provider: 'fixture', model: 'model' }
-      await assert.rejects(
-        f.mirrors.installSelection(f.childSessionId, selection),
-        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
-      )
+      const canonical = { selected: { provider: 'normalized', model: 'small' } }
+      f.setSubagentSelectionAnswer(() => canonical)
+      assert.deepEqual(await f.mirrors.installSelection(f.childSessionId, selection), canonical)
+      assert.deepEqual(await f.mirrors.forwardSubagentModel(f.childSessionId, selection), canonical)
       const { childAgent, genericSelectCalls } = f.façade()
       const controller = f.services.sessionController as unknown as {
         selectModel(request: { sessionId: string; provider: string; model: string }): Promise<unknown>
       }
-      await assert.rejects(
-        Promise.resolve().then(() => controller.selectModel({ sessionId: f.childSessionId, ...selection })),
-        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
-      )
+      assert.deepEqual(await controller.selectModel({ sessionId: f.childSessionId, ...selection }), canonical)
+      assert.equal(typeof f.services.subagents.selectModelByUser, 'function')
+      assert.deepEqual(await f.services.subagents.selectModelByUser?.({ childSessionId: f.childSessionId, ...selection }), canonical)
       childAgent.model.select(selection)
       await new Promise(resolve => { setImmediate(resolve) })
-      const notice = f.mirrors.takeNotices(f.childSessionId).find(entry => entry.kind === 'mirrorPromptFailed')
-      assert.equal(notice?.ui?.key, 'error.mirrorSubagentControlUnsupported')
-      if (typeof f.services.subagents.selectModelByUser !== 'function') {
-        assert.fail('the subagent runtime should expose user model selection to intercept it')
-      }
-      await assert.rejects(
-        Promise.resolve().then(() => {
-          const face = f.services.subagents as unknown as { selectModelByUser(request: unknown): unknown }
-          return face.selectModelByUser({ childSessionId: f.childSessionId, ...selection })
-        }),
-        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
-      )
+      assert.deepEqual(f.mirrors.forwardedSelection(f.childSessionId), canonical.selected,
+        'the normalized receipt is what the child picker reports before replay')
       assert.deepEqual(genericSelectCalls, [], 'no generic sessionController.selectModel')
-      assert.deepEqual(f.hostCalls.selections, [], 'no host model selection')
+      assert.deepEqual(f.hostCalls.selections, [], 'no generic Session-level host pick')
+      assert.deepEqual(f.services.subagents.calls, [], 'the local child runtime never sees the forwarded pick')
+      // The façade dispatches independently of the awaited calls above. Its
+      // four call sites each forward once; this assertion counts the awaited
+      // route results separately from that asynchronous façade delivery.
+      const awaitedChildCalls = f.subagentSelections.slice(0, 4)
+      assert.deepEqual(awaitedChildCalls.map(call => ({
+        hostId: call.hostId, sessionId: call.sessionId, childId: call.childId, request: call.request,
+      })), [
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1', request: selection },
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1', request: selection },
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1', request: selection },
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1', request: selection },
+      ], 'the awaitable entry points use the dedicated subagent route with its real parent and child')
+      assert.ok(f.subagentSelections.length === 4 || f.subagentSelections.length === 5,
+        'the asynchronous facade entry forwards at most its one additional pick')
       const events = f.localSession().snapshotEvents()
       assert.equal(events.some(event => event.type === 'model/selection'), false)
       const childEvents = f.hostCalls.sessions.get(f.childSessionId)?.snapshotEvents() ?? []
@@ -628,18 +633,17 @@ describe('subagent model selection refusal', () => {
     }
   })
 
-  it('keeps top-level model selection forwarding unchanged through the controller and the host route', async () => {
+  it('forwards top-level selections with the normalized receipt through the controller and the host route', async () => {
     const f = await mirroredNamespaceFixture()
     try {
       const selection = { provider: 'fixture', model: 'model', reasoningEffort: 'high' }
+      const canonical = { selected: { provider: 'fixture', model: 'small' } }
+      f.setSelectModelAnswer(() => canonical)
       const controller = f.services.sessionController as unknown as {
         selectModel(request: { sessionId: string } & typeof selection): Promise<unknown>
       }
-      assert.deepEqual(
-        await controller.selectModel({ sessionId: f.localSessionId, ...selection }),
-        { accepted: true },
-        'the stock controller answer is kept for a forwarded top-level selection',
-      )
+      assert.deepEqual(await controller.selectModel({ sessionId: f.localSessionId, ...selection }), canonical,
+        'the persisted normalized choice, not an accepted echo, is returned for a top-level pick')
       assert.deepEqual(f.hostCalls.selections, [selection], 'the top-level choice reaches its host exactly once')
 
       let routeFetch: ((request: Request) => Promise<Response>) | undefined
@@ -670,17 +674,120 @@ describe('subagent model selection refusal', () => {
         }
         return { ok: body.ok, code: body.error?.code, key: body.error?.ui?.key, value: body.value }
       }
-      const refused = await ask(f.childSessionId)
-      assert.equal(refused.ok, false)
-      assert.equal(refused.code, 'mirror/unsupported')
-      assert.equal(refused.key, 'error.mirrorSubagentControlUnsupported')
-      assert.equal((await ask(f.localSessionId)).ok, true)
+      assert.deepEqual(await ask(f.localSessionId), { ok: true, code: undefined, key: undefined, value: { selected: { provider: 'fixture', model: 'small' } } })
+      assert.deepEqual(await ask(f.childSessionId), { ok: true, code: undefined, key: undefined, value: { selected: { provider: 'route-provider', model: 'route-model' } } },
+        'the host route returns the dedicated child receipt verbatim')
       assert.deepEqual(f.hostCalls.selections, [
-        selection,
-        { provider: 'route-provider', model: 'route-model' },
-      ], 'the host heard only the two top-level picks')
-      assert.deepEqual(f.hostCalls.sessions.get(f.childSessionId)?.snapshotEvents().some(e => e.type === 'model/selection'), false)
+        selection, { provider: 'route-provider', model: 'route-model' },
+      ], 'only the two top-level picks reach the generic model route')
+      assert.deepEqual(f.subagentSelections.map(call => ({
+        hostId: call.hostId, sessionId: call.sessionId, childId: call.childId, request: call.request,
+      })), [
+        { hostId: 'host-test', sessionId: 'session-parent', childId: 'child-1', request: { provider: 'route-provider', model: 'route-model' } },
+      ], 'the hosted controller route uses the child route once')
       dispose()
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('marks an unconfirmed child pick unknown and reports its dedicated sentence instead of restoring the old model', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const selection = { provider: 'fixture', model: 'large' }
+      f.setSubagentSelectionAnswer(() => ({ selected: { provider: 'fixture', model: 'small' } }))
+      assert.deepEqual(await f.mirrors.forwardSubagentModel(f.childSessionId, selection), {
+        selected: { provider: 'fixture', model: 'small' },
+      })
+      assert.equal(f.mirrors.forwardedSelection(f.childSessionId)?.model, 'small')
+      assert.equal(f.mirrors.selectionUnconfirmed(f.childSessionId), false,
+        'a confirmed normalized reply makes the previously unknown state usable')
+      f.setSubagentSelectionFailure(new LocalError('agent/error', 'remote agent: may have landed', {
+        retryable: false, ui: { key: 'error.agentError' },
+        details: { remoteCode: 'subagent/model-unconfirmed', childSessionId: 'child-1' },
+      }))
+      const { childAgent } = f.façade()
+      childAgent.model.select(selection)
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline && !f.mirrors.selectionUnconfirmed(f.childSessionId)) {
+        await new Promise(resolve => { setImmediate(resolve) })
+      }
+      assert.equal(f.mirrors.selectionUnconfirmed(f.childSessionId), true)
+      assert.equal(f.mirrors.forwardedSelection(f.childSessionId), undefined,
+        'the picker must not present the prior replayed model as the current choice')
+      const notice = f.mirrors.takeNotices(f.childSessionId).find(entry => entry.kind === 'mirrorPromptFailed')
+      assert.equal(notice?.ui?.key, 'error.subagentModelUnconfirmed')
+      assert.equal(f.localSession().snapshotEvents().some(event => event.type === 'model/selection'), false,
+        'uncertainty is never recorded as a local model/selection fact')
+      const controller = f.services.sessionController as unknown as {
+        selectModel(request: { sessionId: string; provider: string; model: string }): Promise<unknown>
+      }
+      await assert.rejects(Promise.resolve().then(() => controller.selectModel({ sessionId: f.childSessionId, ...selection })),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'subagent/model-unconfirmed')
+          assert.equal(error.retryable, false)
+          assert.equal(error.ui?.key, 'error.subagentModelUnconfirmed')
+          assert.equal(error.details.remoteCode, 'subagent/model-unconfirmed')
+          return true
+        }, 'the synchronous Agent façade is not the only caller that sees a dedicated unconfirmed refusal')
+      const remoteChild = f.hostCalls.sessions.get('child-1')
+      assert.ok(remoteChild !== undefined)
+      remoteChild.append('model/selection', { provider: 'fixture', model: 'replayed' })
+      f.hostCalls.setSnapshot('child-1', {
+        cursor: remoteChild.seq, live: true, truncated: false,
+        events: remoteChild.snapshotEvents().map(event => ({
+          ...event, time: event.time ?? REMOTE_EVENT_TIME,
+        })),
+      })
+      await f.hostCalls.poll('child-1')
+      assert.equal(f.mirrors.selectionUnconfirmed(f.childSessionId), false,
+        'only a replayed host event clears uncertainty; a retry or old cache does not')
+      assert.deepEqual(f.mirrors.forwardedSelection(f.childSessionId), { provider: 'fixture', model: 'replayed' })
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('replays a child model event that wins a race against the acknowledgement without resurrecting pending state', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      let release: (() => void) | undefined
+      f.gateSubagentSelection(new Promise<void>(resolve => { release = resolve }))
+      f.setSubagentSelectionAnswer(() => ({ selected: { provider: 'fixture', model: 'late-ack' } }))
+      const pending = f.mirrors.forwardSubagentModel(f.childSessionId, { provider: 'fixture', model: 'large' })
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(f.subagentSelections.length, 1)
+      const remoteChild = f.hostCalls.sessions.get('child-1')
+      assert.ok(remoteChild !== undefined)
+      remoteChild.append('model/selection', { provider: 'fixture', model: 'replayed' })
+      f.hostCalls.setSnapshot('child-1', {
+        cursor: remoteChild.seq, live: true, truncated: false,
+        events: remoteChild.snapshotEvents().map(event => ({
+          ...event, time: event.time ?? REMOTE_EVENT_TIME,
+        })),
+      })
+      await f.hostCalls.poll('child-1')
+      assert.deepEqual(f.mirrors.forwardedSelection(f.childSessionId), { provider: 'fixture', model: 'replayed' })
+      release?.()
+      const receipt = await pending
+      assert.deepEqual(receipt, { selected: { provider: 'fixture', model: 'late-ack' } },
+        'the answer still reports what the host legitimately committed')
+      assert.deepEqual(f.mirrors.forwardedSelection(f.childSessionId), { provider: 'fixture', model: 'replayed' },
+        'a stale acknowledgement cannot overwrite a newly replayed model fact')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('refuses a child model pick on an old host without asking the remote or writing local state', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      f.setForwardingEnabled(false)
+      await assert.rejects(f.mirrors.forwardSubagentModel(f.childSessionId, { provider: 'fixture', model: 'model' }),
+        (error: unknown) => refusesWith(error, 'error.agentOutdated'))
+      assert.deepEqual(f.subagentSelections, [])
+      assert.equal(f.localSession().snapshotEvents().some(event => event.type === 'model/selection'), false)
     } finally {
       await f.teardown()
     }

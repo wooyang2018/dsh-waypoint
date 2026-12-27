@@ -8,6 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   AcceptedResult,
+  SelectedModelResult,
   WorkspaceSessionsResult,
   ModelCatalogResult,
   PromptDeliveryMode,
@@ -174,7 +175,7 @@ export interface HostsApi {
     provider: string
     model: string
     reasoningEffort?: string
-  }) => Promise<AcceptedResult>
+  }) => Promise<SelectedModelResult>
 
   // --- Session creation and navigation (mirror UI) ---
   /**

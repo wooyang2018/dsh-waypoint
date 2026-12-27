@@ -25,7 +25,7 @@ import {
 } from '@dsh-waypoint/protocol'
 import { asSubagentPromptRequest } from '../src/http-bodies.ts'
 import { handleAgentRequest } from '../src/http.ts'
-import { RemoteAgentService, interruptForwardedSubagent, promptForwardedSubagent } from '../src/service.ts'
+import { RemoteAgentService, interruptForwardedSubagent, promptForwardedSubagent, selectForwardedSubagentModel } from '../src/service.ts'
 
 const tempDirs: string[] = []
 
@@ -54,11 +54,13 @@ function host(options: {
   readonly withoutService?: boolean
   readonly withoutPrompt?: boolean
   readonly withoutInterrupt?: boolean
+  readonly withoutModel?: boolean
   readonly refuse?: { readonly code: string; readonly message: string }
   readonly receipt?: { readonly messageId: string }
 } = {}) {
   const promptCalls: Array<Record<string, unknown>> = []
   const interruptCalls: string[] = []
+  const modelCalls: Array<Record<string, unknown>> = []
   const services = new Map<string, unknown>()
   const runtime: Record<string, unknown> = {}
   if (options.withoutPrompt !== true) {
@@ -78,6 +80,13 @@ function host(options: {
   if (options.withoutService !== true) {
     runtime.startActivation = async () => { throw new Error('startActivation is not exercised by control tests') }
   }
+  if (options.withoutModel !== true) {
+    runtime.selectModelByUser = async (request: Record<string, unknown>, signal?: AbortSignal) => {
+      modelCalls.push({ ...request, signal })
+      if (options.refuse !== undefined) throw refuseError(options.refuse.code, options.refuse.message)
+      return { selected: { provider: 'canonical', model: 'small' } }
+    }
+  }
   if (options.withoutService !== true) services.set('subagents', runtime)
   services.set('sessions', {
     get: (id: string) => {
@@ -89,7 +98,7 @@ function host(options: {
     stat: async (id: string) => options.persisted?.[id],
   })
   const ctx = { get: (name: string) => services.get(name) } as unknown as Context
-  return { ctx, promptCalls, interruptCalls }
+  return { ctx, promptCalls, interruptCalls, modelCalls }
 }
 
 /** One error the host's own Remote layer raises, as the adapter reads it. */
@@ -408,6 +417,7 @@ describe('subagent control routes', () => {
       [{ live: liveChild, withoutPrompt: true }, ['subagent.interrupt']],
       [{ live: liveChild, withoutInterrupt: true }, ['subagent.prompt']],
       [{ live: liveChild, withoutService: true }, []],
+      [{ live: liveChild, withoutModel: true }, ['subagent.prompt', 'subagent.interrupt']],
     ] as ReadonlyArray<[Parameters<typeof host>[0], readonly string[]]>) {
       const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-subagent-'))
       tempDirs.push(dir)
@@ -424,6 +434,105 @@ describe('subagent control routes', () => {
       assert.equal(capabilities.includes('subagent.start'), options?.withoutService !== true)
       assert.equal(capabilities.includes('subagent.control'), options?.withoutService !== true)
       assert.equal(capabilities.includes('subagent.receipt-lifecycle'), options?.withoutService !== true)
+      assert.equal(capabilities.includes('subagent.model-selection'),
+        options?.withoutService !== true && options?.withoutModel !== true)
     }
+  })
+})
+
+describe('forwarded subagent model selection', () => {
+  it('calls user-authority selectModelByUser with the exact child and returns its normalized choice', async () => {
+    const h = host({ live: liveChild })
+    const controller = new AbortController()
+    const receipt = await selectForwardedSubagentModel(
+      h.ctx, 'parent-1', 'child-1', { provider: 'chosen', model: 'large', reasoningEffort: 'high' }, controller.signal,
+    )
+    assert.deepEqual(receipt, { selected: { provider: 'canonical', model: 'small' } })
+    assert.equal(h.modelCalls.length, 1)
+    const call = h.modelCalls[0] as Record<string, unknown>
+    assert.equal(call.childSessionId, 'child-1')
+    assert.equal(call.provider, 'chosen')
+    assert.equal(call.model, 'large')
+    assert.equal(call.reasoningEffort, 'high')
+    assert.equal(call.signal, controller.signal)
+    assert.deepEqual(h.promptCalls, [], 'a model pick is not a prompt')
+    assert.deepEqual(h.interruptCalls, [], 'a model pick does not interrupt')
+  })
+
+  it('checks a persisted child and calls an unhosted method with a signal, never a generic controller', async () => {
+    const h = host({ persisted: { 'child-1': { header: childHeader('parent-1') } } })
+    await selectForwardedSubagentModel(h.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' })
+    assert.equal(h.modelCalls.length, 1)
+    assert.ok(h.modelCalls[0]?.signal instanceof AbortSignal)
+    assert.equal('reasoningEffort' in (h.modelCalls[0] ?? {}), false)
+  })
+
+  it('refuses a missing child, a foreign parent, and a runtime without user-authority selection without calling it', async () => {
+    for (const [options, code] of [
+      [{}, 'subagent/not-resumable'],
+      [{ live: { 'child-1': { parentSession: 'parent-2' } } }, 'subagent/unauthorized'],
+      [{ live: liveChild, withoutService: true }, 'subagent/unsupported'],
+      [{ live: liveChild, withoutModel: true }, 'subagent/unsupported'],
+    ] as const) {
+      const h = host(options)
+      await assert.rejects(selectForwardedSubagentModel(h.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' }),
+        (error: unknown) => {
+          assert.ok(error instanceof RemoteProtocolError)
+          assert.equal(error.code, code)
+          return true
+        })
+      assert.deepEqual(h.modelCalls, [])
+    }
+  })
+
+  for (const [hostCode, protocolCode, status, retryable] of [
+    ['subagent/model-selection-unconfirmed', 'subagent/model-unconfirmed', 409, false],
+    ['subagent/model-unavailable', 'subagent/model-unavailable', 400, false],
+    ['subagent/model-selection-unavailable', 'subagent/model-selection-unavailable', 400, false],
+    ['subagent/unauthorized', 'subagent/unauthorized', 403, false],
+    ['subagent/not-resumable', 'subagent/not-resumable', 409, false],
+  ] as const) {
+    it(`preserves DSH's ${hostCode} refusal and never makes uncertainty retryable`, async () => {
+      const h = host({ live: liveChild, refuse: { code: hostCode, message: 'host sentence' } })
+      await assert.rejects(selectForwardedSubagentModel(h.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' }),
+        (error: unknown) => {
+          assert.ok(error instanceof RemoteProtocolError)
+          assert.equal(error.code, protocolCode)
+          assert.equal(error.httpStatus, status)
+          assert.equal(error.message, 'host sentence')
+          assert.equal(error.retryable, retryable)
+          return true
+        })
+    })
+  }
+
+  it('turns DSH cancellation into request/invalid, but keeps unconfirmed precedence over cancellation', async () => {
+    for (const code of ['gateway/cancelled', 'gateway/bad-request']) {
+      const h = host({ live: liveChild, refuse: { code, message: 'host sentence' } })
+      await assert.rejects(selectForwardedSubagentModel(h.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' }),
+        (error: unknown) => {
+          assert.ok(error instanceof RemoteProtocolError)
+          assert.equal(error.code, 'request/invalid')
+          return true
+        })
+    }
+    const aborted = new AbortController()
+    aborted.abort()
+    const cancelled = host({ live: liveChild, refuse: { code: 'gateway/cancelled', message: 'host sentence' } })
+    await assert.rejects(selectForwardedSubagentModel(cancelled.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' }, aborted.signal),
+      (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'request/invalid')
+        return true
+      })
+    assert.equal(cancelled.modelCalls.length, 1, 'DSH owns cancellation and its own persistence precedence');
+    assert.equal(cancelled.modelCalls[0]?.signal, aborted.signal, 'DSH owns cancellation precedence')
+    const h = host({ live: liveChild, refuse: { code: 'subagent/model-selection-unconfirmed', message: 'may have landed' } })
+    await assert.rejects(selectForwardedSubagentModel(h.ctx, 'parent-1', 'child-1', { provider: 'p', model: 'm' }, aborted.signal),
+      (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'subagent/model-unconfirmed')
+        return true
+      })
   })
 })

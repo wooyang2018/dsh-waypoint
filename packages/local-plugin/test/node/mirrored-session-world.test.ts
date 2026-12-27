@@ -44,7 +44,7 @@ function fakeMirrors(options: { readonly mirror?: boolean; readonly draft?: bool
     installSelection(sessionId: string, selection: Record<string, unknown>) {
       if (this.mirrorFor(sessionId) === undefined) return Promise.resolve(false)
       modelForwards.push({ sessionId, selection })
-      return Promise.resolve(true)
+      return Promise.resolve({ selected: selection as { provider: string; model: string } })
     },
     forwardApprovalPolicy(sessionId: string, policy: string) {
       if (this.mirrorFor(sessionId) === undefined) return Promise.resolve('not-mirror')

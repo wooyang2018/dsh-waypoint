@@ -78,6 +78,8 @@ import {
   type StartSubagentRequest,
   type StartSubagentResult,
   type SubagentInterruptReceipt,
+  type SelectModelRequest,
+  type SelectedModelResult,
   type SubagentObservation,
   type SubagentPromptReceipt,
   type SubagentPromptRequest,
@@ -434,6 +436,30 @@ export function remoteFailureFor(error: unknown): LocalError {
         retryable: false,
         cause: error,
         ui: { key: 'error.webLaunchUnavailable' },
+      })
+    }
+    if (error.code === 'subagent/model-unconfirmed') {
+      return new LocalError('subagent/model-unconfirmed', `remote agent: ${error.message}`, {
+        details: { remoteCode: error.code, ...error.details },
+        retryable: false,
+        cause: error,
+        ui: { key: 'error.subagentModelUnconfirmed' },
+      })
+    }
+    if (error.code === 'subagent/model-unavailable') {
+      return new LocalError('subagent/model-unavailable', `remote agent: ${error.message}`, {
+        details: { remoteCode: error.code, ...error.details },
+        retryable: false,
+        cause: error,
+        ui: { key: 'error.subagentModelUnavailable' },
+      })
+    }
+    if (error.code === 'subagent/model-selection-unavailable') {
+      return new LocalError('subagent/model-selection-unavailable', `remote agent: ${error.message}`, {
+        details: { remoteCode: error.code, ...error.details },
+        retryable: true,
+        cause: error,
+        ui: { key: 'error.subagentModelSelectionUnavailable' },
       })
     }
     return new LocalError('agent/error', `remote agent: ${error.message}`, {
@@ -1650,8 +1676,9 @@ export class RemoteHostsService {
     id: string,
     sessionId: string,
     selection: { provider: string; model: string; reasoningEffort?: string },
-  ): Promise<void> {
-    await this.#withClient(id, async client => { await client.selectModel(sessionId, selection) })
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
+    return this.#withClient(id, client => client.selectModel(sessionId, selection, signal))
   }
 
   /**
@@ -2056,6 +2083,26 @@ export class RemoteHostsService {
    */
   async interruptRemoteSubagent(id: string, sessionId: string, childId: string): Promise<SubagentInterruptReceipt> {
     return this.#withClient(id, client => client.interruptSubagent(sessionId, childId))
+  }
+
+  /**
+   * Apply a user-authority model choice to a valid durable child on its host.
+   *
+   * @param id - host id.
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - child Session id.
+   * @param request - normalized provider, model and optional reasoning effort.
+   * @param signal - caller cancellation for this selection call.
+   * @returns the host's normalized choice after DSH confirmed persistence.
+   */
+  async selectRemoteSubagentModel(
+    id: string,
+    sessionId: string,
+    childId: string,
+    request: SelectModelRequest,
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
+    return this.#withClient(id, client => client.selectSubagentModel(sessionId, childId, request, signal))
   }
 
   /** Create or replace per-message feedback on a remote Session. */

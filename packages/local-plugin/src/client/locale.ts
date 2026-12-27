@@ -147,6 +147,12 @@ export const zh = {
     '远端主机已经分叉出这个会话，但这个分支无法在本地建立镜像。它仍可在远端 DSH 网页里继续。',
   'error.subagentReleaseUnconfirmed':
     '远端已经不再持有这个子会话的激活句柄，无法确认它已被释放；它可能仍在远端运行。请到远端 DSH 网页查看或结束它。',
+  'error.subagentModelUnconfirmed':
+    '子会话的模型选择可能已在远端生效，但无法确认它已写入持久记录。请先在远端 DSH 网页查看子会话的当前模型，再决定是否重试。',
+  'error.subagentModelUnavailable':
+    '远端没有采用这次子会话模型选择：该模型对子会话不可用，请选择其他模型。',
+  'error.subagentModelSelectionUnavailable':
+    '子会话暂时不能更改模型：它正在关闭或暂时无法写入记录。请稍后再试。',
   'error.mirrorSubagentInterruptFailed':
     '停止子会话当前轮次的操作没有到达远端，子会话可能仍在运行；请检查远端连接或到远端 DSH 网页里停止它。',
   'error.mirrorSubagentContinuationEmpty':
@@ -506,6 +512,12 @@ export const en: Record<CopyKey, string> = {
     'The host forked this Session, but its branch could not be mirrored here. It is still available in the remote DSH web UI.',
   'error.subagentReleaseUnconfirmed':
     'The host no longer holds the activation handle for this subagent, so its release could not be confirmed; it may still be running there. Check or stop it in the remote DSH web UI.',
+  'error.subagentModelUnconfirmed':
+    'The subagent\'s model choice may have taken effect on the remote host, but it could not be confirmed as durably recorded. Check the child\'s current model in the remote DSH web UI before deciding whether to retry.',
+  'error.subagentModelUnavailable':
+    'The remote host did not adopt this subagent model choice: the model is unavailable for this child. Choose another model.',
+  'error.subagentModelSelectionUnavailable':
+    'The subagent cannot change its model right now because it is closing or its log cannot accept the change. Try again shortly.',
   'error.mirrorSubagentInterruptFailed':
     'The request to stop this subagent\'s current turn did not reach the host, so the child may still be running. Check the connection or stop it in the remote DSH web UI.',
   'error.mirrorSubagentContinuationEmpty':

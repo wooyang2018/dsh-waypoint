@@ -66,6 +66,8 @@ import type {
   SubagentPromptContentPart,
   SubagentPromptReceipt,
   SubagentResultValue,
+  SelectedModelResult,
+  SelectedModel,
   RemoteMessageFeedbackDeleteRequest,
   RemoteMessageFeedbackDeleteResult,
   RemoteMessageFeedbackPutRequest,
@@ -595,6 +597,30 @@ function selectionFailed(cause: unknown): LocalError {
   // declined the model and a host that never answered are one error — and a caller
   // that wants to say "this model is not available here" has nothing to branch on.
   const remote = wireCodeOf(cause)
+  if (remote === 'subagent/model-unconfirmed') {
+    return new LocalError('subagent/model-unconfirmed', message, {
+      retryable: false,
+      cause,
+      details: { remoteCode: remote },
+      ui: { key: 'error.subagentModelUnconfirmed' },
+    })
+  }
+  if (remote === 'subagent/model-unavailable') {
+    return new LocalError('subagent/model-unavailable', message, {
+      retryable: false,
+      cause,
+      details: { remoteCode: remote },
+      ui: { key: 'error.subagentModelUnavailable' },
+    })
+  }
+  if (remote === 'subagent/model-selection-unavailable') {
+    return new LocalError('subagent/model-selection-unavailable', message, {
+      retryable: true,
+      cause,
+      details: { remoteCode: remote },
+      ui: { key: 'error.subagentModelSelectionUnavailable' },
+    })
+  }
   return new LocalError('agent/error', message, {
     retryable: true,
     cause,
@@ -4486,7 +4512,14 @@ export class RemoteMirrorService {
    * @param localSessionId - local mirror Session.
    * @returns the selection the host has or will have, or undefined when none applies.
    */
+  /** Whether the newest pick for this mounted child is uncertain, not a usable model claim. */
+  selectionUnconfirmed(localSessionId: string): boolean {
+    return this.#runtimes.get(localSessionId)?.selectionUnconfirmed === true
+  }
+
+  /** The reported model for a Session; undefined while the newest pick is unconfirmed. */
   forwardedSelection(localSessionId: string): MirrorModelSelection | undefined {
+    if (this.selectionUnconfirmed(localSessionId)) return undefined
     const runtime = this.#runtimes.get(localSessionId)
     return runtime === undefined ? undefined : this.selectionFor(runtime)
   }
@@ -4511,6 +4544,7 @@ export class RemoteMirrorService {
    */
   selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): MirrorModelSelection | undefined {
     if (runtime.pendingSelection !== undefined) return { ...runtime.pendingSelection }
+    if (runtime.selectionUnconfirmed === true) return undefined
     const state = modelSelectionState(this.#projections, runtime.session)
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
@@ -5433,6 +5467,107 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Apply a user-authority model choice to a materialized child on its owning host.
+   *
+   * The child route, not the Session-level controller, is the only path DSH
+   * accepts for a subagent. Nothing is written locally and no provisional model
+   * is displayed: only the host's normalized receipt (after its durable barrier)
+   * fills the pending picker value until replay supersedes it. An unconfirmed
+   * refusal clears the old display rather than restoring a model that may no
+   * longer be running.
+   */
+  async forwardSubagentModel(
+    localChildId: string,
+    request: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string },
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult | undefined> {
+    const target = this.mirrorFor(localChildId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    if (!this.#subagentMirror(localChildId)) {
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent model selection: ${localChildId} is not a materialized subagent mirror; nothing was changed`,
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId: localChildId, hostId: target.hostId } },
+      )
+    }
+    const hostId = this.#requireConnectedHost(localChildId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.model-selection')) {
+      throw outdatedAgent('subagent model selection', hostId, localChildId)
+    }
+    const parentRecord = this.#localRecordFor(target)
+    const parentRemoteSessionId = parentRecord === undefined
+      ? undefined
+      : this.mirrorFor(parentRecord)?.remoteSessionId
+    if (parentRemoteSessionId === undefined || parentRemoteSessionId === '') {
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent model selection: the parent of mirrored child ${localChildId} is not available on this side; `
+          + 'nothing was changed',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId: localChildId, hostId } },
+      )
+    }
+    const runtime = this.#runtimes.get(localChildId)
+    const generation = (runtime?.selectionGeneration ?? 0) + 1
+    const epoch = runtime?.selectionEpoch ?? 0
+    const previous = runtime?.pendingSelection
+    if (runtime !== undefined) runtime.selectionGeneration = generation
+    try {
+      const result = await this.#hosts.selectRemoteSubagentModel(
+        hostId, parentRemoteSessionId, target.remoteSessionId,
+        {
+          provider: request.provider,
+          model: request.model,
+          ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
+        },
+        signal,
+      )
+      const response = result?.selected
+      if (typeof response?.provider !== 'string' || response.provider === ''
+        || typeof response.model !== 'string' || response.model === ''
+        || response.reasoningEffort !== undefined
+          && (typeof response.reasoningEffort !== 'string' || response.reasoningEffort === '')) {
+        throw new LocalError('subagent/model-unconfirmed', 'the host answered without a usable normalized model choice',
+          { retryable: false, ui: { key: 'error.subagentModelUnconfirmed' } })
+      }
+      const selected: SelectedModel = {
+        provider: response.provider,
+        model: response.model,
+        ...response.reasoningEffort === undefined ? {} : { reasoningEffort: response.reasoningEffort },
+      }
+      if (runtime !== undefined && runtime.selectionGeneration === generation
+        && (runtime.selectionEpoch ?? 0) === epoch) {
+        runtime.selectionUnconfirmed = false
+        runtime.pendingSelection = { ...selected }
+      }
+      if (runtime !== undefined && runtime.selectionGeneration === generation
+        && (runtime.selectionEpoch ?? 0) === epoch
+        && sameSelection(latestSelection(runtime.session), selected)) runtime.selectionUnconfirmed = false
+      return { selected }
+    } catch (error) {
+      const failure = selectionFailed(error)
+      if (runtime !== undefined && failure.code === 'subagent/model-unconfirmed') {
+        if (runtime.selectionGeneration === generation) {
+          runtime.pendingSelection = undefined
+          runtime.selectionUnconfirmed = true
+          runtime.selectionGeneration = generation + 1
+          runtime.selectionEpoch = (runtime.selectionEpoch ?? 0) + 1
+        }
+        throw new LocalError(failure.code, failure.message, {
+          retryable: false,
+          ui: failure.ui,
+          details: { ...failure.details, localSessionId: localChildId, hostId },
+          cause: failure.cause,
+        })
+      }
+      if (runtime !== undefined && runtime.selectionGeneration === generation
+        && (runtime.selectionEpoch ?? 0) === epoch) runtime.pendingSelection = previous
+      throw failure
+    }
+  }
+
+  /**
    * Write one message-feedback value on the host that owns the Session.
    *
    * A local Session and a draft keep the stock write: the draft's log is this
@@ -5527,48 +5662,33 @@ export class RemoteMirrorService {
    * @returns false when this Session is not a mirror (the caller then delegates).
    * @throws when the host refuses the pick; nothing is recorded in that case.
    */
-  async installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean> {
+  async installSelection(localSessionId: string, selection: MirrorModelSelection, signal?: AbortSignal): Promise<SelectedModelResult | false> {
     const target = this.mirrorFor(localSessionId)
     if (target === undefined) return false
-    if (this.#subagentMirror(localSessionId)) {
-      throw new LocalError(
-        'mirror/unsupported',
-        'session model selection: a mirrored subagent picks its own model on the host through subagent control; '
-          + 'that choice is not forwarded through the Session-level picker',
-        {
-          retryable: false,
-          ui: { key: 'error.mirrorSubagentControlUnsupported' },
-          details: { localSessionId, hostId: target.hostId },
-        },
-      )
+    const requested = {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
     }
     if (target.remoteSessionId === '') {
       const pending = this.#pendingBlanks.get(localSessionId)
       const previous = pending === undefined ? undefined : this.selectionForBlank(pending.session, pending)
-      if (sameSelection(previous, selection)) return true
-      this.setSelection(localSessionId, selection)
-      return true
+      if (!sameSelection(previous, selection)) this.setSelection(localSessionId, selection)
+      return { selected: requested }
+    }
+    if (this.#subagentMirror(localSessionId)) {
+      const forwarded = await this.forwardSubagentModel(localSessionId, requested, signal)
+      if (forwarded === undefined) {
+        throw new LocalError('mirror/unsupported', 'subagent model selection: the child is not materialized on a mirror',
+          { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId: target.hostId } })
+      }
+      return forwarded
     }
     const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
     const runtime = this.#runtimes.get(localSessionId)
-    // A pick the host is already on is not a second round trip. Read the
-    // host-owned record only: the Agent's `options` rung is this profile's
-    // fallback when the remote log has no selection yet (a mirror mounted from a
-    // snapshot without a `request/header` takes it from the local default or
-    // FALLBACK_MODEL), and treating that as the host's current choice dropped
-    // the pick before it was sent. A remote whose default differs then never
-    // recorded the selection, so nothing was replayed and the picker stayed on
-    // the placeholder.
-    if (runtime !== undefined && sameSelection(this.selectionFor(runtime, false), selection)) return true
-    if (runtime === undefined) {
-      // A materialized mirror with no mounted runtime cannot show the pick; the
-      // remote still records it, and the next mount replays it. Nothing local is
-      // written either way — there is no local copy of this fact.
-      await this.#forwardSelection(hostId, target.remoteSessionId, selection)
-      return true
-    }
-    await this.#forwardSelection(hostId, target.remoteSessionId, selection, runtime)
-    return true
+    if (runtime !== undefined && sameSelection(this.selectionFor(runtime, false), selection)) return { selected: requested }
+    if (runtime === undefined) return this.#forwardSelection(hostId, target.remoteSessionId, selection, undefined, signal)
+    return this.#forwardSelection(hostId, target.remoteSessionId, selection, runtime, signal)
   }
 
   /**
@@ -5593,25 +5713,48 @@ export class RemoteMirrorService {
     remoteSessionId: string,
     selection: MirrorModelSelection,
     runtime?: MirrorRuntime,
-  ): Promise<void> {
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
     // Nothing to forward: neither side named a route, so the host runs its own
-    // default. Sending the placeholder's empty provider would be refused as an
-    // unknown route, and sending an invented one was the defect this replaces.
-    if (selection.unstated === true) return
+    // default. Nothing on this side claims to have chosen a model for it.
+    const requested: SelectedModel = {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+    }
+    if (selection.unstated === true) return { selected: requested }
+    const generation = (runtime?.selectionGeneration ?? 0) + 1
+    const epoch = runtime?.selectionEpoch ?? 0
+    if (runtime !== undefined) {
+      runtime.selectionGeneration = generation
+      runtime.selectionUnconfirmed = false
+    }
     const previous = runtime?.pendingSelection
     if (runtime !== undefined) runtime.pendingSelection = { ...selection }
     try {
-      await this.#hosts.selectModel(hostId, remoteSessionId, {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-      })
+      const result = await this.#hosts.selectModel(hostId, remoteSessionId, requested, signal)
+      const selected = result.selected
+      if (runtime !== undefined && runtime.selectionGeneration === generation
+        && (runtime.selectionEpoch ?? 0) === epoch) runtime.pendingSelection = { ...selected }
+      return { selected: { ...selected } }
     } catch (error) {
-      // Restore what the picker showed before, so a refused choice does not stay
-      // on screen as if it had been adopted. An in-flight pick is restored too:
-      // the previous entry is the one the host is still on.
-      if (runtime !== undefined) runtime.pendingSelection = previous
-      throw selectionFailed(error)
+      // Restore what the picker showed before, so an ordinary refusal does not
+      // stay on screen. An unconfirmed pick is different: it may have landed and
+      // there is no trustworthy old value to restore, so reads report no model.
+      const failure = selectionFailed(error)
+      if (runtime !== undefined && runtime.selectionGeneration === generation) {
+        if (failure.code === 'subagent/model-unconfirmed') {
+          runtime.pendingSelection = undefined
+          runtime.selectionUnconfirmed = true
+          runtime.selectionEpoch = (runtime.selectionEpoch ?? 0) + 1
+          runtime.selectionGeneration = generation + 1
+          runtime.selectionEpoch = (runtime.selectionEpoch ?? 0) + 1
+        } else if ((runtime.selectionEpoch ?? 0) === epoch) {
+          runtime.selectionUnconfirmed = false
+          runtime.pendingSelection = previous
+        }
+      }
+      throw failure
     }
   }
 
@@ -8580,6 +8723,9 @@ export class RemoteMirrorService {
       // stale pick outlive the fact that replaced it. The replayed event is the
       // answer from here on.
       runtime.pendingSelection = undefined
+      runtime.selectionUnconfirmed = false
+      runtime.selectionEpoch = (runtime.selectionEpoch ?? 0) + 1
+      runtime.selectionGeneration = (runtime.selectionGeneration ?? 0) + 1
     }
     if (event.type === 'assistant/message') {
       const data = event.data as { turn?: unknown; step?: unknown }

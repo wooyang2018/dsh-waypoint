@@ -85,6 +85,10 @@ export type LocalErrorCode =
    * still be running on the host, and only the host can tell.
    */
   | 'subagent/release-unconfirmed'
+  /** The child model pick may have applied, but DSH could not confirm its durable outcome. */
+  | 'subagent/model-unconfirmed'
+  | 'subagent/model-unavailable'
+  | 'subagent/model-selection-unavailable'
   | 'directory/unreadable'
   | 'workspace-file/not-found'
   | 'workspace-file/not-regular-file'

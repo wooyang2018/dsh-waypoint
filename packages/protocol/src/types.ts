@@ -141,6 +141,12 @@ export type AgentCapability =
    */
   | 'subagent.interrupt'
   /**
+   * The agent serves `POST /sessions/:id/subagents/:childId/model`, recording a
+   * user-selected model on the durable child. Advertised separately because a
+   * runtime can prompt a child without exposing the user-authority model pick.
+   */
+  | 'subagent.model-selection'
+  /**
    * The agent serves `/sessions/:id/message-feedback`, writing per-message
    * feedback into the remote Session log.
    *
@@ -1064,6 +1070,18 @@ export interface SubagentPromptReceipt {
 /** Uniform acknowledgement that one interrupt request was admitted. */
 export interface SubagentInterruptReceipt {
   readonly accepted: true
+}
+
+/** A host-normalized model choice confirmed by the owning process. */
+export interface SelectedModel {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/** Receipt for a model pick, carrying the host's normalized choice. */
+export interface SelectedModelResult {
+  readonly selected: SelectedModel
 }
 
 /** Feedback category ids; durable log vocabulary shared with DSH. */

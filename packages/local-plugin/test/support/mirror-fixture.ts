@@ -30,6 +30,7 @@ import type {
   SubagentObservation,
   SubagentPromptReceipt,
   SubagentPromptRequest,
+  SelectedModelResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
@@ -263,7 +264,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // Both stream bridges require their advertised capability; a fixture that
   // answered `false` would refuse every sync pass this suite depends on.
   'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
-  'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control', 'subagent.receipt-lifecycle',
+  'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control', 'subagent.receipt-lifecycle', 'subagent.model-selection',
   // The start route admits a forwarded file's bytes. A fixture without it would
   // make every start carrying a file answer "the host predates this route"
   // instead of reaching the fake admission — and a case that subtracts exactly
@@ -591,6 +592,10 @@ export function harness(
   const attachmentReads: Array<{ kind: string; ref: Record<string, unknown> }> = []
   /** Refuse every `selectModel` with this failure until it is cleared. */
   let failSelectModel: Error | undefined
+  let failSubagentSelectModel: Error | undefined
+  let selectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined
+  let subagentSelectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined
+  const subagentSelections: Array<{ hostId: string; sessionId: string; childId: string; selection: { provider: string; model: string; reasoningEffort?: string }; signal?: AbortSignal }> = []
   /** Catalog the fixture advertises; undefined serves a single-provider default. */
   let catalog: {
     default: { provider: string; model: string }
@@ -1229,12 +1234,20 @@ export function harness(
       cancelled.push(sessionId)
       return { accepted: true }
     },
-    async selectModel(_host: string, sessionId: string, selection: unknown) {
+    async selectModel(_host: string, sessionId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
       if (failSelectModel !== undefined) throw failSelectModel
+      await Promise.resolve(); if (signal?.aborted === true) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
       selections.push(selection)
       // Interleaved with `prompt:` entries so a case can prove a draft's pick
       // reaches the host *before* the prompt that first uses it.
       order.push(`selection:${sessionId}`)
+      return selectModelAnswer?.(selection) ?? { selected: { ...selection } }
+    },
+    async selectRemoteSubagentModel(hostId: string, sessionId: string, childId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
+      subagentSelections.push({ hostId, sessionId, childId, selection, ...signal === undefined ? {} : { signal } })
+      await Promise.resolve(); if (signal?.aborted === true) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      if (failSubagentSelectModel !== undefined) throw failSubagentSelectModel
+      return subagentSelectModelAnswer?.(selection) ?? { selected: { ...selection } }
     },
     /** One generation continuation forwarded to the fake host. */
     async promptContinuation(hostId: string, sessionId: string, requestId?: string): Promise<AcceptedResult> {
@@ -1742,6 +1755,10 @@ export function harness(
     setSnapshotFailure(value: Error | undefined) { failSnapshot = value },
     /** Refuse `selectModel` with this failure until it is cleared. */
     setFailSelectModel(value: Error | undefined) { failSelectModel = value },
+    setSelectModelAnswer(value: typeof selectModelAnswer) { selectModelAnswer = value },
+    setFailSubagentSelectModel(value: Error | undefined) { failSubagentSelectModel = value },
+    subagentSelections,
+    setSubagentSelectModelAnswer(value: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined) { subagentSelectModelAnswer = value },
     setCatalog(value: typeof catalog) { catalog = value; catalogCalls = 0 },
     /** Report an empty catalog so the prompt path cannot pre-check. */
     disableCatalog() { catalogDisabled = true; catalog = undefined },

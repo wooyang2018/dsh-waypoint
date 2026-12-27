@@ -509,9 +509,10 @@ const HANDLERS: EndpointHandlers = {
       hostId: target.hostId,
       hostLabel: host?.label ?? target.hostId,
       remoteSessionId: target.remoteSessionId,
+      ...mirrors?.selectionUnconfirmed?.(localSessionId) === true ? { selectionUnconfirmed: true } : {},
     }
   },
-  'host/session/model': async ({ mirrors, payload }) => {
+  'host/session/model': async ({ mirrors, payload, signal }) => {
     const body = requireRecord(payload)
     const localSessionId = requireStringField(body, 'localSessionId')
     const provider = requireStringField(body, 'provider')
@@ -525,9 +526,9 @@ const HANDLERS: EndpointHandlers = {
       provider,
       model,
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
-    })
-    if (!installed) throw new LocalError('request/invalid', `${localSessionId} is not a mirrored Session`)
-    return { accepted: true as const }
+    }, signal)
+    if (installed === false) throw new LocalError('request/invalid', `${localSessionId} is not a mirrored Session`)
+    return installed
   },
   'host/files/search': async ({ ctx, mirrors, payload, signal }) => {
     const body = requireRecord(payload)

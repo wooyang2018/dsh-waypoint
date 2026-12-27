@@ -92,6 +92,7 @@ import {
   type StartSubagentRequest,
   type StartSubagentResult,
   type SubagentInterruptReceipt,
+  type SelectedModelResult,
   type SubagentObservation,
   type SubagentPromptReceipt,
   type SubagentPromptRequest,
@@ -566,6 +567,9 @@ export class RemoteAgentService {
         // that composes none must not invite a start the mirror would trust.
         ...this.#canStartSubagent()
           ? ['subagent.start' as const, 'subagent.control' as const, 'subagent.receipt-lifecycle' as const]
+          : [],
+        ...typeof (this.ctx.get('subagents') as { selectModelByUser?: unknown } | undefined)?.selectModelByUser === 'function'
+          ? ['subagent.model-selection' as const]
           : [],
         // Separate from `subagent.start` because it is a separate fact: a start
         // still works without it and only a file in that start does not. A client
@@ -1146,6 +1150,24 @@ export class RemoteAgentService {
   }
 
   /**
+   * Install a user-selected model on a durable child Session this host owns.
+   *
+   * @param sessionId - remote parent Session named by the route.
+   * @param childId - child Session belonging to that parent.
+   * @param request - complete user choice, minus the child id carried by the path.
+   * @param signal - caller cancellation for this selection call.
+   * @returns the host-normalized selection after DSH confirmed persistence.
+   */
+  selectSubagentModel(
+    sessionId: string,
+    childId: string,
+    request: SelectModelRequest,
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
+    return selectForwardedSubagentModel(this.ctx, sessionId, childId, request, signal)
+  }
+
+  /**
    * Create or replace per-message feedback on a remote Session.
    *
    * The result is passed through verbatim — the host's own strict union,
@@ -1249,9 +1271,8 @@ export class RemoteAgentService {
   }
 
   /** Select and install the model/reasoning effort for one remote session. */
-  async selectModel(sessionId: string, request: SelectModelRequest): Promise<AcceptedResult> {
-    await this.#selectModelOrTranslate(sessionId, request)
-    return { accepted: true }
+  async selectModel(sessionId: string, request: SelectModelRequest): Promise<SelectedModelResult> {
+    return this.#selectModelOrTranslate(sessionId, request)
   }
 
   /**
@@ -1265,14 +1286,30 @@ export class RemoteAgentService {
    * available here" (recoverable by retrying without the selection) apart from
    * a genuine transport fault.
    */
-  async #selectModelOrTranslate(sessionId: string, request: SelectModelRequest): Promise<void> {
+  async #selectModelOrTranslate(sessionId: string, request: SelectModelRequest): Promise<SelectedModelResult> {
     try {
-      await this.ctx.sessionController.selectModel({
+      const selected = await this.ctx.sessionController.selectModel({
         sessionId: sessionId as SessionId,
         provider: request.provider,
         model: request.model,
         ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort as never },
       })
+      const value = selected?.selected
+      if (typeof value?.provider !== 'string' || value.provider === ''
+        || typeof value.model !== 'string' || value.model === ''
+        || value.reasoningEffort !== undefined
+          && (typeof value.reasoningEffort !== 'string' || value.reasoningEffort === '')) {
+        throw new RemoteProtocolError({
+          code: 'internal', message: 'session model selection did not return a normalized choice',
+        })
+      }
+      return {
+        selected: {
+          provider: value.provider,
+          model: value.model,
+          ...value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort },
+        },
+      }
     } catch (error) {
       throw translateModelSelectionError(error, request)
     }
@@ -3380,6 +3417,98 @@ export async function interruptForwardedSubagent(
   } catch (error) {
     throw translateSubagentInterruptError(error, childId)
   }
+}
+
+/**
+ * Record one user-authority model selection on a durable child of this host.
+ *
+ * The child must belong to the parent the route names. The call goes to DSH's
+ * own `selectModelByUser`, never to the Session-level controller or an ancestor
+ * authority; DSH validates the choice and confirms its persistence barrier.
+ */
+export async function selectForwardedSubagentModel(
+  ctx: Context,
+  parentSessionId: string,
+  childId: string,
+  request: SelectModelRequest,
+  signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
+  const control = subagentControlOf(ctx)
+  if (typeof control?.selectModelByUser !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'subagent/unsupported',
+      message: `this host's DSH cannot select a model for a subagent; nothing changed for ${childId}`,
+      details: { childSessionId: childId },
+    })
+  }
+  await assertSubagentChild(ctx, parentSessionId, childId)
+  try {
+    const receipt = await control.selectModelByUser(
+      {
+        childSessionId: childId,
+        provider: request.provider,
+        model: request.model,
+        ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
+      },
+      signal ?? new AbortController().signal,
+    )
+    const selected = receipt.selected
+    return {
+      selected: {
+        provider: selected.provider,
+        model: selected.model,
+        ...selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort },
+      },
+    }
+  } catch (error) {
+    throw translateSubagentModelError(error, childId)
+  }
+}
+
+/** Map DSH's selection refusal to the wire without turning uncertainty into success. */
+function translateSubagentModelError(error: unknown, childId: string): unknown {
+  if (error instanceof RemoteProtocolError) return error
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'gateway/cancelled') {
+    return new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'subagent model selection was cancelled',
+      details: { childSessionId: childId },
+      cause: error,
+    })
+  }
+  const mapped = code === 'subagent/model-selection-unconfirmed'
+    ? 'subagent/model-unconfirmed'
+    : code === 'subagent/model-unavailable'
+      ? 'subagent/model-unavailable'
+      : code === 'subagent/model-selection-unavailable'
+        ? 'subagent/model-selection-unavailable'
+        : code === 'subagent/unauthorized'
+          ? 'subagent/unauthorized'
+          : code === 'subagent/not-resumable'
+            ? 'subagent/not-resumable'
+            : code === 'gateway/bad-request'
+                ? 'request/invalid'
+                : undefined
+  if (mapped !== undefined) {
+    return new RemoteProtocolError({
+      code: mapped,
+      message: message === '' ? (mapped === 'subagent/model-unconfirmed'
+        ? 'the child model choice may have changed, but persistence could not be confirmed'
+        : mapped === 'request/invalid'
+          ? 'the subagent model selection was cancelled or malformed'
+          : 'the host refused the subagent model selection') : message,
+      details: { childSessionId: childId, ...code === undefined ? {} : { remoteCode: code } },
+      cause: error,
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to select a model for subagent ${childId}` : message,
+    details: { childSessionId: childId },
+    cause: error,
+  })
 }
 
 /** Map one host refusal from `subagents.prompt` into this protocol's codes. */

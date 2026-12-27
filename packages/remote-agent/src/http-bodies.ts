@@ -747,6 +747,11 @@ export function asSelectModelRequest(value: unknown): { provider: string; model:
   }
 }
 
+/** Read a complete child-model choice; the parent and child are path parameters. */
+export function asSubagentModelRequest(value: unknown): { provider: string; model: string; reasoningEffort?: string } {
+  return asSelectModelRequest(value)
+}
+
 export function inferImageMediaType(data: string): string | undefined {
   const head = Buffer.from(data.slice(0, 64), 'base64')
   if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'

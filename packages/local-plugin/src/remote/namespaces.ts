@@ -650,10 +650,26 @@ export function installMirroredSubagentControl(
         if (!mirrored(String(request.childSessionId))) {
           return (original.selectModelByUser as NonNullable<typeof original.selectModelByUser>)(request, signal)
         }
-        throw mirrorRefusal('subagents/selectModelByUser', {
-          namespace: 'subagents',
-          method: 'selectModelByUser',
-          localSessionId: String(request.childSessionId),
+        if (mirrors.forwardSubagentModel === undefined) {
+          throw mirrorRefusal('subagents/selectModelByUser', {
+            namespace: 'subagents',
+            method: 'selectModelByUser',
+            localSessionId: String(request.childSessionId),
+          })
+        }
+        const result = mirrors.forwardSubagentModel(String(request.childSessionId), {
+          provider: String(request.provider),
+          model: String(request.model),
+          ...typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {},
+        }, signal)
+        return result.then(receipt => {
+          if (receipt === undefined) {
+            // A draft child or an ordinary local Session is not an owned remote
+            // subagent: keep DSH's stock user-authority path rather than fabricate
+            // a forward result this machine cannot confirm.
+            return (original.selectModelByUser as NonNullable<typeof original.selectModelByUser>)(request, signal)
+          }
+          return receipt
         })
       },
     },
@@ -997,7 +1013,7 @@ export function installMirroredModelSelection(ctx: Context, mirrors: SessionLaun
         model: String(request.model),
         ...typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {},
       })
-      return forwarded ? { accepted: true } : await original(request)
+      return forwarded === false ? await original(request) : forwarded
     },
   })
 }
