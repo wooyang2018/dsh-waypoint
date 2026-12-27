@@ -75,6 +75,22 @@
 - **`workspace-dialog-disconnected`。** 它证明的是「连接过再被手动断开」那一半：目的地列表里已断开的主机消失，末行变成 **Connect a remote host…**，不保留可提交的目的地。产品并不会把 `+` 整个拦下——这正是 [operations.md](../usage/operations.md) 写的「没有已连接主机时列表以 Connect a remote host… 结尾」。
 - **`session-id-copy`。** 它证明的是那个菜单项存在，不是它的缺席；「不是镜像的那一行不提供这个项」归 `test/client/session-id-copy.test.ts` 管。
 
+### 镜像会话的原生 Forge 面板与远端 worktree
+
+**用户看到的行为**：装带原生 Forge UI 的 DSH 客户端，在连接了官方 Forge 套件的远端主机上打开镜像会话（或新建镜像草稿）的 Forge 面板：草稿页挂载原生面板后会物化出一个真实远端 Session；原生开关、分支名、进度卡、失败/重试/恢复入口与归档清理提示都由远端原生控制器驱动，工作树真实建在远端池内、归档按原生规则清除/保留，本地锚点不出现工作树或 Git 变异；没有 Forge 时只得到可操作失败，不退回本地工作树。
+
+**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 rc5 的原生 Forge UI 尚未完整验证**；`native3` 验收目标只被读取过版本，没有跑过任何 Forge/worktree 场景，也没有截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、以及安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、真实 `worktree_created` / 远端目录与分支、外部删除后的恢复、归档清理钩子与异步回执、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的 A1–F2 矩阵，必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
+
+试过并失败的路径（或尚未试过的路径）：
+
+| 尝试 | 结果 |
+|---|---|
+| 用单测或替身原生网关宣称 Forge 面板与 worktree 可用 | 不是：只证明表内方法映射、失败重建、可用性门与协调器分类；原生网关权限与原生 UI 行为未由此证明 |
+| 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/forge/ensure`，不观察官方套件选择或原生 Forge 面板 |
+| 直接跑真实主机会话 | 未做：`native3` 目标只读取过版本，没有运行任何场景或截图；rc5 真实 UI 的 Forge 面板仍待完整验证 |
+
+**验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生开关创建/失败/停止/重试/撤回、模型工具 `worktree_enter` / `worktree_exit`、目录删除后的原生恢复、归档清理的清除/保留/失败与影子删除后的回执，以及本地非镜像会话回归。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
+
 ### 人工验收：需要一个人，不写进代码
 
 以下每条都是「机器做不到、但人可以按步骤确认」的行为。它们**不是欠账**——试过的路径都写在这里，是为了下一个人不再试一遍。
@@ -155,6 +171,7 @@
 - `internals/architecture.md` §4 收**边界**（改不动），§5 收**决定**（不改）。
 - `internals/` 下其余页面描述**当前实现**，不列待办。
 - `contributing/acceptance.md` 回答「怎么跑、怎么读、怎么加一个场景」；**这里**回答「哪些行为今天没有机器证据」。一条待办关闭时删行；一条覆盖缺口被覆盖时，把它从缺口列表移到覆盖归属表。
+- 相关页：[specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md)（已批准设计、真实主机 UI 验收矩阵）、[files-and-terminals.md](../internals/files-and-terminals.md#5-这一层怎么被验证)、[protocol.md](../internals/protocol.md)。
 - 如果一条待办曾是一个机制页上的断言，关闭时改那里。
 
 相关页：[acceptance.md](acceptance.md)（怎么跑验收、怎么加一个场景）、[development.md](development.md)（本地测试与构建）、[architecture.md](../internals/architecture.md)（边界与决定的出处）。

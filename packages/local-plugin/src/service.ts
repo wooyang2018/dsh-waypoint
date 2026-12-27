@@ -110,6 +110,8 @@ import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } fr
 import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
+import type { ForgeAvailability } from './remote/forge.ts'
+import { ForgeEnableCoordinator } from './remote/forge-enable.ts'
 import { outdatedAgent } from './remote/namespace-policy.ts'
 import { decideReconnect, isAwaitingReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
@@ -271,6 +273,8 @@ declare module '@deepseek-ai/cordis' {
      * @mode sync
      */
     'schedule/changed'(): void
+    /** A host connection was removed; its native Forge archive receipts are no longer routable. */
+    'dsh-waypoint/host-disconnected'(hostId: string): void
   }
 }
 
@@ -603,12 +607,18 @@ export class RemoteHostsService {
   readonly #nodeRuns = new Set<string>()
   readonly #manualDisconnect = new Set<string>()
   readonly #upgrades = new Set<string>()
+  /** Per-host native Forge reconciliation for the current connection cycle. */
+  readonly #forgeCycles: ForgeEnableCoordinator
   #disposed = false
 
   constructor(ctx: Context, config: ResolvedConfig, options: RemoteHostsServiceOptions = {}) {
     this.ctx = ctx
     this.config = config
     this.#store = new HostStore(`${config.stateDir}/hosts.json`)
+    this.#forgeCycles = new ForgeEnableCoordinator({
+      remoteStart: config.remoteStart,
+      log: ctx.logger,
+    })
     this.#preferences = new PreferencesStore(`${config.stateDir}/preferences.json`)
     this.#localDshVersion = options.localDshVersion ?? resolveLocalDshVersion()
     this.#provisioner = options.provisioner ?? new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
@@ -903,6 +913,7 @@ export class RemoteHostsService {
     this.#assertAlive()
     this.#requireRecord(id)
     this.#manualDisconnect.add(id)
+    this.#forgeCycles.forget(id)
     this.#clearReconnect(id)
     await this.#stopTransport(id)
     await this.#store.remove(id)
@@ -926,7 +937,21 @@ export class RemoteHostsService {
     this.#requireRecord(id)
     const existing = this.#connectPromises.get(id)
     if (existing !== undefined) return existing
-    const promise = this.#doConnect(id).finally(() => {
+    return await this.#connectCycle(id, true)
+  }
+
+  /** Automatic reconnect within the current connection cycle. */
+  async #reconnectCycle(id: string): Promise<HostView> {
+    return await this.#connectCycle(id, false)
+  }
+
+  async #connectCycle(id: string, fresh: boolean): Promise<HostView> {
+    this.#assertAlive()
+    this.#requireRecord(id)
+    const existing = this.#connectPromises.get(id)
+    if (existing !== undefined) return existing
+    if (fresh) this.#forgeCycles.forget(id)
+    const promise = this.#doConnect(id, fresh).finally(() => {
       this.#connectPromises.delete(id)
     })
     this.#connectPromises.set(id, promise)
@@ -938,6 +963,7 @@ export class RemoteHostsService {
     this.#assertAlive()
     this.#requireRecord(id)
     this.#manualDisconnect.add(id)
+    this.#forgeCycles.forget(id)
     this.#clearReconnect(id)
     await this.#stopTransport(id)
     this.#attempts.delete(id)
@@ -1004,6 +1030,7 @@ export class RemoteHostsService {
     this.#setInstallBlocked(id, undefined)
     this.#attempts.delete(id)
     this.#clearProbe(id)
+    this.#forgeCycles.forget(id)
     await this.#stopTransport(id)
     const { proxy, proxyToken } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
@@ -1022,7 +1049,7 @@ export class RemoteHostsService {
       this.#scheduleReconnect(id)
       throw failure
     }
-    return this.connect(id)
+    return this.#reconnectCycle(id)
   }
 
   /** Start a manual remote DSH upgrade to the local runtime version. */
@@ -1041,6 +1068,7 @@ export class RemoteHostsService {
     this.#upgrades.add(id)
     this.#manualDisconnect.delete(id)
     this.#clearReconnect(id)
+    this.#forgeCycles.forget(id)
     this.#setRuntime(id, {
       ...idleRuntime(),
       phase: 'installing',
@@ -1070,6 +1098,7 @@ export class RemoteHostsService {
   async setModelSource(id: string, source: ModelSource): Promise<HostView> {
     this.#assertAlive()
     const record = this.#requireRecord(id)
+    this.#clearReconnect(id)
     if (source === 'proxy') {
       if (!this.securityState().effective.allowLocalModelCredentials) {
         throw new LocalError('model/credentials-disabled', 'local model credentials are disabled by security settings', {
@@ -1177,7 +1206,7 @@ export class RemoteHostsService {
       let lastError: unknown
       while (Date.now() < deadline) {
         try {
-          await this.connect(id)
+          await this.#reconnectCycle(id)
           return
         } catch (error) {
           lastError = error
@@ -1329,6 +1358,7 @@ export class RemoteHostsService {
     const target = parseSshTarget(record.sshTarget)
     this.#manualDisconnect.delete(id)
     this.#clearReconnect(id)
+    this.#forgeCycles.forget(id)
     // Leave the connected phase before anything awaits teardown: a poll that
     // lands while the old tunnel is closing would otherwise observe a stale
     // `connected` host, and a request already in flight on that tunnel could
@@ -2801,9 +2831,21 @@ export class RemoteHostsService {
     this.#records.clear()
     this.#runtime.clear()
     this.#connectPromises.clear()
+    this.#forgeCycles.dispose()
   }
 
-  async #doConnect(id: string): Promise<HostView> {
+  /**
+   * The Forge bridge's view of one host. It is connected only while both the
+   * connection and its Forge cycle exist. A host whose autoProvision is false
+   * is not managed by ensure and relies on the remote's own advertised panel.
+   */
+  forgeAvailability(hostId: string): ForgeAvailability {
+    if (this.#connected(hostId) === undefined) return { status: 'not-connected' }
+    const state = this.#forgeCycles.availability(hostId)
+    return state
+  }
+
+  async #doConnect(id: string, freshCycle: boolean): Promise<HostView> {
     this.#assertAlive()
     const record = this.#requireRecord(id)
     this.#manualDisconnect.delete(id)
@@ -2842,7 +2884,7 @@ export class RemoteHostsService {
     let tunnel: Tunnel | undefined
     let stage: 'tunnel' | 'health' = 'tunnel'
     try {
-      tunnel = await this.#startTunnel({
+      const started = await this.#startTunnel({
         sshBinary: this.config.sshBinary,
         target,
         remotePort,
@@ -2851,6 +2893,7 @@ export class RemoteHostsService {
         ...reverseForward === undefined ? {} : { reverseForward },
         onExit: info => this.#onTunnelExit(id, info),
       })
+      tunnel = started
       stage = 'health'
       const client = new RemoteAgentClient({
         baseUrl: tunnel.localUrl,
@@ -2859,11 +2902,28 @@ export class RemoteHostsService {
       })
       this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'checkingAgent' })
       const health = await client.health()
-      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, tunnel) === 'restarted') {
-        return this.#doConnect(id)
+      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, started) === 'restarted') {
+        return this.#doConnect(id, false)
       }
-      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, tunnel) === 'restarted') {
-        return this.#doConnect(id)
+      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, started) === 'restarted') {
+        return this.#doConnect(id, false)
+      }
+      // Forge is attempted only for a host whose effective autoProvision is
+      // true, after the existing reconciles and before the host is connected.
+      // Non-ready does not fail the connection; it only limits Forge calls.
+      if (this.#autoProvisionFor(this.#requireRecord(id))) {
+        const entitlement = await this.#forgeCycles.enter(
+          id,
+          true,
+          freshCycle,
+          client,
+          async () => await this.#restartForForge(id, started),
+        )
+        if (entitlement.kind === 'restarted' || entitlement.kind === 'restart-failed') {
+          return await this.#doConnect(id, false)
+        }
+      } else {
+        await this.#forgeCycles.enter(id, false, freshCycle, client, async () => {})
       }
       // The child is running and the agent answered: from here the resources are
       // real, so a dispose that happened while they were being built must close
@@ -2881,6 +2941,7 @@ export class RemoteHostsService {
       // A connected host is in step with this build; a later local update must
       // be able to reconcile it again.
       this.#agentReconciled.delete(id)
+      this.#modelReconciled.delete(id)
       // Published ports are not restored here. Their intent is durable
       // (`publishedPorts` on the record), but the rebuild is lazy: it happens
       // when the card reads `forwards()`, because restoring on connect would
@@ -2955,6 +3016,7 @@ export class RemoteHostsService {
       autoProvision: this.#autoProvisionFor(record),
       startMode: this.config.remoteStart,
       installBlocked: this.#installBlocked.has(id),
+      forgeRestartSpent: this.#forgeCycles.restartSpent(id),
       cachedPort: record.remoteAgentPort,
       cachedToken: record.token,
     })
@@ -3364,6 +3426,32 @@ export class RemoteHostsService {
   }
 
   /**
+   * Restart an already-connected remote for a native Forge save that reported
+   * `restart-required`. This is the existing restart script path, not an
+   * install and not a profile edit. The caller already recorded the one
+   * authorization in this connection cycle. The restarted agent publishes its
+   * fresh endpoint; the reconnecting caller then discovers it normally.
+   */
+  async #restartForForge(id: string, tunnel: Tunnel): Promise<void> {
+    const record = this.#requireRecord(id)
+    const target = parseSshTarget(record.sshTarget)
+    await this.#stopTransport(id)
+    // The attempt owns its child until the host is published as connected.
+    // Agent/model reconciliation stops it before asking for that restart; this
+    // path must do the same before invoking the remote restart script.
+    await tunnel.stop()
+    const { proxy, proxyToken } = await this.#modelPathFor(record)
+    this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'restarting' })
+    await this.#provisioner.restartRemote(target, {
+      ...await this.#modelProvisionOptions(id, proxy, proxyToken),
+      onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
+    })
+    this.#assertAlive()
+    this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'connecting' })
+  }
+
+
+  /**
    * The providers this machine can actually serve on a proxy host.
    *
    * This is the single place that decides the published set, so the route table
@@ -3539,6 +3627,7 @@ export class RemoteHostsService {
     this.#clients.delete(id)
     this.#tunnels.delete(id)
     this.#clearHealth(id)
+    this.ctx.emit('dsh-waypoint/host-disconnected', id)
     void this.#dropHandoff(id)
     // The agent tunnel is the forward child's sibling, not its parent, but a
     // host with no agent connection must not keep publishing local ports.
@@ -3596,6 +3685,7 @@ export class RemoteHostsService {
       this.#clients.delete(id)
       this.#clearHealth(id)
       this.#stopScheduleStream(id)
+      this.ctx.emit('dsh-waypoint/host-disconnected', id)
       this.#markError(id, new LocalError(
         'agent/unavailable',
         `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -3663,7 +3753,7 @@ export class RemoteHostsService {
     })
     const timer = setTimeout(() => {
       this.#reconnectTimers.delete(id)
-      void this.connect(id).catch(error => {
+      void this.#reconnectCycle(id).catch(error => {
         this.ctx.logger.warn('dsh-waypoint: reconnect %s failed: %s', id, String(error))
       })
     }, delayMs)
@@ -3728,7 +3818,7 @@ export class RemoteHostsService {
     this.#attempts.delete(id)
     this.#faultSince.delete(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), phase: 'connecting', detail: 'reconnecting', retry: null })
-    void this.connect(id).catch(error => {
+    void this.#reconnectCycle(id).catch(error => {
       this.ctx.logger.warn('dsh-waypoint: reconnect %s failed after a slow probe: %s', id, String(error))
       // `connect` schedules its own retry on failure, and that scheduler starts a
       // fresh window because the maps were cleared above. That is intended: the
@@ -3760,6 +3850,7 @@ export class RemoteHostsService {
   async #stopTransport(id: string): Promise<void> {
     this.#clearHealth(id)
     this.#stopScheduleStream(id)
+    this.ctx.emit('dsh-waypoint/host-disconnected', id)
     const tunnel = this.#tunnels.get(id)
     this.#tunnels.delete(id)
     this.#clients.delete(id)
@@ -3891,7 +3982,7 @@ export class RemoteHostsService {
       // remaining wait still reports honestly.
       if (!tried && this.#runtimeFor(id).phase === 'error' && this.#reconnectTimers.has(id) === false) {
         tried = true
-        void this.connect(id).catch(error => {
+        void this.#reconnectCycle(id).catch(error => {
           this.ctx.logger.warn('dsh-waypoint: read-time reconnect for %s failed: %s', id, String(error))
         })
       }

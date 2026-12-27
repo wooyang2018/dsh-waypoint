@@ -132,6 +132,10 @@ Everything below works against a real SSH host, with no client fork:
 - Approval prompts bridged into the local UI
 - `ask_user_question` cards bridged into the local UI too, so a remote agent that needs a decision
   does not stall waiting for an answer that only ever appeared in the remote Web UI
+- Native Forge panel and remote worktrees on mirrored Sessions, delegated to the remote DSH's own
+  `forgePanel` controller, with connection-time enabling of the installed official Forge bundle when
+  the host's effective `autoProvision` is on and native archive-time worktree cleanup (unit-tested;
+  real-host rc5 UI acceptance is still pending — see [open-items.md](docs/contributing/open-items.md#验收覆盖的缺口))
 
 > Remote file and terminal operations require the agent-backed API. If the connected remote agent is
 > older, file/terminal actions fail with a Reinstall instruction instead of opening extra SSH
@@ -434,6 +438,20 @@ install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the r
 - A remote session longer than `mirrorMaxEvents` is mirrored from the first complete turn in the
   available tail; older history stays in the remote session. Increase the limit to mirror further
   back, or open the session on the remote host to read the rest.
+- Forge worktrees on mirrored Sessions are owned by the remote DSH and its installed official
+  `@deepseek-ai/dsh-experimental-forge-bundle`; the plugin does not create or simulate them locally.
+  With the host's effective `autoProvision` on, each connection asks the remote native plugin manager
+  to enable that bundle, with at most one bounded automatic restart per explicit connection cycle
+  when the native answer is `restart-required` and `remoteStart` is `systemd` or `nohup` (with
+  `none` it only reports the manual step). With it off the plugin never writes the remote profile;
+  an already enabled bundle keeps working. Opening a mirrored draft's Session with a native Forge UI
+  materializes that draft into one real remote Session even before the first message, provided Forge
+  is available on the current connection; otherwise the call fails as `waypoint/forge-unavailable`
+  without creating anything. Archiving a mirrored Session follows the remote native cleanup rules:
+  a clean, owned, unreferenced worktree is really removed and its branch is kept; a dirty, inherited,
+  referenced or retained one is kept or fails, and the native notice reports which. Real-host rc5
+  verification of this surface is not complete yet; [docs/contributing/open-items.md](docs/contributing/open-items.md#验收覆盖的缺口)
+  lists the pending matrix.
 - An attachment sent from a mirrored session crosses the tunnel inline and is capped at about 9 MB per
   file. Larger files need to be placed in the remote workspace and referenced by path. Attachments a
   remote user sends are copied into the local attachment store when the mirror replays them; if the
@@ -559,6 +577,7 @@ page so the repository needs only one place to look.
 - [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 - [Model credentials as two per-host modes](docs/specs/2026-12-26-simplify-model-credential-modes.md) — approved design for removing the `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys, dropping local-key copying, and defaulting unchosen hosts to the local proxy in code
 - [Config keys as one field table per package](docs/specs/2026-12-26-config-fields-table.md) — approved design for deriving schema, defaults, bounds, and `resolveConfig` from one `CONFIG_FIELDS` table in each package
+- [Full remote worktree for mirrored Sessions](docs/specs/2026-12-27-remote-worktree.md) — approved design for delegating the native Forge panel to the remote native controller, materializing drafts through the mirror single-flight, connection-time enabling of the official bundle with one bounded restart per explicit cycle, and native archive cleanup receipts
 
 ## Packages
 

@@ -105,7 +105,6 @@ export const UI_TEXT_KEYS = [
   'error.mirrorAgentPresetRefused',
   'error.mirrorAgentPresetUnsupported',
   'error.mirrorExportUnsupported',
-  'error.mirrorWorktreeUnsupported',
   'error.mirrorForkFailed',
   'error.agentVersionMismatch',
   'error.agentStartTimeout',

@@ -37,6 +37,7 @@ export const AGENT_ROUTES = {
   terminalEnvironment: `${AGENT_API_PREFIX}/terminals/environment`,
   terminalShells: `${AGENT_API_PREFIX}/terminals/shells`,
   terminalWatch: `${AGENT_API_PREFIX}/terminals/watch`,
+  forgeEnsure: `${AGENT_API_PREFIX}/forge/ensure`,
   modelCatalog: `${AGENT_API_PREFIX}/llm/catalog`,
   attachmentRead: `${AGENT_API_PREFIX}/attachments/read`,
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
@@ -143,6 +144,9 @@ export type AgentRoute =
   | { readonly kind: 'terminal-read-screen'; readonly terminalId: string }
   | { readonly kind: 'terminal-activity'; readonly terminalId: string }
   | { readonly kind: 'terminal-hand-back'; readonly terminalId: string }
+  | { readonly kind: 'forge-panel-call'; readonly sessionId: string }
+  | { readonly kind: 'forge-panel-watch'; readonly sessionId: string }
+  | { readonly kind: 'forge-ensure' }
 
 /** Path of the session list for one workspace. */
 export function workspaceSessionsPath(workspaceId: string): string {
@@ -546,6 +550,30 @@ export function terminalRetainPath(sessionId: string, id: string): string {
   return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/retain${terminalQuery(sessionId)}`
 }
 
+/**
+ * Path of one native Forge panel call on a remote Session.
+ *
+ * The Session lives in the path, not in the body: a request body cannot replace
+ * which Session the call addresses. The body is a `ForgePanelRequest` whose
+ * fields exclude `sessionId`.
+ */
+export function forgePanelCallPath(sessionId: string): string {
+  return `${sessionPath(sessionId)}/forge-panel/call`
+}
+
+/**
+ * Path of one native Forge panel watch on a remote Session. The request body
+ * chooses the method and carries its non-Session arguments.
+ */
+export function forgePanelWatchPath(sessionId: string): string {
+  return `${sessionPath(sessionId)}/forge-panel/watch`
+}
+
+/** Path that reads or reconciles the official Forge bundle in the remote profile. */
+export function forgeEnsurePath(): string {
+  return AGENT_ROUTES.forgeEnsure
+}
+
 /** Path that renders one page of a terminal's screen. */
 export function terminalReadScreenPath(sessionId: string, id: string): string {
   return `${AGENT_ROUTES.terminals}/${encodeURIComponent(id)}/read-screen${terminalQuery(sessionId)}`
@@ -637,6 +665,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.terminalEnvironment]: { kind: 'terminal-environment' },
   [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },
   [AGENT_ROUTES.terminalWatch]: { kind: 'terminal-watch' },
+  [AGENT_ROUTES.forgeEnsure]: { kind: 'forge-ensure' },
 } as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
 
 /**
@@ -757,6 +786,12 @@ function matchSessionRoute(pathname: string): AgentRoute | undefined {
     const sessionId = segment(parts[0] ?? '')
     if (sessionId === undefined) return undefined
     return { kind: 'session-message-feedback-delete', sessionId }
+  }
+  if (parts.length === 3 && parts[1] === 'forge-panel') {
+    const sessionId = segment(parts[0] ?? '')
+    if (sessionId === undefined) return undefined
+    if (parts[2] === 'call') return { kind: 'forge-panel-call', sessionId }
+    if (parts[2] === 'watch') return { kind: 'forge-panel-watch', sessionId }
   }
   return undefined
 }

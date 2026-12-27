@@ -102,6 +102,13 @@ const ALLOWED = new Map([
       + 'gateway, peer and controller members this bridge calls',
   ],
   [
+    'packages/remote-agent/src/forge.ts',
+    'the Forge bridge reads the optional native `typertGateway`, `forgePanel`, `connection` '
+      + 'and `pluginManager` services through Cordis `ctx.get`, which returns an untyped value; '
+      + 'each cast is confined to looking up the live service, whose methods are then checked before use '
+      + 'and invoked without a local reconstruction or compatibility fallback',
+  ],
+  [
     'packages/remote-agent/src/workspace-changes.ts',
     'same `ctx.get` crossing as catalog.ts, for `workspaceChanges` and `sessions`',
   ],

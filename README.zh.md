@@ -107,6 +107,7 @@
 - 主机/工作区/会话操作的 Agent 工具，可按组关闭
 - 审批提示桥接到本地界面
 - `ask_user_question` 卡片同样桥接，远端 agent 需要决策时不会卡在一个只出现在远端 Web UI 的问题上
+- 镜像会话的原生 Forge 面板与远端 worktree 整面板委托给远端 DSH 自己的 `forgePanel` 控制器；主机生效的 `autoProvision` 打开时在连接期启用安装自带的官方 Forge 套件，归档时按远端原生规则清理工作树（已有单测；真实主机 rc5 的原生 UI 验收仍待完成，见 [open-items.md](docs/contributing/open-items.md#验收覆盖的缺口)）
 
 > 远端文件与终端操作需要 agent 提供的 API。若已连接的远端 agent 较旧，文件/终端操作会给出「重装」提示，而不是另开 SSH 连接。
 
@@ -270,6 +271,7 @@ node scripts/dev/install-local.mjs --profile web
 - 本地工作区锚点只是一个元数据句柄。文件列表、预览、终端以及改动文件卡片（含逐文件 diff）都路由到远端工作区。部分高级文件操作仍使用原生会话自己的工具结果；并且本插件从不经 `ctx.fs` 写——写落在发起调用的那台机器上。
 - DSH 新版本若改名了文件适配层替换的方法，该路由会关闭；此时设置 → 远程开发 会把 `fileRouting` / `workingDirectoryRouting` 报告为 bypassed，而不是显示一个没有解释的空树。
 - 超过 `mirrorMaxEvents` 的远端会话只镜像可用尾部中的第一个完整轮；更早的历史留在远端会话里。调大上限可多镜像一些，或直接去远端主机上读。
+- 镜像会话上的 Forge 工作树归远端 DSH 与它安装的官方 `@deepseek-ai/dsh-experimental-forge-bundle` 所有；插件不在本地创建或模拟工作树。主机生效的 `autoProvision` 打开时，每次连接都经远端原生插件管理器代为确保该套件，原生回答 `restart-required` 且 `remoteStart` 为 `systemd` 或 `nohup` 时，每个显式连接周期至多自动重启一次（`none` 只报告需手动重启）；关掉它插件从不写远端 profile，远端已启用的套件仍照常工作。带原生 Forge UI 的客户端打开镜像草稿的会话页时，只要当前连接可用就会把草稿物化成一个真实远端 Session，即使尚未发第一条消息；Forge 不可用时调用以 `waypoint/forge-unavailable` 失败且不创建任何远端会话。归档镜像会话遵循远端原生清理规则：干净、自有、无人引用的工作树会被真实删除并保留分支，脏、继承、仍被引用或设置为保留的会被保留或失败，结果由原生归档提示告知。这条路径在真实主机 rc5 上的验证尚未完成，[docs/contributing/open-items.md](docs/contributing/open-items.md#验收覆盖的缺口) 列着待办验收矩阵。
 - 从镜像会话发出的附件内联穿过隧道，单文件上限约 9 MB。更大的文件请放进远端工作区并用路径引用。远端用户发出的附件在镜像重放时被复制进本地附件库；若远端对象之后被回收，文件卡片仍显示名称与大小，而图片渲染成占位符。
 - 桌面应用里选中的非图片文件会变成 `@path` 引用而不是上传，所以镜像会话收到的是只有你本机才有的文件路径文本。插件会在本机文件系统上解析这样的引用并把文件本身转发过去；解析不到时（路径不存在、是目录、文件过大，或远端 agent 太旧不接受）它会报告出来，而不是发一个远端打不开的路径。`dsh web` 不受影响：在那里每个选中的文件都是直接上传。
 - 被转发的 dev server 端口发布在 `http://127.0.0.1:<port>/`；侧边栏浏览器的 iframe 策略（`X-Frame-Options`、混合内容）仍然适用，拒绝被嵌入的主机需要自己改响应头，或改用普通浏览器标签打开。本地端口与远端不同时，写死远端端口的绝对 URL 无法解析。
@@ -348,6 +350,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 - [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理
 - [配置键收敛为每个包一张字段表](docs/specs/2026-12-26-config-fields-table.md)——schema、默认值、数值范围与 `resolveConfig` 全部由每个包唯一的 `CONFIG_FIELDS` 表派生
+- [镜像会话的完整远端 worktree](docs/specs/2026-12-27-remote-worktree.md)——镜像会话的原生 Forge 面板整面板委托给远端原生控制器、草稿经镜像单飞物化、连接期启用官方套件且每显式连接周期最多一次有界重启，以及原生归档清理回执与证据边界
 
 ## 包结构
 

@@ -1,12 +1,12 @@
 /**
  * Refuse Git worktree operations for mirrored Sessions.
  *
- * rc5's worktree service is built on the local execution world: it prepares a
- * directory through a `node` child, streams Git stdout, and may fetch a remote
- * branch. A mirrored Session's checkout lives on another host, and silently
- * trying the local path either fails halfway or mutates the wrong filesystem.
- * This adapter makes the boundary explicit; full remote worktree support is a
- * separate capability.
+ * Native Forge panel calls for mirrored Sessions are routed to the owning host
+ * by `remote/forge-controller.ts`. This is only the local safety net: if a
+ * native or third-party caller still hands a mirrored Session to this local
+ * checkout service, stop before a local child or filesystem operation runs.
+ * Its error is not a product capability message and no normal routed path
+ * should reach it.
  *
  * @module dsh-waypoint/remote/worktree
  */
@@ -58,7 +58,7 @@ export function installMirroredWorktreeRefusal(ctx: Context, mirrors: SessionRou
 function refused(): LocalError {
   return new LocalError(
     'mirror/unsupported',
-    'Git worktrees are not supported for mirrored remote Sessions; run git worktree on the remote host or use its terminal',
-    { retryable: false, ui: { key: 'error.mirrorWorktreeUnsupported' } },
+    'a local worktree operation received a mirrored Session and was stopped before touching local files; route it through the remote Forge panel',
+    { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
   )
 }

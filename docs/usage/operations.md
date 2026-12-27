@@ -86,6 +86,8 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 
 **Auto-deploy** 决定这个插件可不可以安装或更新那台主机。关掉它就是把一台远端交给人工维护的受支持做法：它停掉"版本不同就自动重装"、"模型环境对账"，以及重连时的任何 provision。一台被阻断或人工维护的主机于是保留它自己的 agent 构建与自己的 provider。
 
+**Auto-deploy 也决定连接时是否代为确保官方 Forge 套件。** 这个开关读的是该主机生效的 `autoProvision`（主机记录覆盖全局）。开着时，每次连接在健康检查与 agent / 模型环境对账之后、报告已连接之前，插件会经远端 agent 询问并让原生 `pluginManager` 启用安装自带的官方可选套件 `@deepseek-ai/dsh-experimental-forge-bundle`；它不改写远端 profile 文件、不装包，只在原生明确回答 `restart-required` 且 `remoteStart` 自动拉起时，才用既有重启路径执行**每显式连接周期最多一次**的有界重启（同一周期内的自动重连不再重启；之后手动 **Connect** / Reconnect 是新周期）。`remoteStart: none` 不代为启动，只显示需手动重启的原因。确保失败不会使主机连接失败：普通镜像、文件与终端照常可用，只有镜像会话的 Forge 面板显示 `waypoint/forge-unavailable` 与可操作原因。关掉 **Auto-deploy** 后插件不调用 ensure、不写远端 manifest、不触发因 Forge 而起的重启，也不改变远端已经启用的官方套件；远端已启用并运行的 Forge 照常使用。没有新增配置键或主机卡开关；结果只活在本次连接内，启用的选择留在远端 profile（[protocol.md](../internals/protocol.md)、[configuration.md](configuration.md#23-部署provisioning)）。
+
 ### 远端 Node.js
 
 Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包一个运行时是那种应该由操作者刻意做出的变更，而一个被悄悄选定的版本正好是让两个运行时抢同一个命令的原因。缺失或过老的运行时会以 `exit 21`/`exit 22` 结束 provision，并给出一条点名它问过的 shell 与它找到的版本的消息。
@@ -175,6 +177,8 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 本地会话：原生的本地工作区文件与本地 PTY；
 - 镜像会话：工作区的文件、搜索、Git 由远端 agent 经既有 SSH 隧道提供；终端由远端 DSH 原生 `terminal-controller` 持有，agent 只做转发。远端没有提供原生终端服务（没有 `terminal.native` 能力）时，镜像终端操作被明确拒绝，不另开 SSH 连接，也不退回本地终端。
 
+**Forge 面板与 worktree 在镜像会话上同样由远端回答。** 装了带原生 Forge UI 的 DSH 客户端时，镜像会话的 Forge 面板的 Session 作用域方法由本地适配器整面板委托给拥有该会话的远端 DSH 原生 `forgePanel` 控制器，工作树建在远端、分支与目录在远端池内，阶段、阻塞、失败、重试、恢复和归档后的清理提示都是原生值。全局或 URL 寻址的 Forge 方法（如 PR 审阅列表、host readiness、扩展）留在本地原生实现；镜像会话在非 Git 工作区不会创建 worktree，原生面板只显示不适合的状态。**草稿页挂载 Forge 会提前物化：** 带 Forge UI 的客户端打开一个尚未发送提示的镜像草稿会话页时，原生面板挂载即订阅，插件因此会把该草稿物化成一个真实远端 Session（即使你还没发消息），此后远端侧栏可看见这个空会话；`follow`、立即发送的首条提示与工作树请求共用同一个单飞，最多创建一个远端 Session，本地 id 不变。Forge 当前不可用（未连接、远端未广告 `forge.panel`、本次连接的 ensure 未就绪）时不会创建远端 Session，也不会退回本地 worktree。原生 `worktree_enter` / `worktree_exit` 等模型工具与归档清理仍由远端 DSH 的官方套件执行；本地 `ctx.worktrees` 对镜像的拒绝只是防止误写本地锚点的安全网，不是功能开关。远端原生失败保留原码与原文；只有 waypoint 自身的故障（未连接、未启用/无能力、ensure 未就绪、传输失败、草稿物化失败）显示为 `waypoint/forge-unavailable` 并带可操作说明。
+
 安装脚本不为终端多加一行 profile：原生 `terminal-controller` 行继续提供该服务，插件按会话替换那个服务上的方法。这是 profile 本地的；`app.asar` 不被触碰。
 
 **Agent tools** 是同一个插件在模型那一侧的形状。**设置 → 远程开发 → Agent tools** 列出 13 个 `remote_*` 工具，每个分组一个开关——主机工具（6 个）、工作区工具（2 个）、会话工具（5 个），默认全开。关掉一个分组就是在该 profile 的下一次模型请求里整个省掉它。每个主机写工具在运行前都要一次审批。开关持久化到 `$DSH_HOME/waypoint/preferences.json`；丢掉那个文件会重新启用全部分组。
@@ -251,6 +255,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 镜像在 SSE 健康且轮询无失败时按 `max(5s, mirrorPollMs × 4)`（默认 6s）对账兜底，流结束/报错/gap 或轮询失败时回到 `mirrorPollMs`（默认 1.5s），连续失败逐次翻倍、上限 30s；每轮从本地已消费的位置（`from=lastSeq`）只读取增量、只追加连续的事件，并在一个冷的远端会话被完全追上时停下。一条新提示会重启它。日志里的一个空洞会作为记录写进会话，而不是被悄悄跳过（[session-events.md](../internals/session-events.md)）。
 - 长于 `mirrorMaxEvents` 的远端会话从可用尾部里第一个完整轮开始镜像；更早的历史留在远端会话里。提高这个上限可以往更早镜像，或者直接在那台远端主机上工作。
 - 归档一个镜像会话会先归档它的远端会话，**远端成功之后直接删除本地影子**，而不是把本地会话写进 DSH 的本地归档集合。删除影子会停止本地跟随，但不取消远端工作；门面 Agent 被反注册，Session 从本地 store 摘掉（发出 `session/disposed`）并从本地工作区会计中 detach，插件自有的会话产物也被删除。插件需要 agent **同时**广告 `session.archive` 与 `session.unarchive`；缺任一时**拒绝**归档（会话留在列表里），因为一个被归档却没有回头路的远端会话跑不了任何模型步骤。远端归档失败（包括主机断开）时影子保留、拒绝归档并给出一条 toast（"检查远端连接后重试"），会话仍可打开、可重试。
+- **归档镜像也会按远端原生规则清理工作树。** 远端官方 Forge 套件运行 `WorktreeReclamation`：对**本会话创建、不是 fork 继承、没有未提交改动、也没有仍引用它的活动会话**的池内已登记 worktree 执行 `git worktree remove`（不带 force，保留分支），默认 `retainOnArchive = false`。这意味着归档这类镜像会话会真正删除远端的干净自有工作树目录及其登记，里面的未提交改动随之消失；保留分支不等于保留工作树。脏、继承、仍被引用或远端设置了 `retainOnArchive` 的工作树被保留或失败。本地影子删除后，原生归档提示会按远端 id 查询清理回执（`scheduled` → 等待同一 `revision` 的终态），由原生钩子显示清除、保留或失败；映射只在本次连接/适配器存活期间保留。远端归档本身失败时影子不删、镜像不清理。
 - **侧栏没有本地取消归档可做；设置页工作区面板另走两条入口。** 插件只替换 `workspaceRegistry.archiveSession`，不安装 `unarchiveSession` 替换；影子从不进入本地归档集合，所以侧栏没有可取消的归档。在远端 DSH 取消归档后，下一趟同步会从远端快照为它新建一个影子；设置页 **Workspaces** 卡片里点正常行的 **Archive** 由 `archiveWorkspaceSession` 远端归档后删除影子，点已归档行的 **Unarchive** 由 `unarchiveArchivedSession` 远端取消归档后重建影子（见上文）。
 - 草稿（还没发过第一条提示、没有远端会话的 pending blank）归档时只本地删除，不调用远端。远端归档集合中的会话不镜像；同步观察到影子对应的远端会话被归档或从列表消失，就删除该影子。没有"远端已归档"的提示或警告。
 - 镜像会话的 `/` 菜单与命令执行由它的主机作答，前提是 agent 广告 `session.catalog` / `session.command`；`mirrorRemoteCatalog: false` 把菜单留给这台机器。
@@ -317,6 +322,9 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
 | 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。告警按路径记录；把那个目录作为工作区打开一次（表里随即点名它的主机）再试。判定规则在 `mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释里。 |
+| 镜像会话的 Forge 面板不可用，提示 `waypoint/forge-unavailable` | 远端主机未连接；远端 DSH 没为镜像提供 Forge 桥（没有 `forge.panel` 能力）；本次连接在 `autoProvision` 开启时 ensure 未就绪（套件缺失、不兼容、原生失败、服务未运行或需要重启）；或草稿物化、传输失败 | 看提示里的原生原因后重新连接。若远端未启用官方 Forge 套件：在远端 DSH 的 Plugins 启用 `@deepseek-ai/dsh-experimental-forge-bundle` 并重启远端 DSH，或为本主机开启 **Auto-deploy** 后重连；`remoteStart: none` 或本连接周期已用掉唯一一次自动重启时需手动重启远端。未开启 **Auto-deploy** 时插件不会替你写远端 profile；原生业务失败（分支已存在、名称非法、恢复失败等）保留 `forgePanel/*` 原码，不显示此码 |
+| 连接时远端 DSH 自动重启了一次，或重启后仍不可用 | 开启 **Auto-deploy** 的连接在原生插件管理器报告 `restart-required` 时会执行一次有界重启；每个显式连接周期至多一次，`remoteStart: none` 不代为重启 | 重启后仍不可用或同一周期的自动重连再次遇到 `restart-required` 时，按提示手动重启远端 DSH 或重新连接（新周期再授权一次）。普通镜像与终端不受影响；`waypoint-agent` 的部署方式见「远端状态」日志 |
+| 归档镜像后远端工作树目录被删除，或原生提示保留/失败 | 远端官方 Forge 套件的原生清理按规则处理：干净、自有、无人引用且未设置保留的工作树会被真实 `git worktree remove`（保留分支）；有未提交改动、fork 继承、仍被引用、`retainOnArchive` 或清理失败时保留/失败 | 这是原生行为，不是本地假删除；归档前确认工作树里没有要保留的未提交改动。原生归档提示给出实际清除、保留或失败原因；远端归档失败时本地影子保留 |
 
 ### 日志位置
 
@@ -324,6 +332,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 远端 systemd：`journalctl --user -u dsh-waypoint-agent -f`。
 - 远端 nohup：`$DSH_HOME/waypoint-agent/web.log`。
 - 本地主机注册表：`$DSH_HOME/waypoint/hosts.json`（含令牌；不要粘贴）。
+- Forge 面板与 worktree：本地不保存状态；面板状态、工作树清单与清理结论都在远端 DSH 原生 `forgePanel` / `worktrees`。本地进程内只有当前连接周期的 ensure 结果与一次性自动重启记账，以及归档确认后至主机断开或适配器停用前的延迟清理回执路由；二者都不落盘。远端官方套装的选择由远端 DSH 的原生 `pluginManager` 保存在远端 profile 中，waypoint 只在主机生效的 `autoProvision` 为真时于每次连接协调。
 - 本地镜像绑定：`$DSH_HOME/waypoint/mirrors.json`（当前 `MIRROR_VERSION=3`，只保存 `version`、`workspaces`、`testHidden`：工作区绑定与测试可见性，不含会话 id、会话进度或重放表）。会话映射与重放表只活在内存，重启或恢复后从远端快照重新 seed 新本地 id。版本与当前构建不同的记录在启动时被原样移入 `$DSH_HOME/waypoint/discarded/<时间>-<后缀>/`，此后不再被插件读回；其旧本地投影在本机清理，原生本地工作区与远端会话不动。损坏的记录不会被移走，而是保留原文件并暂停镜像直到人工处理（见[本地状态归属](../internals/local-state-ownership.md)）。
 - 本地 agent 工具开关：`$DSH_HOME/waypoint/preferences.json`。
 - 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。

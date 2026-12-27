@@ -148,6 +148,8 @@
 
 第四种是最微妙的一条：用户在一台**本地**工作区里新建会话，后来该工作区的 cwd 落进了某个镜像锚点。这条路径既不能简单拒绝（用户已经开始打字了），也不能不管（那些字会跑在错误的机器上）。所以它在 `agent/pre-step` 阶段被提升：网关把已产生的用户消息一并交给远端，远端会话从这些消息开始。提升是一次性的，`#promoteNativeDraft` 的注释解释了这个对象为什么必须按引用持有——提升过程中任何一次 `await` 之后，都必须重新检查它是否仍然有效，否则会提升出一个已被别的路径关掉的会话。
 
+**带原生 Forge UI 的客户端打开镜像草稿的会话页时也会触发物化。** 本地原生 Forge 在草稿页挂载即订阅 `forgePanel.follow`，而镜像会话的 Forge 面板整面板委托给远端原生控制器。适配器在发出任何 Session 作用域的 Forge 调用前，先经 `RemoteMirrorService.remoteSessionForForgePanel`（`packages/local-plugin/src/mirror/service.ts`）进入同一个 `materializeBlank` 单飞：面板 `follow`、用户立即发送的首条提示、其他 Forge 调用与 `requestWorktree` 都加入同一个 pending 的物化承诺，最多创建一个远端 Session；本地 id 保持不变，物化完成后 `mirrorFor(localId)` 指向新的远端 id，后续调用重新读映射而不缓存旧 id。只有当前连接能提供 Forge 时才启动物化——`autoProvision` 生效值为真时要求本次连接的 ensure 结果是 `ready`，为假时要求健康能力 `forge.panel` 已广告且实际调用可用；缺能力、ensure 未就绪或未连接时抛 `waypoint/forge-unavailable`（`details.reason` 分别是 `capability-missing` / `ensure-not-ready` / `not-connected`），不创建远端 Session，也不把调用交给本地占位锚点。物化失败保留原文原因（`materialize-failed`），不写任何本地 `plugin:client-ui-forge` 或 `plugin:worktree` 记录；已创建但本地挂载失败的远端空 Session 按上文既有规则留给后续同步收养。草稿被归档时仍走 `pending.abandoned` 的既有放弃路径，不清理远端 worktree。这是批准的取舍：**未发送提示的约束不适用于打开带 Forge 的草稿页**，此后远端侧栏可看见这个空 Session；打开不带 Forge UI 的会话仍不会创建任何远端会话。原生本地草稿（在本地工作区建好、cwd 后来落进锚点、等待由 `#promoteNativeDraft` 提升者）不是 `PendingBlankSession`，不因 cwd 相同而冒充镜像草稿，也不在远端物化；提升成镜像后才有新本地 id 的 Forge 委托。
+
 ### 建会话是四步，第四步就是“可见”
 
 本地 `Session` 的构造是四步：`sessionData.create`（写头与存储句柄）→ `Session.fromData`（表面重放 + `mode` 要求的标记）→ `sessions.enter`（进入 store，拿到 detach disposer）→ `sessions.announce`（发出 `session/created`）。四步都在 `#createSession`（`packages/local-plugin/src/mirror/service.ts`）里，因为两条路径（草稿与 seed）都走它。
@@ -170,6 +172,7 @@
 | `/` 菜单 | 按预设 + 远端根目录寻址，且**不创建**远端会话 | 按远端会话 id 寻址 |
 | 命令执行 | 先实体化，因为 `command/run` 要进远端日志 | 直接执行 |
 | fork | 委托给原装实现，得到一个"缺完成轮次"的拒绝 | 翻译边界后转发 |
+| Forge 面板挂载（仅带 Forge UI 的客户端） | 首个 Session 作用域 Forge 调用触发同一条 `materializeBlank` 单飞，本地 id 不变；Forge 不可用时不创建 | 整面板直接委托给所属主机的原生 `forgePanel`；工作树与清理状态由远端回答 |
 
 判据是"远端有没有对象"，不是"用户见过多少条消息"：一条草稿在发出第一条提示之后就不再是草稿，即使那一次提示失败——`#materializeBlankOnce` 一旦创建成功，会话就是实体化的，重试走的是普通转发路径。
 
@@ -284,6 +287,12 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 - **归档**：`archiveRemoteFor` 先调远端 `archiveSession`；只有远端接受之后才调 `#deleteShadow` 删除影子。这是刻意反过来的一步，因为删除影子正是让镜像无法重试、也从此看不见的动作：先删再转发，一次失败的远端归档就留下了一个"这里已经没了、那边还活着还在跑"的会话——和这一步要消除的分叉一模一样，只是换了个方向。让远端先决定，失败就只是"行还在、还能打开"，而那是事实。
 - **侧栏没有"取消归档"分支。** 插件不替换 `unarchiveSession`；影子没有本地归档状态，侧栏的取消归档只服务普通本地会话。取消归档在远端 DSH UI 或设置页的 **Unarchive** 按钮完成：前者等下一趟同步新建影子，后者由 `unarchiveArchivedSession` 立即调 `ensureRemoteSession` 重建影子（§6）。
+
+### 归档清理：远端原生删除与本地影子的延迟回执
+
+有官方 Forge 套件的远端 DSH 自己在归档时运行原生 `WorktreeReclamation`：对**本 Session 创建、未被 fork 继承、干净、没有仍有引用的活动 Session** 的池内已登记工作树执行原生 `git worktree remove`（不带 force，保留分支），广播 `worktree/cleanup` 的 `scheduled` / `retained` / `removed` / `failed`。默认 `retainOnArchive = false`，所以归档镜像确实会删除远端干净自有工作树的目录及登记，未提交改动随之消失；脏、继承、仍被引用或设置为保留的工作树被保留或失败。waypoint 沿用原生全部条件与原生原因，不另设删除策略。
+
+**本地影子删除后，原生清理反馈还必须到达浏览器。** 原生 Forge 客户端在归档后调用 `ctx.remote.forgePanel.worktreeCleanup(localSessionId, null)`，若答 `scheduled` 再带同一 `revision` 等待终态，并由原生提示（`workspace/archive-notice` 一类钩子）报告。此时本地会话行与影子已删除，`mirrorFor(localId)` 不再命中，所以镜像服务在远端归档确认成功、准备 `#deleteShadow` 之前，把 `{ localSessionId → hostId, remoteSessionId }` 写进内存的归档回执映射（`#forgeArchiveReceipts`，`forgeArchiveReceipt`）；适配器 `RemoteForgePanels` 对 `worktreeCleanup` 先查活动镜像，未命中时只查这张回执映射，并把请求连同**远端** id 与 `revision` 发给所属主机。原生回答（含 `null`、`scheduled` 与后续等待）原样返回，适配器不轮询本地目录、不猜清理时机、也不按影子是否存在决定能否转发。回执只服务 `worktreeCleanup` 这一个方法；主机断开（`dsh-waypoint/host-disconnected`）或适配器停用时清空对应条目，不写日志、不发远端、不持久化。传输失败时本地回 `waypoint/forge-unavailable`（`transport-failed` 或 `not-connected`），原生提示可见失败或保留原因，不能静默当成功；远端归档本身失败时仍保留本地影子并拒绝。这套清理回执与原生提示目前只有单元层证据，真实 rc5 主机的归档清理实况尚未验证（[open-items.md](../contributing/open-items.md#验收覆盖的缺口)）。
 
 ### 失败必须说出来，而不是安静地留着那一行
 

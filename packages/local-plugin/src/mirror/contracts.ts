@@ -159,6 +159,12 @@ export interface SessionRoutingPort {
   runtimeForLocalSession(localSessionId: string): MirrorRuntime | undefined
   /** The remote Session id behind a mirror, creating it when the mirror is still a draft. */
   remoteSessionForCommand(localSessionId: string): Promise<string>
+  /**
+   * The remote Session id behind a mirror, creating a draft through the same
+   * single-flight as its first prompt. Only Forge calls enter here; a client
+   * that merely opens a Session without Forge never creates anything.
+   */
+  remoteSessionForForgePanel(localSessionId: string): Promise<string>
   /** The remote composition a mirrored Session's catalogs answer from. */
   catalogAddressFor(localSessionId: string): CatalogAddress | undefined
   /**
