@@ -91,7 +91,7 @@
 | `workspace/archiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机；它只替换 `workspaceRegistry.archiveSession` 一个方法，远端归档成功后由镜像服务删除本地影子（不写 DSH 本地归档集合）。只向同时广告 `session.archive` 与 `session.unarchive` 的主机转发，缺任一能力时拒绝（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/unarchiveSession` | 不替换、不转发 | 影子从不进入 DSH 的本地归档集合，所以没有本地取消归档；取消归档只在远端 DSH UI 发生，下一次同步从远端快照新建影子（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，它安装的替换最终调到 `service.ts` 的 `#forwardSelection`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
-| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像**转发**给宿主（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset` → `forwardPreset`），**草稿**仍走原装实现。它经历过两个错答案：先是 `delegate`，会让原装方法往远端拥有的日志里写一条 `agent-preset/selected`；再是「一律拒绝」，理由是「DSH 自己的注册表按本进程的看法判 `agent-preset/locked`，而镜像『是否已开始』是远端日志的重放，两者可能不一致」——那个陷阱是真的，但正确解法不是守得更严，而是不猜：把判断交给宿主，它的拒绝原样回到界面；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态 |
+| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像**转发**给宿主（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset` → `forwardPreset`），**草稿**仍走原装实现。它经历过两个错答案：先是 `delegate`，会让原装方法往远端拥有的日志里写一条 `agent-preset/selected`；再是「一律拒绝」，理由是「DSH 自己的注册表按本进程的看法判 `agent-preset/locked`，而镜像『是否已开始』是远端日志的重放，两者可能不一致」——那个陷阱是真的，但正确解法不是守得更严，而是不猜：把判断交给宿主，它的拒绝原样回到界面；`dynamicCordisRunner`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`sessionReferenceResolver` 整体 `delegate` 的同时，`remoteExportCandidates` 由 `packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredSessionReferences` 在实例上改写，把镜像的候选读取转发给拥有该会话的宿主（能力 `session.references`），本地会话照旧走原装实现 |
 
 ### `selectModel` 为什么必须转发
 
@@ -240,6 +240,8 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 - 一条解析到那台主机上某个镜像工作区的引用，或落在本会话自己锚点根之内的引用（`#isRemoteMenuPath`），来自远端菜单，被当作文本留下——**绝不** stat、绝不拒绝，因为只有远端能打开它。
 - 其它一切都是这台机器的文件：本地读出来，经与选中附件相同的通道作为 `file` 部件转发。
+
+同一节的所有权规则还适用于 **`@` 会话提及候选**。rc5 的 `sessionReferenceResolver.remoteExportCandidates` 列出的是*本机*会话索引；镜像会话在本机只有带本地 `session-<uuid>` id 的影子，选中后会编成 `@[label](dsh-session:<本地 id>)` 并作为普通提示文本到达远端，而远端 pre-step 读不到这个只在本地存在的源会话，那一轮就失败。`installMirroredSessionReferences`（`packages/local-plugin/src/remote/namespaces.ts`）因此只对镜像改写这个方法：普通本地会话与没有 Agent id 的调用照旧 delegate；镜像经 `RemoteHostsService.agentFor(hostId).sessionReferenceCandidates(remoteSessionId, query, signal)` → `POST /session-reference-candidates`（能力 `session.references`）询问拥有该会话的宿主机，候选与规范 `mention` 原样返回，不做任何翻译。草稿镜像（`remoteSessionId === ''`）、宿主未广告该能力、`hosts` 端口缺失或远端读取失败，一律回答空候选列表——**绝不回退到本地影子候选**。远端路由只用活的 `ctx.agents.get(sessionId)` 取 Agent，不调用 `sessionController.resolveAgent`，所以打开 `@` 菜单不会 resume 冷会话；冷/未知会话与未组合 `sessionReferenceResolver` 的 profile 都回答空列表，解析器抛错则答 `session/references-unavailable`（409）。
 
 为什么所有权必须压过拼写：输入框对两台机器印**同一套** `@` 语法，而在 POSIX 客户端上两种拼写**完全相同**——`/data/home/u/proj/README.md` 既是一条像样的本地路径，也是一条真实的远端路径。形状本身因此分不出它们，这就是为什么更早的规则（"这条文件系统放得下的路径就改写"）让一条远端提及在 Linux 与 macOS 上无法转发——而 Linux 与 macOS 恰恰是这个功能存在的理由。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释记录了同一套归属判断在文件面板一侧的完整规则。
 
@@ -428,6 +430,16 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 **为什么服务侧与客户端两侧都要有，而不是只留一侧**：只留服务侧，`sessionLogDownload.download` 会在本地读一个不存在的日志；只留客户端侧，任何绕过 UI 的调用者（脚本、另一个插件、一个后续版本的新入口）都会成功。两侧都有，且两侧的拒绝文案指向同一处，才是完整的。反馈不再属于这一节：它的写现在转发给宿主，所以对话框和裸 `/feedback` 在镜像上照常工作。
 
+### 会话引用（`@[label](dsh-session:…)`）的候选
+
+rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 返回的候选带**远端**会话 id 与规范 mention。镜像的 `@` 菜单不能使用本地会话索引：本地影子会话的 id（`session-<uuid>`）在远端不存在，所以本地适配器 `installMirroredSessionReferences`（`packages/local-plugin/src/remote/namespaces.ts`）在镜像分支：
+
+- 已实体化且主机广告 `session.references` → 经 remote-agent 的 `POST /session-reference-candidates` 远端路由取候选并原样透传；
+- 草稿（无远端 sessionId）、旧 agent 没有该能力、或远端调用失败 → 返回空候选并记 debug 日志，**绝不回退本地候选**；
+- 非镜像会话原样委托本地 resolver。
+
+远端路由只用 `ctx.agents.get(sessionId)` 找**活的** Agent：冷会话不会被 resume（打开 `@` 菜单不该有副作用），因此冷镜像返回空候选；上游如果将来允许冷候选（例如只读会话索引），需要同步调整这里。远端不组合 resolver 时不广告该能力。
+
 ### 这一节怎么被验证
 
 `/` 菜单链路的每一环都有一个便宜层的检查，但它们各自只证明自己那一半：
@@ -440,6 +452,14 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 | 验收（真主机 + 真浏览器） | 在镜像会话的输入框里敲 `/`，菜单里出现**只有远端才有**的命令 | `session-slash-menu` |
 
 最后一格是这一节唯一不能由前几格替代的：前三格都从路由或服务实例进去，而「用户敲 `/` 时看到的那个菜单」是浏览器里的一次渲染。它们分开失败，所以也分开断言。
+
+#### mirror 的 `/permission` 目录仍然来自本地 Host
+
+`/permission` 的**当前值**来自会话级 `permissions` 投影：`installProjectionOverlay`（`packages/local-plugin/src/remote/projection-bridge.ts`）为镜像会话把 `plan`、`permissions`、`timeline` 换成远端 Host 的权威值，所以输入框里的权限标记与远端一致。**可选预设列表**仍是另一回事：rc5 的 `permissionPresets.catalog()` 是一个**进程级、不带 Session 参数**的 Remote 方法（`dsh-permission-presets/src/index.ts`），客户端 `PermissionCatalogDirectory` 是整个浏览器进程共享的一份（`dsh-client-ui-permission-presets/src/client/catalog.ts`），而它的实例是一个局部 `const`（`index.ts`），没有公开的服务槽可供插件按镜像 Session 替换。因此：
+
+- 镜像会话的权限下拉仍列出**本地 Host** 的预设；远端若配置了本地没有的自定义预设，它不会出现在列表里。
+- 带参的 `/permission <name>` 仍按 §9 转发到远端（`commands.execute`），远端会用自己的预设表执行或拒绝；拒绝的文案列出远端可用的名单。
+- 解决要等 rc5 上游提供按会话寻址的权限目录（或客户端按会话刷新的目录 API），插件不 monkeypatch 客户端私有目录。登记在 [open-items.md](../contributing/open-items.md) 的待办表。
 
 ## 10. 分类表没有覆盖的缺口
 

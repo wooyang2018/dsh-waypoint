@@ -32,6 +32,7 @@ import { installMirroredWorktreeRefusal } from './remote/worktree.ts'
 import { installRemoteSessionQueue } from './remote/session-queue.ts'
 import { installHttpGuard } from './remote/http-guard.ts'
 import { installProjectionOverlay } from './remote/projection-bridge.ts'
+import { installMirrorTimelineStorageGate } from './remote/timeline-storage-guard.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import {
   installMirroredApprovalPolicy,
@@ -318,6 +319,17 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       'dsh-waypoint: mirrored projection overlay',
     )
   })
+  // A local `dsh-timeline` composition must not act for a mirrored Session: its
+  // report/reminder timers and record appends ask `timeline.available(session)`,
+  // which is answered false for a mirror so the real Timeline stays on the
+  // owning host. Installed through the same instance-method mechanism as the
+  // other adapters; a profile without Timeline is a no-op.
+  ctx.inject(['timeline'], child => {
+    child.effect(
+      () => installMirrorTimelineStorageGate(child, mirrors),
+      'dsh-waypoint: mirrored Timeline storage gate',
+    )
+  })
   ctx.inject(['tools'], child => {
     // The tool registry has no per-registration step-time condition, so visibility
     // is re-applied on demand instead of being read by the registry on each model
@@ -345,11 +357,6 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     // refuses the switch instead of appending a node the host never wrote. A draft
     // keeps the stock method: its preset is consumed by `createSession`.
     ['agentPresets', installMirroredAgentPreset, 'agent-preset refusal'],
-    // rc5's session references (`@[label](dsh-session:…)`) are resolved from
-    // the local Session index, where a mirrored Session's own candidates are
-    // local shadows whose ids mean nothing on the owning host. Return no local
-    // candidates for a mirror until the remote resolver route exists.
-    ['sessionReferenceResolver', installMirroredSessionReferences, 'session reference candidates'],
     ['sessionController', installMirroredSessionFork, 'fork forwarding'],
     // A second pass over the same service is deliberate: each installer replaces
     // its own methods, and `replaceMethods` restores exactly what it took, so two
@@ -373,6 +380,18 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       child.effect(() => install(child, mirrors), `dsh-waypoint: mirrored Session ${what}`)
     })
   }
+  // rc5's session references (`@[label](dsh-session:…)`) are resolved from the
+  // local Session index, where a mirrored Session's own candidates are local
+  // shadows whose ids mean nothing on the owning host. A materialized mirror
+  // asks its host's agent for the remote candidates instead (capability
+  // `session.references`); a draft, an older agent, or an unavailable host
+  // answers with no candidates rather than leaking local shadow ids.
+  ctx.inject(['sessionReferenceResolver'], child => {
+    child.effect(
+      () => installMirroredSessionReferences(child, mirrors, service),
+      'dsh-waypoint: mirrored Session session reference candidates',
+    )
+  })
   // The rc5 worktree service prepares directories with a local `node` child and
   // streams Git stdout; that chain has no remote counterpart yet. Refuse the
   // operation explicitly instead of failing halfway against the local anchor.

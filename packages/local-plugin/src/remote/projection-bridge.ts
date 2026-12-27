@@ -413,6 +413,8 @@ export interface ControllerProjectionLike {
   control(signal: AbortSignal): AsyncIterable<Record<string, unknown>>
   projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<Record<string, unknown> | null>
   follow?(request: { readonly address?: unknown }, signal: AbortSignal): AsyncIterable<Record<string, unknown>>
+  list?(request: { readonly cursor?: string }, signal: AbortSignal): Promise<Record<string, unknown>>
+  search?(request: { readonly query: string }, signal: AbortSignal): Promise<Record<string, unknown>>
 }
 
 /** Context slice read by the overlay installer. */
@@ -428,7 +430,54 @@ function isControllerProjectionLike(value: unknown): value is ControllerProjecti
   if (!isRecord(value)) return false
   if (typeof value['control'] !== 'function' || typeof value['projections'] !== 'function') return false
   const follow = value['follow']
-  return follow === undefined || typeof follow === 'function'
+  const list = value['list']
+  const search = value['search']
+  return (follow === undefined || typeof follow === 'function')
+    && (list === undefined || typeof list === 'function')
+    && (search === undefined || typeof search === 'function')
+}
+
+/**
+ * Strip overlay keys from the projection hints of one Session-list summary
+ * item. A list row seeds the client's projection store before the Session is
+ * opened, and the local fold of a mirror would seed stale values for the keys
+ * the remote owns. Removing those keys lets the opened Session's baseline and
+ * frames supply the remote values without an extra per-row round trip at list
+ * cadence. Non-mirror items and items without hints are returned as they are,
+ * and a hint with no overlay keys left keeps its original object.
+ */
+export function stripOverlayFromSummaryItem(
+  item: Record<string, unknown>,
+  isMirrored: (sessionId: string) => boolean,
+): Record<string, unknown> {
+  const id = item['sessionId']
+  if (typeof id !== 'string' || !isMirrored(id)) return item
+  const hints = item['projections']
+  if (!isRecord(hints) || !isRecord(hints['values'])) return item
+  const values = hints['values']
+  const keys = Object.keys(values)
+  const kept = keys.filter(key => !isOverlayKey(key))
+  if (kept.length === keys.length) return item
+  const nextValues: Record<string, unknown> = {}
+  for (const key of kept) nextValues[key] = values[key]
+  return { ...item, projections: { ...hints, values: nextValues } }
+}
+
+/** Apply the summary overlay stripping to every item of a list/search value. */
+export function stripOverlayFromListValue(
+  value: Record<string, unknown>,
+  isMirrored: (sessionId: string) => boolean,
+): Record<string, unknown> {
+  const items = value['items']
+  if (!Array.isArray(items)) return value
+  let changed = false
+  const out = items.map((item) => {
+    if (!isRecord(item)) return item
+    const stripped = stripOverlayFromSummaryItem(item, isMirrored)
+    if (stripped !== item) changed = true
+    return stripped
+  })
+  return changed ? { ...value, items: out } : value
 }
 
 /** Local Session store slice used for the synthetic frame watermark. */
@@ -503,6 +552,26 @@ export function installProjectionOverlay(
       if (overlay === undefined) return local
       return { ...local, values: applyOverlay(local['values'], overlay) }
     },
+  }
+  if (typeof controller.list === 'function') {
+    const originalList = controller.list.bind(controller)
+    replacements['list'] = async (
+      request: { readonly cursor?: string },
+      signal: AbortSignal,
+    ): Promise<Record<string, unknown>> => {
+      const value = await originalList(request, signal)
+      return isRecord(value) ? stripOverlayFromListValue(value, isMirrored) : value
+    }
+  }
+  if (typeof controller.search === 'function') {
+    const originalSearch = controller.search.bind(controller)
+    replacements['search'] = async (
+      request: { readonly query: string },
+      signal: AbortSignal,
+    ): Promise<Record<string, unknown>> => {
+      const value = await originalSearch(request, signal)
+      return isRecord(value) ? stripOverlayFromListValue(value, isMirrored) : value
+    }
   }
   if (typeof controller.follow === 'function') {
     const originalFollow = controller.follow.bind(controller)

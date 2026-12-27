@@ -55,8 +55,16 @@ import { FS_METHOD_SIGNATURES, REQUIRED_FS_METHODS } from './patch-contract.ts'
 /** Opcode prefix identifying a target this adapter minted. */
 const REMOTE_TARGET_PREFIX = 'wp-remote:'
 
-/** Largest single file this adapter will assemble from paged reads. */
-const MAX_ASSEMBLED_BYTES = 32 * 1024 * 1024
+/**
+ * Largest single file this adapter will assemble from paged reads.
+ *
+ * Matches rc5's default ttachments.imageLimits.maxImageBytes (50 MiB): the
+ * /api/file media route reads images through ctx.fs.readBytes with that
+ * bound, so a smaller assembly ceiling here would refuse a file the stock Host
+ * accepts. The value stays a memory bound for one-shot string/base64
+ * assembly, not an authorization limit.
+ */
+const MAX_ASSEMBLED_BYTES = 50 * 1024 * 1024
 
 /**
  * How many unmappable paths one install remembers having warned about.

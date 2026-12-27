@@ -10,6 +10,11 @@
  * after an `await`, because the click's activation is gone by then and the
  * browser refuses the tab silently. So every case below either proves the claim
  * happened before the publish, or proves the path needs no window at all.
+ *
+ * rc5 puts `target="_blank" rel="noopener noreferrer"` on every HTTP(S)
+ * Markdown link and still delivers an unmodified click by its default: the
+ * sidebar browser when that tab type exists and carries the Session, a window
+ * otherwise. Only a held modifier is an own-tab request; `target` is not.
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -300,6 +305,16 @@ function harness(options: {
   }
 }
 
+type ModifierName = 'ctrl' | 'meta' | 'shift' | 'alt'
+
+/** Each modifier rc5 `MarkdownAnchor` leaves to the browser's new-tab gesture. */
+const MODIFIER_KEYS: Readonly<Record<ModifierName, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>> = {
+  ctrl: 'ctrlKey',
+  meta: 'metaKey',
+  shift: 'shiftKey',
+  alt: 'altKey',
+}
+
 /** A synthetic click on one anchor, recording whether it was suppressed. */
 function click(href: string, modifiers: {
   readonly ctrlKey?: boolean
@@ -308,8 +323,14 @@ function click(href: string, modifiers: {
   readonly altKey?: boolean
   /** An anchor attribute such as `target="_blank"`, as rc5 Markdown anchors carry it. */
   readonly target?: string
+  /** The companion `rel="noopener noreferrer"` rc5 writes beside `target="_blank"`. */
+  readonly rel?: string
 } = {}) {
-  const anchor = new StubElement({ href, ...modifiers.target === undefined ? {} : { target: modifiers.target } })
+  const anchor = new StubElement({
+    href,
+    ...modifiers.target === undefined ? {} : { target: modifiers.target },
+    ...modifiers.rel === undefined ? {} : { rel: modifiers.rel },
+  })
   let prevented = false
   let stopped = false
   const event = {
@@ -476,25 +497,155 @@ describe('a loopback click in a mirrored Session', () => {
     assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for it')
   })
 
-  it('keeps target=_blank as a request for its own tab rather than the sidebar', async () => {
-    // rc5 HTTP(S) Markdown anchors always carry target="_blank". Treating that
-    // as an own-tab request is the existing, accepted behaviour
-    // (`link-forward-click` expects a popup), so a plain click on such an
-    // anchor claims and steers its own window even when the sidebar could take
-    // it. Whether it should instead honour rc5 linkOpening='new-tab' /
-    // target="_blank" is a product decision, not changed here.
+  it('delivers a plain click on an rc5 target=_blank anchor to the sidebar browser tab', async () => {
+    // rc5 HTTP(S) Markdown anchors always carry target="_blank"
+    // rel="noopener noreferrer", but an unmodified click still follows the
+    // default link-opening mode. The plugin mirrors that default: a registered
+    // browser type on a sidebar carrying this Session gets the rewritten URL
+    // and no placeholder window is claimed.
     const h = harness({ sidebar: true, browserTab: true })
     await h.settle()
-    const { event, prevented } = click('http://localhost:5173/app', { target: '_blank' })
+    const { event, prevented, stopped } = click('http://localhost:5173/app', {
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    })
+    h.fire(event)
+    await h.settle()
+    assert.equal(prevented(), true)
+    assert.equal(stopped(), true)
+    assert.deepEqual(steps(h), [
+      'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+    ])
+    assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no placeholder window is claimed')
+    assert.equal(h.windows.length, 0, 'the default delivery opens no new window')
+  })
+
+  it('falls back to the claimed window for a target=_blank plain click when no browser type exists', async () => {
+    // A Web profile keeps the sidebar column but has no `browser` tab type, so
+    // `openTab` throws. The placeholder claimed before the publish is the
+    // carrier that still delivers the rewritten address.
+    const h = harness({ sidebar: true, openTabThrows: true })
+    await h.settle()
+    const { event, prevented } = click('http://localhost:5173/app', { target: '_blank', rel: 'noopener noreferrer' })
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), true)
     assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+      'window.replace:http://127.0.0.1:5173/app',
+    ], 'the placeholder window takes the address the sidebar refused')
+    assert.equal(h.windows.length, 1)
+    assert.equal(h.windows[0]!.opener, null)
+  })
+
+  it('claims the window for a target=_blank plain click when there is no sidebar at all', async () => {
+    const h = harness()
+    await h.settle()
+    h.fire(click('http://localhost:5173/app', { target: '_blank', rel: 'noopener noreferrer' }).event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
       'window.replace:http://127.0.0.1:5173/app',
     ])
-    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for a _blank anchor')
+  })
+
+  for (const modifier of Object.keys(MODIFIER_KEYS) as ModifierName[]) {
+    for (const target of [undefined, '_blank'] as const) {
+      it(`${modifier}-click ${target === '_blank' ? 'on a target=_blank anchor' : 'without a target'} gets its own tab, not the sidebar`, async () => {
+        // The modifier is what rc5 leaves to the native new-window gesture; the
+        // sidebar cannot honour "not this page", so the claimed window carries
+        // the rewritten address even though a browser tab type is registered.
+        const h = harness({ sidebar: true, browserTab: true })
+        await h.settle()
+        const { event, prevented } = click('http://localhost:5173/app', {
+          [MODIFIER_KEYS[modifier]]: true,
+          ...target === undefined ? {} : { target, rel: 'noopener noreferrer' },
+        })
+        h.fire(event)
+        await h.settle()
+        assert.equal(prevented(), true)
+        assert.deepEqual(steps(h), [
+          'window.open:',
+          'publish:host-1:5173',
+          'window.replace:http://127.0.0.1:5173/app',
+        ])
+        assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for it')
+      })
+    }
+  }
+
+  for (const modifier of Object.keys(MODIFIER_KEYS) as ModifierName[]) {
+    it(`${modifier}-click on a target=_blank anchor reaches the external browser in the desktop shell`, async () => {
+      // In the shell every window claim is refused. A modifier still asks for
+      // its own tab, so the sidebar is skipped and the shell's navigation
+      // fallback hands the rewritten address to the external browser.
+      const h = harness({ sidebar: true, browserTab: true, desktop: true, blockWindows: true })
+      await h.settle()
+      h.fire(click('http://localhost:5173/app', {
+        [MODIFIER_KEYS[modifier]]: true,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      }).event)
+      await h.settle()
+      assert.deepEqual(steps(h), [
+        'window.open:',
+        'publish:host-1:5173',
+        'navigate:http://127.0.0.1:5173/app',
+      ])
+      assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'no sidebar tab for a modifier')
+    })
+  }
+
+  it('falls back to the claimed window for a target=_blank plain click when the Session left the sidebar', async () => {
+    // No registered browser type means the click claimed a placeholder. When
+    // the sidebar carries another Session by the time the port is bound,
+    // `openTab` is not called and the placeholder takes the rewritten URL.
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const h = harness({ sidebar: true, publishGate: gate })
+    try {
+      const { event } = click('http://localhost:5173/app', { target: '_blank', rel: 'noopener noreferrer' })
+      h.fire(event)
+      await h.settle()
+      assert.ok(h.calls.some(call => call.startsWith('publish:host-1:5173')))
+      h.setSessionId('another-session')
+      release?.()
+      await h.settle()
+      assert.deepEqual(steps(h), [
+        'window.open:',
+        'publish:host-1:5173',
+        'window.replace:http://127.0.0.1:5173/app',
+      ], 'the stale click never opens in the new Session sidebar')
+    } finally {
+      release?.()
+    }
+  })
+
+  it('reaches the external browser for a target=_blank plain click when the Session left the desktop sidebar', async () => {
+    // Inside the desktop shell a registered type means no placeholder was
+    // claimed; a changed mounted Session leaves the shell handoff as the only
+    // carrier, never the sidebar of the Session now on screen.
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const h = harness({ sidebar: true, browserTab: true, desktop: true, publishGate: gate })
+    try {
+      h.fire(click('http://localhost:5173/app', { target: '_blank', rel: 'noopener noreferrer' }).event)
+      await h.settle()
+      assert.ok(h.calls.some(call => call.startsWith('publish:host-1:5173')))
+      h.setSessionId('another-session')
+      release?.()
+      await h.settle()
+      assert.deepEqual(steps(h), [
+        'publish:host-1:5173',
+        'navigate:http://127.0.0.1:5173/app',
+      ], 'no placeholder was claimed and no stale sidebar tab was opened')
+    } finally {
+      release?.()
+    }
   })
 })
 
@@ -652,21 +803,23 @@ describe('a refused claim inside the desktop shell', () => {
     ], 'a sidebar that can take the address is better than leaving the app')
   })
 
-  it('hands a target=_blank Markdown link to the external browser, not the sidebar', async () => {
-    // rc5 MarkdownAnchor puts target="_blank" on every HTTP(S) anchor, and the
-    // plugin keeps that as an own-tab request. In the shell the claim is
-    // refused, so delivery is the ordinary navigation that `will-navigate`
-    // turns into `shell.openExternal`, even though a browser tab type exists.
+  it('opens a plain click on a target=_blank Markdown link in the sidebar browser, not externally', async () => {
+    // rc5 MarkdownAnchor puts target="_blank" on every HTTP(S) anchor while
+    // treating an unmodified click as default delivery. With a browser tab
+    // type registered and the sidebar carrying this Session, that default is
+    // the sidebar: no claim, no external handoff, just the rewritten URL.
     const h = harness({ sidebar: true, browserTab: true, desktop: true, blockWindows: true })
     await h.settle()
-    h.fire(click('http://localhost:5173/app', { target: '_blank' }).event)
+    const { event, prevented } = click('http://localhost:5173/app', { target: '_blank', rel: 'noopener noreferrer' })
+    h.fire(event)
     await h.settle()
+    assert.equal(prevented(), true)
     assert.deepEqual(steps(h), [
-      'window.open:',
       'publish:host-1:5173',
-      'navigate:http://127.0.0.1:5173/app',
-    ], 'a _blank anchor is an own-tab request, not a sidebar candidate')
-    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'no sidebar tab for a _blank anchor')
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+    ], 'a plain click on a _blank anchor is default delivery, not an own-tab request')
+    assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no window is claimed')
+    assert.ok(!h.calls.some(call => call.startsWith('navigate:')), 'the shell handoff is not used')
   })
 
   it('honours a modifier by reaching the shell when the claim is refused', async () => {

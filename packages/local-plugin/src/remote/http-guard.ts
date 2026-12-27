@@ -59,6 +59,8 @@ export const TIMELINE_EDIT_PATH = '/timeline/edit'
 export const OPEN_IN_APP_OPEN_PATH = '/open-in-app/open'
 /** Absolute pathname of rc5's Session Markdown transcript export (Copy as Markdown), a GET/HEAD exact Fetch route on `/api`. */
 export const SESSION_MARKDOWN_PATH = '/api/session.markdown'
+/** Absolute pathname of rc5's Session-log ZIP download, another GET/HEAD exact Fetch route on /api. */
+export const SESSION_EXPORT_PATH = '/api/session.export'
 
 /**
  * Minimal entry policy table for the HTTP routes this guard owns.
@@ -88,11 +90,19 @@ export const ENTRY_HTTP_POLICY = [
   },
   {
     method: 'GET/HEAD',
+    path: SESSION_EXPORT_PATH,
+    audience: 'owner',
+    disposition: 'mirror-refuse',
+    target: 'local Session-log ZIP read; refused for materialised mirrors',
+    note: 'The exact Fetch route is registered under the /api prefix route like the Markdown copy, so it still passes through webserver/request first. A materialised mirror (query sessionId with a non-empty remote id) is refused with the remote-host message; deleting locally the ZIP that would name a shadow log the remote owns. Local Sessions, drafts and unknown ids fall through untouched.',
+  },
+  {
+    method: 'GET/HEAD',
     path: SESSION_MARKDOWN_PATH,
     audience: 'owner',
     disposition: 'mirror-refuse',
     target: 'local Session transcript read for Copy as Markdown; refused for materialised mirrors',
-    note: 'The exact Fetch route is served under the `/api` prefix route, so it still passes through `webserver/request` first. A materialised mirror (query `sessionId` with a non-empty remote id) is refused with a remote-host message; local Sessions, drafts and unknown ids fall through untouched. The ZIP `/api/session.export` is already refused at the command layer and is not matched here.',
+    note: 'The exact Fetch route is served under the `/api` prefix route, so it still passes through `webserver/request` first. A materialised mirror (query `sessionId` with a non-empty remote id) is refused with a remote-host message; local Sessions, drafts and unknown ids fall through untouched.',
   },
 ] as const
 
@@ -192,8 +202,9 @@ export function createHttpGuard(
       return
     }
     const pathname = url.pathname
-    const markdownExport = pathname === SESSION_MARKDOWN_PATH && (method === 'GET' || method === 'HEAD')
-    if (method !== 'POST' && !markdownExport) {
+    const fetchedExport = (pathname === SESSION_MARKDOWN_PATH || pathname === SESSION_EXPORT_PATH)
+      && (method === 'GET' || method === 'HEAD')
+    if (method !== 'POST' && !fetchedExport) {
       await next()
       return
     }
@@ -217,8 +228,8 @@ export function createHttpGuard(
         return
       }
       if (abort.signal.aborted || res.destroyed || req.socket?.destroyed === true) return
-      if (markdownExport) {
-        await handleSessionMarkdown(req, res, url, mirrors, next)
+      if (fetchedExport) {
+        await handleSessionExport(req, res, url, mirrors, next)
         return
       }
       if (pathname === TIMELINE_EDIT_PATH) {
@@ -241,7 +252,7 @@ export function createHttpGuard(
  * local Session, a draft mirror (no remote Session yet) and an unknown id all
  * pass through to the stock route; no request body is read for GET/HEAD.
  */
-async function handleSessionMarkdown(
+async function handleSessionExport(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
@@ -260,7 +271,7 @@ async function handleSessionMarkdown(
   }
   const body = JSON.stringify({
     code: 'mirror/unsupported',
-    message: `Session "${sessionId}" is a mirror of a Session on ${mirror.hostId}; its transcript log lives on the remote host, not here. Copy it from the remote DSH web UI instead.`,
+    message: `Session "${sessionId}" is a mirror of a Session on ${mirror.hostId}; its transcript log lives on the remote host, not here. Export or copy it from the remote DSH web UI instead.`,
     ui: { key: 'error.mirrorExportUnsupported', params: { host: mirror.hostId } },
   })
   const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }

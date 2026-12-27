@@ -24,6 +24,7 @@
 | 2 | ~~冷会话没有事件流，只能轮询~~ | — | **已关闭**：`assertCanFollow` 先 resume；触发点是既有的可见性信号（`isVisible`），所以挂载不 resume、打开才 resume | 三条远端 + 三条本地用例，含「重复上报不重复开流」 | — |
 | 20 | ~~转发命令的结果可能晚于它自己的请求超时~~ | — | **已关闭**：超时不再报失败，改为 `running` + 一条点名命令与秒数的通知；慢与卡死因此可区分（前者终有 `command/done`）。准入即答不可行——`commandId` 在 registry 私有的 `mintCommandId` 里，只有结算才可见 | 三条用例：超时→running+通知、真失败仍失败、用户取消仍拒绝 | — |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
+| 24 | 镜像会话的权限下拉目录仍然来自本地 Host（进程级 `permissionPresets.catalog()` 无 Session 参数，客户端目录是私有局部常量） | `dsh-permission-presets/src/index.ts`、`dsh-client-ui-permission-presets/src/client/catalog.ts` | rc5 上游尚未提供按会话寻址的目录或可替换的客户端目录服务；当前只做文档与错误提示 | 真机验收：远端配置一个本地没有的自定义 preset 时，镜像会话的 `/permission` 下拉列出远端选项，选中后远端接受；在此之前保持文档化限制与带参 `/permission <name>` 的远端告警 | — |
 
 ## 验收覆盖的缺口
 
@@ -149,6 +150,28 @@
 
 1. 打开一个已实体化的镜像会话，在转写里打开一个**连续**子会话，向它发送一条消息；确认它收到并开始新的一轮。
 2. 在该子会话运行时点停止/中断；确认远端子会话的当前轮次结束，而父会话不受影响。
+
+#### 镜像会话时间线没有本地写入、重复报告，UI 与远端一致
+
+**用户看到的行为**：对镜像会话打开时间线面板，改优先级、暂停/继续、添加一条讨论或导入一棵树；远端会话日志出现新的 `plugin:timeline/*` 记录，本地镜像 Session 的 JSONL 里没有新增 `plugin:timeline/*`，`mirrors.json` 的重放水位不异常抬高；即使本地也启用了 `@deepseek-ai/dsh-timeline`，等过一个报告间隔后本地仍无 `plugin:timeline/report|request|failure`，远端也不因本地 arm 而重复报告；PlanChip、权限当前值与时间线面板显示与远端一致。
+
+**为什么自动化不了**：本地闸门（`installMirrorTimelineStorageGate` 让 `timeline.available(session)` 对镜像返回 false）、HTTP 路由守卫（`/timeline/edit` 转发）和投影叠加桥都有单元测试，但三个都在双桩或真实 `node:http` 上证明；真正要证明的是一台真实主机上 `dsh-timeline` 的 Host 插件、远端存储、`mirrors.json` 落盘与浏览器界面一起工作时没有本地副作用。本会话的环境里没有可用的 SSH 测试主机与远端 `dsh web`，所以没有运行真实 acceptance 场景。
+
+试过/待试的路径：
+
+| 尝试 | 结果 |
+|---|---|
+| 仅在本地单测里安装 `installMirrorTimelineStorageGate` 并断言 `available({id: mirror})` 为 false | 证明闸门逻辑；不证明真实 dsh-timeline 的 reports/reminders 在镜像上真的不再触发 |
+| 检查 rc5 源码中 reports/reminders/append 均经 `storage.available` 门 | 只读源码证据（`dsh-timeline` 的 `reports.ts`、`reminders.ts` 与 `storage.ts` 中都以 `storage.available(session)` 为闸门），不是运行证据 |
+| 真实主机上按 `docs/contributing/acceptance.md` 跑隔离 profile + 远端启用 timeline 的 scenario | 本会话不可用（无 SSH 主机/凭据） |
+
+**人工验收怎么做**：
+
+1. 在隔离的 `DSH_HOME`（如 `node scripts/test/test-sandbox.mjs` 造的一次性环境）与一台一次性远端测试主机上，远端启用 `@deepseek-ai/dsh-timeline`，本地需要客户端 UI 时也启用；
+2. 打开镜像会话 → 时间线面板显示远端任务树（经投影叠加）；
+3. 面板改优先级、暂停/继续、加一条讨论 → 比对远端会话日志和本地镜像 Session 的 JSONL：远端有新记录、本地无 `plugin:timeline/*`；
+4. 等过一个本应触发报告的间隔 → 本地仍无 `plugin:timeline/report|request|failure`，远端没有因本地 arm 产生的重复报告；
+5. PlanChip、权限当前值、时间线面板显示与远端一致；再切换到一个本机会话确认本地 timeline 功能未受影响。
 
 ## 这张表和别处的关系
 

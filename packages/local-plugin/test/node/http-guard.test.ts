@@ -184,16 +184,17 @@ async function serve(options: HarnessOptions = {}): Promise<ServerHarness> {
   const stockHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const target = new URL(req.url ?? '/', 'http://dsh.internal')
     const pathname = target.pathname
-    if (pathname === '/api/session.markdown' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if ((pathname === '/api/session.markdown' || pathname === '/api/session.export')
+      && (req.method === 'GET' || req.method === 'HEAD')) {
       stock.push({ path: pathname, body: target.searchParams.get('sessionId') ?? '' })
-      const headers = { 'content-type': 'text/markdown; charset=utf-8' }
+      const headers = { 'content-type': pathname === '/api/session.export' ? 'application/zip' : 'text/markdown; charset=utf-8' }
       if (req.method === 'HEAD') {
         res.writeHead(200, headers)
         res.end()
         return
       }
       res.writeHead(200, headers)
-      res.end('# Session transcript\n')
+      res.end(pathname === '/api/session.export' ? 'PK-local-zip' : '# Session transcript\n')
       return
     }
     if (req.method !== 'POST') {
@@ -291,7 +292,8 @@ describe('entry policy table', () => {
     assert.deepEqual(ENTRY_HTTP_POLICY.map(entry => ({ method: entry.method, path: entry.path, audience: entry.audience, disposition: entry.disposition })), [
       { method: 'POST', path: '/timeline/edit', audience: 'owner', disposition: 'forward' },
       { method: 'POST', path: '/open-in-app/open', audience: 'owner', disposition: 'mirror-refuse' },
-      { method: 'GET/HEAD', path: '/api/session.markdown', audience: 'owner', disposition: 'mirror-refuse' },
+      { method: 'GET/HEAD', path: '/api/session.export', audience: 'owner', disposition: 'mirror-refuse' },
+    { method: 'GET/HEAD', path: '/api/session.markdown', audience: 'owner', disposition: 'mirror-refuse' },
     ])
   })
 })
@@ -695,18 +697,8 @@ describe('GET/HEAD /api/session.markdown (Copy as Markdown)', () => {
     assert.deepEqual(server.stock, [{ path: '/api/session.markdown', body: LOCAL_SESSION_ID }])
   })
 
-  it('leaves the ZIP export path and POST to the Markdown path alone', async () => {
+  it('leaves POST on the Markdown path to the stock router', async () => {
     const server = await serve()
-    const exportUrl = new URL(`${server.url}/api/session.export?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`)
-    const zip = await new Promise<number>((resolve, reject) => {
-      const request = httpRequest(exportUrl, { method: 'GET' }, response => {
-        response.resume()
-        response.on('end', () => resolve(response.statusCode ?? 0))
-      })
-      request.on('error', reject)
-      request.end()
-    })
-    assert.equal(zip, 405, 'not a route this guard matches; the stock server owns it')
     const postMarkdown = await fetch(`${server.url}/api/session.markdown?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -714,7 +706,68 @@ describe('GET/HEAD /api/session.markdown (Copy as Markdown)', () => {
     })
     assert.equal(postMarkdown.status, 404, 'POST on the Markdown path is not intercepted; the stock router answers it')
     await postMarkdown.text()
-    assert.deepEqual(server.stock, [{ path: '/api/session.export', body: '' }], 'only the stock GET reached the router; the POST was not pushed there as a stock route')
+    assert.deepEqual(server.stock, [], 'the POST was not pushed to the stock GET handler')
+  })
+})
+
+describe('GET/HEAD /api/session.export (Session-log ZIP)', () => {
+  it('refuses a materialised mirror with a remote-host message and never reads the local log', async () => {
+    for (const method of ['GET', 'HEAD']) {
+      const server = await serve()
+      const response = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`, { method })
+      assert.equal(response.status, 403, `${method} is refused`)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      if (method === 'HEAD') {
+        assert.equal(await response.text(), '')
+      } else {
+        const body = await response.json() as { code: string; message: string; ui: { key: string; params: { host: string } } }
+        assert.equal(body.code, 'mirror/unsupported')
+        assert.match(body.message, /host-1/u)
+        assert.match(body.message, /remote DSH web UI/u)
+        assert.deepEqual(body.ui, { key: 'error.mirrorExportUnsupported', params: { host: HOST_ID } })
+      }
+      assert.equal(server.stock.length, 0, 'the local export route did not run for a mirror')
+      assert.equal(server.agent.calls.length, 0)
+    }
+  })
+
+  it('lets a local Session, a draft mirror and a missing sessionId reach the local export route', async () => {
+    for (const id of ['session-local-only', DRAFT_SESSION_ID]) {
+      const server = await serve({ mirrors: makeMirrors({ draft: true }) })
+      const response = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(id)}`)
+      assert.equal(response.status, 200, `${id} is not refused`)
+      assert.equal(await response.text(), 'PK-local-zip')
+      assert.deepEqual(server.stock, [{ path: '/api/session.export', body: id }])
+    }
+    const noId = await serve()
+    const response = await fetch(`${noId.url}/api/session.export`)
+    assert.equal(response.status, 200, 'the stock route owns the missing-id refusal')
+    assert.equal(await response.text(), 'PK-local-zip')
+
+    const unknown = await serve({ mirrors: makeMirrors({ mirror: false }) })
+    const other = await fetch(`${unknown.url}/api/session.export?sessionId=session-local-mirror`)
+    assert.equal(other.status, 200, 'no mirror registry answer means fall through')
+    await other.text()
+  })
+
+  it('does not refuse a non-owner, and lets its auth answer instead', async () => {
+    const server = await serve({ peer: { rejection: 401 } })
+    const response = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`)
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'PK-local-zip')
+    assert.deepEqual(server.stock, [{ path: '/api/session.export', body: LOCAL_SESSION_ID }])
+  })
+
+  it('leaves POST to the stock router', async () => {
+    const server = await serve()
+    const postExport = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    assert.equal(postExport.status, 404, 'POST on the export path is not intercepted; the stock router answers it')
+    await postExport.text()
+    assert.deepEqual(server.stock, [], 'the POST was not pushed to the stock GET handler')
   })
 })
 

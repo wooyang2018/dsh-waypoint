@@ -287,6 +287,21 @@ describe('installed overlay on sessionController', () => {
         yield { type: 'snapshot', header: { id: LOCAL_MIRROR }, cursor: 4, projections: { asOfSeq: 4, values: { plan: { active: false, pending: true }, goal: { current: 'local' }, permissions: { currentValue: 'read-only' } } }, records: [], hasMore: false }
         yield { type: 'snapshot', header: { id: LOCAL_ONLY }, cursor: 2, projections: { asOfSeq: 2, values: { plan: { active: false, pending: false } } }, records: [], hasMore: false }
       },
+      async list(_request: { readonly cursor?: string }, _signal: AbortSignal) {
+        return {
+          items: [
+            { sessionId: LOCAL_MIRROR, running: false, blank: false, agentAvailable: true, updatedAt: 1, projections: { kind: 'sequenced', asOfSeq: 4, values: { plan: { active: false, pending: true }, goal: { current: 'local' }, permissions: { currentValue: 'read-only' }, timeline: { trees: [] }, title: 'mirror title' } } },
+            { sessionId: LOCAL_ONLY, running: false, blank: false, agentAvailable: true, updatedAt: 2, projections: { kind: 'sequenced', asOfSeq: 2, values: { plan: { active: false, pending: false } } } },
+            { sessionId: LOCAL_MIRROR, running: false, blank: false, agentAvailable: true, updatedAt: 3 },
+          ],
+        }
+      },
+      async search(_request: { readonly query: string }, _signal: AbortSignal) {
+        return {
+          items: [{ sessionId: LOCAL_MIRROR, snippet: 'hit', projections: { kind: 'cached', asOfSeq: 1, values: { plan: { active: true, pending: false }, goal: { current: 'local' } } } }],
+          hasMore: false,
+        }
+      },
     }
     return controller
   }
@@ -307,11 +322,15 @@ describe('installed overlay on sessionController', () => {
     const originalControl = controller.control
     const originalProjections = controller.projections
     const originalFollow = controller.follow
+    const originalList = controller.list
+    const originalSearch = controller.search
     const restore = installProjectionOverlay(makeCtx(controller), mirrors, hosts)
 
     assert.notEqual(controller.control, originalControl, 'own replacement installed')
     assert.notEqual(controller.projections, originalProjections)
     assert.notEqual(controller.follow, originalFollow)
+    assert.notEqual(controller.list, originalList)
+    assert.notEqual(controller.search, originalSearch)
 
     const signal = new AbortController().signal
     const frames = await collect(controller.control(signal))
@@ -348,6 +367,20 @@ describe('installed overlay on sessionController', () => {
     const localRead = await controller.projections({ sessionId: LOCAL_ONLY }, signal)
     assert.deepEqual(localRead, { kind: 'sequenced', asOfSeq: 4, values: { plan: { active: false, pending: false }, title: 'local' } })
 
+    const listed = await controller.list({}, signal) as { items: Array<Record<string, unknown>> }
+    const listedMirror = listed.items[0] as { projections: { kind: string; asOfSeq: number; values: Record<string, unknown> } }
+    assert.deepEqual(listedMirror.projections, {
+      kind: 'sequenced',
+      asOfSeq: 4,
+      values: { goal: { current: 'local' }, title: 'mirror title' },
+      // plan, permissions and timeline are overlay keys and are stripped from the list summary.
+    }, 'a mirrored summary hint drops overlay keys and keeps durable ones')
+    assert.deepEqual((listed.items[1] as { projections: unknown }).projections, { kind: 'sequenced', asOfSeq: 2, values: { plan: { active: false, pending: false } } }, 'a non-mirror summary hint is untouched')
+    assert.equal(listed.items[2] && Object.hasOwn(listed.items[2], 'projections'), false, 'an item without hints is returned unchanged')
+    const searched = await controller.search({ query: 'hit' }, signal) as { items: Array<{ projections: { kind: string; values: Record<string, unknown> } }>; hasMore: boolean }
+    assert.deepEqual(searched.items[0]?.projections.values, { goal: { current: 'local' } }, 'search summary hints strip overlay keys too')
+    assert.equal(searched.hasMore, false)
+
     const followed = await collect(controller.follow({ address: { kind: 'session', sessionId: LOCAL_MIRROR } }, signal))
     assert.deepEqual((followed[0] as { projections: unknown }).projections, {
       asOfSeq: 4,
@@ -364,6 +397,8 @@ describe('installed overlay on sessionController', () => {
     assert.equal(controller.control, originalControl)
     assert.equal(controller.projections, originalProjections)
     assert.equal(controller.follow, originalFollow)
+    assert.equal(controller.list, originalList)
+    assert.equal(controller.search, originalSearch)
   })
 
   it('falls back to local values for every face when the remote answers null or is unavailable', async () => {

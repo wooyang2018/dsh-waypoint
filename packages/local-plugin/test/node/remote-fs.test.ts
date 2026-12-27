@@ -368,29 +368,44 @@ describe('remote filesystem routing', () => {
     restore()
   })
 
-  it('refuses a read that exceeds the assembly limit instead of truncating it', async () => {
+  it('assembles a file between 32 and 50 MiB (rc5 /api/file default) and refuses beyond 50 MiB', async () => {
+    // rc5's attachments.imageLimits.maxImageBytes defaults to 50 MiB and the
+    // /api/file media route reads through this adapter with that bound. A
+    // 33 MiB image is therefore a valid stock read: the adapter must assemble
+    // it, while a file beyond 50 MiB is still refused rather than truncated.
+    const limit = 50 * 1024 * 1024
+    const under = 33 * 1024 * 1024
     const service = fakeFs()
-    const bytes = Buffer.alloc(33 * 1024 * 1024, 7)
-    const hosts = fakeHosts('x', bytes)
-    const restore = install(service, hosts)
-    const target = await service.resolve('huge.bin', { cwd: ANCHOR })
-    await assert.rejects(
-      () => service.readBytes(target, undefined, bytes.length),
-      (error: any) => error.code === 'FS_TOO_LARGE',
-    )
-    await assert.rejects(
-      () => service.readByteRange(target, { offset: 0, length: bytes.length }),
-      (error: any) => error.code === 'FS_TOO_LARGE',
-    )
+    const fits = Buffer.alloc(under, 7)
+    const restore = install(service, fakeHosts('x', fits))
+    const target = await service.resolve('fits.bin', { cwd: ANCHOR })
+    const read = await service.readBytes(target, undefined, fits.length)
+    assert.equal(read.length, under, 'a 33 MiB file is below the 50 MiB assembly limit')
     restore()
+
+    const over = Buffer.alloc(limit + 1, 7)
+    const hosts = fakeHosts('x', over)
+    const restoreOver = install(service, hosts)
+    const tooLarge = await service.resolve('over.bin', { cwd: ANCHOR })
+    await assert.rejects(
+      () => service.readBytes(tooLarge, undefined, hosts === undefined ? limit + 1 : limit + 1),
+      (error: any) => error.code === 'FS_TOO_LARGE',
+    )
+    await assert.rejects(
+      () => service.readByteRange(tooLarge, { offset: 0, length: limit + 1 }),
+      (error: any) => error.code === 'FS_TOO_LARGE',
+    )
+    restoreOver()
   })
 
   it('refuses a text read larger than the assembly limit', async () => {
     // `readText` followed `eof` with no budget at all: a large file was assembled
     // into one string, which is an out-of-memory failure rather than a refusal.
+    // Each line is under the agent's 32 KiB per-line cap so the paging loop
+    // reaches the adapter's own budget: 2,700 × 20,001 bytes ≈ 54 MB > 50 MiB.
     const service = fakeFs()
     const line = 'x'.repeat(20_000)
-    const text = Array.from({ length: 1_800 }, () => line).join('\n')
+    const text = Array.from({ length: 2_700 }, () => line).join('\n')
     const hosts = fakeHosts(text)
     const restore = install(service, hosts)
     const target = await service.resolve('huge.log', { cwd: ANCHOR })
