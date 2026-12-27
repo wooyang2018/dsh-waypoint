@@ -24,6 +24,10 @@
 | 2 | ~~冷会话没有事件流，只能轮询~~ | — | **已关闭**：`assertCanFollow` 先 resume；触发点是既有的可见性信号（`isVisible`），所以挂载不 resume、打开才 resume | 三条远端 + 三条本地用例，含「重复上报不重复开流」 | — |
 | 20 | ~~转发命令的结果可能晚于它自己的请求超时~~ | — | **已关闭**：超时不再报失败，改为 `running` + 一条点名命令与秒数的通知；慢与卡死因此可区分（前者终有 `command/done`）。准入即答不可行——`commandId` 在 registry 私有的 `mintCommandId` 里，只有结算才可见 | 三条用例：超时→running+通知、真失败仍失败、用户取消仍拒绝 | — |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
+| 24 | 镜像子代理的模型选择目前只是在各入口具名拒绝，是否应支持本机为子代理选模型还没有产品决定 | `packages/local-plugin/src/mirror/service.ts` 的 `installSelection`；`packages/local-plugin/src/remote/namespaces.ts` 的 `selectModelByUser` 替换 | **等用户决定**：为镜像子代理实现独立的模型选择转发（协议路由与能力、宿主调用 `subagents.selectModelByUser`、确认结果回到界面），还是把「子代理模型只能在远端 DSH 网页选择」正式记为不做。当前 `mirrorSubagentControlUnsupported` 是 fail-closed 拒绝，不是已有功能 | 若决定支持：新增路由与能力的契约测试，服务测试断言选择到达拥有父会话的主机且只到达一次，四个本机入口的正向用例断言没有伪本地记录；若决定不做：把理由写进 [architecture.md](../internals/architecture.md#5-刻意不做的决定)，关闭时引用 `mirror-forwarding.test.ts` 中四个入口的具名拒绝断言 | — |
+| 25 | 真实主机上「256 个仍在运行的激活不被淘汰、满载时在创建前拒绝」尚未实测 | `remote-agent/test/agent.test.ts` 的回执替身用例；`packages/local-plugin/test-e2e/subagent-start.e2e.ts` 不含容量分支 | **等用户决定**：是否拨出一次性隔离主机试验，允许在 native3 的一次性 profile 里启动并保留大量真实子代理（可能需要模型调用预算，且真实 DSH 自己的并发上限可能先于本插件的回执上限触发）。现有证据只到替身层 | 用户同意后，在一次性主机的实跑脚本中断言：满载时下一个 start 在 runtime 创建激活之前答 `subagent/refused` 且 `reason` 为 `RECEIPT_LIMIT_REACHED`，最早运行中句柄仍可观察和释放，释放一个后可再启动。若真实 DSH 自身上限使该场景不可达，记录实测限制与替身证据的缺口，不改判为已覆盖 | — |
+| 26 | native3 的真实模型门控子代理分支尚未执行 | `packages/local-plugin/test-e2e/subagent-start.e2e.ts` 的 `SUBAGENT_START_E2E_MODEL=1` 分支 | **等用户决定**：是否为隔离 e2e 提供 `DEEPSEEK_API_KEY` 并授权少量模型调用。当前本机没有 `DEEPSEEK_API_KEY`，所以探针按设计跳过了真正的 `fork` 子会话与停止运行中子会话；不能把 31 个非模型检查当作这两项的证据 | 在一次性 native3 profile 上运行模型门控分支并断言：父会话有完成轮次，`fork` 子会话带父轮次 seed（`session/end-seed`），运行中 fork 子会话被专用 `dispose` 后变为 `settled`，且清理不触碰主 profile | — |
+| 27 | 镜像父会话里连续子代理的续写与中断仍无真实界面的自动验收 | 下文既有缺口「镜像会话里连续子会话的续写与中断（界面那一半）」；服务探针在 `test-e2e/subagent-start.e2e.ts`，UI 驱动没有对应 verb | **等用户决定**：是否投入新增 UI 驱动能力并编写真实场景（模型门控，需先有可续写的连续子代理轮次），或者只保留人工验收并接受它不算机器覆盖。native3 上的服务探针通过不代表界面入口通过 | 若决定自动化：场景从真实侧栏打开连续子代理，发送一条消息并断言远端收件箱收到且子会话开始新轮次，再点停止断言只有子会话本轮结束、父会话未结束；若决定只做人工验收：按缺口清单由用户实际点验并记录结论，待办关闭时明确它仍是人工覆盖 | — |
 
 ## 验收覆盖的缺口
 
@@ -136,7 +140,7 @@
 
 **用户看到的行为**：对镜像父会话下的连续子会话发一条消息并中断它，消息到达远端子会话的收件箱、中断落在远端子会话的当前轮次。
 
-**为什么自动化不了**：服务层那一半已由单元用例钉住（`packages/local-plugin/test/node/mirror-forwarding.test.ts`：请求字段、图片字节、`file` 拒绝、宿主结果联合、旧 agent 与断连；`remote-agent/test/subagent-control.test.ts`：路由、父子核对、结果透传）。缺的是**看得见那一半**：子会话的续写入口只在打开一个连续子会话后才出现，而现有 UI 驱动没有「在子会话转写里输入并等待远端子会话的新轮次」这个 verb。反馈对话框本身已由 `session-feedback-ui` 经真实 UI 覆盖，并通过 `session.snapshot` 读远端的 `feedback/record`；这里只剩连续子会话的界面。
+**为什么自动化不了**：服务层那一半已由单元用例钉住（`packages/local-plugin/test/node/mirror-forwarding.test.ts`：请求字段、图片字节、`file` 拒绝、宿主结果联合、旧 agent 与断连，以及子代理门面的专用路由、请求 id 与失败通知；`remote-agent/test/subagent-control.test.ts`：路由、父子核对、结果透传），真实 SSH 链路的非模型部分也已在 native3 的一次性 rc.5 profile 上用 `subagent-start.e2e.ts` 实跑过（2026-12-27：31 PASS，模型门控分支按设计跳过），覆盖能力广告、子会话创建与 catalog 归属、转发 prompt 的收件箱 receipt、interrupt 被接受、专用 dispose/结算与 `unknown-child`。这仍不说明**看得见那一半**：该探针直接调用 `RemoteHostsService`，不经过浏览器输入框；子会话的续写入口只在打开一个连续子会话后才出现，而现有 UI 驱动没有「在子会话转写里输入并等待远端子会话的新轮次」这个 verb。反馈对话框本身已由 `session-feedback-ui` 经真实 UI 覆盖，并通过 `session.snapshot` 读远端的 `feedback/record`；这里只剩连续子会话的界面。待办 #27 记录是否投入新增 UI 驱动与场景的决定。
 
 试过并失败的路径：
 

@@ -196,7 +196,7 @@ async function main(): Promise<void> {
     { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
     config,
     {
-      localDshVersion: '0.3.0-rc.2',
+      localDshVersion: '0.3.0-rc.5',
       // Only the model-gated case prompts, and its key lives in this process and
       // dies with the throwaway home.
       ...wantsModel ? { resolveModelKey: async () => process.env.DEEPSEEK_API_KEY } : {},
@@ -255,6 +255,7 @@ async function main(): Promise<void> {
   // The other half of the handle: without it a caller can create a child and can
   // neither observe what it said nor close it.
   check('the host advertises subagent.control', health.capabilities.includes('subagent.control'))
+  check('the host advertises subagent.receipt-lifecycle', health.capabilities.includes('subagent.receipt-lifecycle'))
 
   const workspaces = await client.listWorkspaces()
   const workspace = workspaces.find(entry => entry.path === WORKSPACE)
