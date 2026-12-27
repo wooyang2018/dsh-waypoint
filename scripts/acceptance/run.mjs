@@ -619,6 +619,9 @@ async function cleanupThrowaway() {
 
 /** @type {Awaited<ReturnType<typeof startHost>> | Awaited<ReturnType<typeof startDesktop>> | undefined} */
 let host
+if (driver === 'desktop' && (requirements.officialBundles?.length ?? 0) > 0) {
+  throw new Error('officialBundles is supported only by the web host driver')
+}
 try {
   host = driver === 'agent'
     ? undefined
@@ -634,6 +637,7 @@ try {
           target,
           pluginSpec: artifactSnapshot,
           pluginConfig: requirements.pluginConfig,
+          officialBundles: requirements.officialBundles,
           ...requirements.localModelConfig === undefined ? {} : { localModelConfig: requirements.localModelConfig },
           addHost,
           hostModelSource: requirements.localScriptedModel === true ? 'proxy' : 'direct',
