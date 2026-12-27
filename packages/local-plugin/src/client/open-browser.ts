@@ -65,7 +65,7 @@ export interface ForwardCarrier {
   readonly sidebar: unknown
   /** `ctx.sidebarRightTabs`, the registry `openTab` looks a kind up in. */
   readonly tabs: unknown
-  /** Whether this click asked for a tab of its own (a modifier, `target=_blank`). */
+  /** Whether this click asked for a tab of its own (a held modifier; `target=_blank` does not count). */
   readonly newTab: boolean
   /** The Session on screen when the click started. */
   readonly expectedSessionId: string
@@ -233,6 +233,13 @@ export function navigateToShell(url: string): boolean {
 /**
  * Put a forwarded address where the click promised, after the port is known.
  *
+ * A plain click (`newTab` false, even on rc5's `target="_blank"` anchors)
+ * follows the DSH default: when the `browser` tab type is registered and the
+ * sidebar is mounted on the Session the click started in, `openTab` takes the
+ * rewritten loopback URL. A missing sidebar, unconfirmed type, a changed
+ * mounted Session or a refused `openTab` falls back to the claimed window, the
+ * desktop shell's external navigation, or nothing in that order.
+ *
  * Only the three actions that ignore activation are allowed here. The sidebar
  * is still *tried* whenever its face exists, even if the registry could not
  * confirm the kind: the registry decides whether to claim a window, not whether
@@ -280,12 +287,14 @@ export function deliverForwardedUrl(options: {
 /**
  * Put a forwarded address in a tab of its own, from a click that asked for one.
  *
- * A modifier (`ctrl`/`meta`/`shift`/`alt`) and `target=_blank` mean "not this page",
- * so the sidebar — which can only take over the pane beside the conversation —
- * is not a candidate at all. That leaves the claimed window as the carrier that
- * honours the request, and it is `null` in exactly the environment where every
- * claim is refused (the desktop shell). Leaving the address undelivered there
- * makes the command do nothing at all.
+ * A held modifier (`ctrl`/`meta`/`shift`/`alt`) means "not this page", so the
+ * sidebar — which can only take over the pane beside the conversation — is not
+ * a candidate at all. `target="_blank"` is not such a request: rc5 marks every
+ * HTTP(S) anchor with it while still routing plain clicks to the sidebar by
+ * default. A modifier leaves the claimed window as the carrier that honours
+ * the request, and it is `null` in exactly the environment where every claim is
+ * refused (the desktop shell). Leaving the address undelivered there makes the
+ * command do nothing at all.
  *
  * The shell's navigation is a whole-page one, so it cannot honour "new tab"
  * either — but it hands the address to `shell.openExternal`, and an external

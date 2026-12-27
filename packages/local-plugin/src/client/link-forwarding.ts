@@ -33,6 +33,16 @@
  * The capture-phase listener and the `closest()` lookup follow
  * `workspace-add.ts`, which intercepts the sidebar's own buttons the same way.
  *
+ * ## Plain clicks follow the DSH default
+ *
+ * rc5 `MarkdownAnchor` writes `target="_blank" rel="noopener noreferrer"` on
+ * every HTTP(S) link, but an unmodified click is still delivered through the
+ * default link-opening mode: the right-sidebar browser when the profile
+ * registers that tab type and the sidebar carries the current Session, a
+ * window otherwise. Treating `target="_blank"` as a request for the click's
+ * own tab sent every transcript link around the sidebar. So only a held
+ * modifier counts as an own-tab request here; the anchor's `target` does not.
+ *
  * ## Why the click claims its own window
  *
  * `window.open` is allowed only while a click's transient activation is alive,
@@ -167,7 +177,7 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
       // the only moment `window.open` is allowed, so both the carrier decision
       // and the claim have to happen here. `open()` only steers, closes, or
       // hands the address to the sidebar afterwards.
-      const carrier = readCarrier(ctx, opensOwnTab(event, anchor), sessionId)
+      const carrier = readCarrier(ctx, opensOwnTab(event), sessionId)
       const claim = forwardNeedsWindow(carrier)
       const held = claim ? claimForwardWindow() : undefined
 
@@ -176,7 +186,7 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
       // this turns out to be an ordinary local Session. Letting the first click
       // through instead would make the feature appear not to work until a
       // second click, which is exactly the manual step this replaced.
-      const navigate = nativeNavigation(event, anchor, href, held)
+      const navigate = nativeNavigation(event, href, held)
       if (known === undefined) {
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -206,18 +216,22 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
 }
 
 /**
- * Whether this click asked for a tab of its own, by modifier or by anchor.
+ * Whether this click asked for a tab of its own, by a held modifier.
  *
  * The modifiers are rc5 `MarkdownAnchor`'s own list: `metaKey`, `ctrlKey`,
  * `shiftKey` and `altKey` all make its React handler return early and leave
  * the native new-window gesture in place, so all four are a request for a
- * tab of the click's own here too. `target="_blank"` is kept as a second
- * signal because rc5's HTTP(S) anchors carry it (and `link-forward-click`
- * expects them to open a window) even on an unmodified click.
+ * tab of the click's own here too.
+ *
+ * `target` is deliberately ignored. rc5 puts `target="_blank"` on every
+ * HTTP(S) anchor while still handling an unmodified click itself through the
+ * default delivery — the sidebar browser in Desktop when that tab type is
+ * registered, a window otherwise. Reading `_blank` as an own-tab request
+ * made every plain transcript click claim a window instead of using the
+ * sidebar, which is the default rc5 behaviour this handler follows.
  */
-function opensOwnTab(event: MouseEvent, anchor: Element): boolean {
+function opensOwnTab(event: MouseEvent): boolean {
   return event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
-    || anchor.getAttribute('target') === '_blank'
 }
 
 /**
@@ -281,8 +295,9 @@ function readCarrier(ctx: Context, newTab: boolean, expectedSessionId: string): 
  * Perform the navigation the browser would have performed.
  *
  * Used only in the deferred branch, where the click was held before the Host
- * answered. A modifier and a `target` are honoured because the user pressed them
- * and the anchor asked for them; anything else is a same-tab navigation.
+ * answered. A held modifier is honoured because the user asked for a tab of its
+ * own; anything else is a same-tab navigation, whatever the anchor's `target`
+ * says.
  *
  * A refused claim in the desktop shell is the ordinary case: steering alone
  * would drop the click there. `deliverNewTab` applies the same carrier choice
@@ -292,12 +307,11 @@ function readCarrier(ctx: Context, newTab: boolean, expectedSessionId: string): 
  */
 function nativeNavigation(
   event: MouseEvent,
-  anchor: Element,
   href: string,
   held: Window | null | undefined,
 ): () => void {
   return () => {
-    if (!opensOwnTab(event, anchor)) {
+    if (!opensOwnTab(event)) {
       // Claimed for a forward this click turned out not to need; it must not
       // outlive the decision.
       discardClaimedWindow(held)
