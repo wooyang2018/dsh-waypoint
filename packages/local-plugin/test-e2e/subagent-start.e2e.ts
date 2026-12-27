@@ -27,9 +27,10 @@
  * first step runs, and `fork`-without-a-completed-turn tells "backend missing" apart
  * from "backend refused" (the first is `subagent/unknown-provider`, the second is
  * anything else). The cases that need a completed parent turn — a real `fork` child
- * and closing a *running* one — are gated on `SUBAGENT_START_E2E_MODEL=1` plus
- * `DEEPSEEK_API_KEY`, the statement that a couple of model calls on the target are
- * acceptable.
+ * and closing a *running* one — default to a loopback scripted model reached through
+ * the plugin's reverse credential proxy: no provider credential is read or copied.
+ * `SUBAGENT_START_E2E_MODEL=1` plus `DEEPSEEK_API_KEY` remains the optional
+ * provider-backed smoke; neither branch touches the account's primary profile.
  *
  * Isolated on purpose: the host is added and removed inside one process, and the
  * remote side — a throwaway global npm prefix, a throwaway DSH home, a `nohup`
@@ -38,6 +39,7 @@
  * Usage:
  *   node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
  *   SUBAGENT_START_E2E_MODEL=1 DEEPSEEK_API_KEY=… node --import tsx … <ssh-target>
+ *   node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -168,14 +170,32 @@ const START = {
 }
 
 async function main(): Promise<void> {
-  const wantsModel = process.env.SUBAGENT_START_E2E_MODEL === '1'
-  if (wantsModel && (process.env.DEEPSEEK_API_KEY ?? '') === '') {
-    process.stdout.write(
-      'subagent-start e2e: the model-gated case needs DEEPSEEK_API_KEY in this process;\n'
-        + 'rerun without SUBAGENT_START_E2E_MODEL=1 to check the plumbing only.\n',
-    )
+  const paidRequested = process.env.SUBAGENT_START_E2E_MODEL === '1'
+  if (paidRequested && (process.env.DEEPSEEK_API_KEY ?? '') === '') {
+    process.stdout.write('subagent-start e2e: provider-backed smoke needs DEEPSEEK_API_KEY; nothing was started.\n')
     process.exit(2)
   }
+  const scripted = paidRequested
+    ? undefined
+    : await (await import('../../../scripts/acceptance/local-scripted-model.mjs' as string) as {
+        startLocalScriptedModel(): Promise<NonNullable<Parameters<typeof run>[0]>>
+      }).startLocalScriptedModel()
+  try {
+    await run(scripted)
+  } finally {
+    await scripted?.close().catch(() => {})
+  }
+}
+
+async function run(scripted: {
+  readonly port: number
+  arm(config: Record<string, unknown>): void
+  requests(): Record<string, unknown>
+  release(): Promise<number>
+  abort(model?: string): number
+  close(): Promise<void>
+} | undefined): Promise<void> {
+  const wantsModel = scripted !== undefined || process.env.SUBAGENT_START_E2E_MODEL === '1'
 
   const stateDir = await mkdtemp(join(tmpdir(), 'dshwp-subagent-e2e-'))
   cleanup.push(() => rm(stateDir, { recursive: true, force: true }))
@@ -189,6 +209,11 @@ async function main(): Promise<void> {
     // under /tmp, started with nohup. A host the desktop app manages must not be
     // touched — the app re-pushes its own agent on every connection.
     remoteGlobalPrefix: `${WORKSPACE}/global`,
+    ...scripted === undefined ? {} : {
+      mirrorLocalProviders: false,
+      credentialProxyUpstream: `http://127.0.0.1:${scripted.port}`,
+      credentialProxyRemotePort: 47829 + (process.pid % 200),
+    },
     remoteDshHome: `${WORKSPACE}/dsh-home`,
     remoteStart: 'nohup',
   })
@@ -197,9 +222,11 @@ async function main(): Promise<void> {
     config,
     {
       localDshVersion: '0.3.0-rc.5',
-      // Only the model-gated case prompts, and its key lives in this process and
-      // dies with the throwaway home.
-      ...wantsModel ? { resolveModelKey: async () => process.env.DEEPSEEK_API_KEY } : {},
+      // The scripted branch passes a non-secret placeholder to the reverse proxy;
+      // paid smoke resolves its own credential in memory.
+      ...wantsModel ? {
+        resolveModelKey: async () => scripted === undefined ? process.env.DEEPSEEK_API_KEY : 'wp-e2e-scripted-placeholder',
+      } : {},
     },
   )
   cleanup.push(() => service.dispose())
@@ -383,12 +410,18 @@ async function main(): Promise<void> {
 
   // 6. A real fork child: the handoff path itself. Two model calls: one to complete
   //    the parent's turn (the fork seed), one for the child's own step.
+  scripted?.arm({ anchor: '', title: 'WP E2E Scripted', reply: 'WP-PARENT-SCRIPTED-DONE', toolCalls: [] })
   const accepted = await service.promptSession(added.id, parent, 'Reply with the single word: ok')
   check('the host accepted the prompt that opens the parent turn', accepted.accepted === true)
   const endSeq = await awaitTurnEnd(client, parent)
   check('the parent has a completed turn to seed from', endSeq !== undefined, String(endSeq))
   if (endSeq === undefined) return
 
+  if (scripted !== undefined) {
+    // Hold the child's first model turn open, so "running" and disposing a live
+    // activation are facts the host reports before it ever replies.
+    scripted.arm({ anchor: '', title: 'WP E2E Scripted', reply: 'WP-CHILD-SCRIPTED-DONE', toolCalls: [], hold: true })
+  }
   const forked = await service.startRemoteSubagent(added.id, parent, { ...START, provider: 'fork' })
   cleanup.push(async () => { await service.disposeRemoteSubagent(added.id, parent, forked.childId).catch(() => {}) })
   check('the host starts a fork child under the completed turn', forked.childId !== '', forked.childId)
@@ -397,9 +430,36 @@ async function main(): Promise<void> {
   // run, and the host's own result has to say so.
   const running = await service.observeRemoteSubagent(added.id, parent, forked.childId)
   check('a running fork child reports running', running.state === 'running', running.state)
+  if (scripted !== undefined) {
+    // `startActivation` resolves when the child is published, before its model
+    // bridge necessarily reaches the provider through the reverse tunnel. Wait
+    // for that request instead of assuming the two are ordered.
+    const heldDeadline = Date.now() + 30_000
+    let facts: Record<string, any> = scripted.requests()
+    while (Date.now() < heldDeadline && (facts.active !== 1 || !Array.isArray(facts.heldStreams) || facts.heldStreams.length !== 1)) {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      facts = scripted.requests()
+    }
+    check('the scripted model reached the held running child turn',
+      facts.active === 1 && Array.isArray(facts.heldStreams) && facts.heldStreams.length === 1,
+      JSON.stringify({ active: facts.active, held: facts.heldStreams, byModel: facts.byModel }))
+  }
   await service.disposeRemoteSubagent(added.id, parent, forked.childId)
   const stopped = await awaitSettled(service, added.id, parent, forked.childId)
   check('closing a running child settles it', stopped.state === 'settled', JSON.stringify(stopped))
+  if (scripted !== undefined) {
+    let settledFacts: Record<string, any> | undefined
+    const deadline = Date.now() + 10_000
+    do {
+      settledFacts = scripted.requests() as Record<string, any>
+      if (settledFacts.active === 0) break
+      await new Promise(resolve => setTimeout(resolve, 200))
+    } while (Date.now() < deadline)
+    check('cancelling the remote child closes the upstream scripted stream through the proxy',
+      settledFacts.active === 0
+        && Object.values(settledFacts.byModel as Record<string, { aborted: number }>).some(model => model.aborted >= 1),
+      JSON.stringify({ active: settledFacts.active, streams: settledFacts.heldStreams, byModel: settledFacts.byModel }))
+  }
   process.stdout.write(`  note  the closed fork child settled as ${JSON.stringify(stopped)}\n`)
   const forkedListed = await service.sessions(added.id, undefined, true)
   const forkedSummary = forkedListed.sessions.find(session => session.sessionId === forked.childId)
@@ -409,6 +469,18 @@ async function main(): Promise<void> {
   // The seed is what makes a fork child able to read the parent conversation, and
   // it is the reason the handoff menu asks for this backend at all.
   check('the fork child carries the parent turn as its seed', forkedTypes.includes('session/end-seed'), forkedTypes.join(', '))
+  if (scripted !== undefined) {
+    // Close the proxy's held SSE peek with its normal terminal frames. This is
+    // test-fixture cleanup after cancellation, not a recovery step for the abort.
+    const facts = scripted.requests() as Record<string, any>
+    if (facts.active > 0) await scripted.release()
+    const healthAfter = await client.health()
+    check('the real host advertises dedicated subagent model selection', healthAfter.capabilities.includes('subagent.model-selection'))
+    const models = await client.modelCatalog()
+    const group = models.groups.find(entry => entry.id === 'deepseek-official' || entry.id === 'acceptance-scripted')
+    check('the host model catalog includes a callable model', group !== undefined && group.models.length > 0,
+      JSON.stringify(models.groups.map(entry => ({ id: entry.id, count: entry.models.length }))))
+  }
 }
 
 try {
