@@ -42,6 +42,7 @@ export const AGENT_ROUTES = {
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
   catalogSkills: `${AGENT_API_PREFIX}/catalog/skills`,
   catalogEvents: `${AGENT_API_PREFIX}/catalog/events`,
+  goalActivationEvents: `${AGENT_API_PREFIX}/goals/activation-events`,
   commandExecute: `${AGENT_API_PREFIX}/commands/execute`,
   scheduleCatalog: `${AGENT_API_PREFIX}/schedule/catalog`,
   scheduleList: `${AGENT_API_PREFIX}/schedule/list`,
@@ -137,6 +138,7 @@ export type AgentRoute =
   | { readonly kind: 'catalog-commands' }
   | { readonly kind: 'catalog-skills' }
   | { readonly kind: 'catalog-events' }
+  | { readonly kind: 'goal-activation-events' }
   | { readonly kind: 'command-execute' }
   | { readonly kind: 'schedule-catalog' }
   | { readonly kind: 'schedule-list' }
@@ -652,6 +654,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.catalogCommands]: { kind: 'catalog-commands' },
   [AGENT_ROUTES.catalogSkills]: { kind: 'catalog-skills' },
   [AGENT_ROUTES.catalogEvents]: { kind: 'catalog-events' },
+  [AGENT_ROUTES.goalActivationEvents]: { kind: 'goal-activation-events' },
   [AGENT_ROUTES.commandExecute]: { kind: 'command-execute' },
   [AGENT_ROUTES.scheduleCatalog]: { kind: 'schedule-catalog' },
   [AGENT_ROUTES.scheduleList]: { kind: 'schedule-list' },

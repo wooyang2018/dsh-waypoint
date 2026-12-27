@@ -991,6 +991,8 @@ export function harness(
    * for that route so a case can drive the mirror's expiry handling without a host.
    */
   const questionFrames: RemoteQuestionFrame[] = []
+  /** Goal activation edges a test can push to an open host stream. */
+  const goalActivationFrames: import('@dsh-waypoint/protocol').RemoteGoalActivationFrame[] = []
   /** Wake-ups for the open `followQuestions` generator. */
   const questionWaiters = new Set<() => void>()
   /**
@@ -1060,6 +1062,27 @@ export function harness(
       }
     },
     async *followApprovals() {},
+    /**
+     * The goal activation stream stays open like the real one, so a sync pass
+     * that starts it does not spin. Tests push frames through the returned
+     * iterator's injected list (goalActivationFrames).
+     */
+    async *followGoalActivationEvents(_host: string, signal: AbortSignal) {
+      const aborted = new Promise<void>(resolve => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      yield { type: 'ready' as const }
+      while (!signal.aborted) {
+        for (const frame of goalActivationFrames) {
+          if (signal.aborted) return
+          yield frame
+        }
+        if (signal.aborted) return
+        await aborted
+        return
+      }
+    },
     /**
      * The question stream stays open like the real one, so a sync pass that
      * starts it does not spin: an immediately-ending generator would be pulled

@@ -640,6 +640,9 @@ export class RemoteAgentService {
         // verb can be composed without the other. Reconciliation must say it
         // could not reach an authority rather than guess from the projection.
         ...this.#goalsService() === undefined ? [] : ['session.goal-read' as const],
+        // Live activation edges are process-local; the same goal service exposes
+        // them as a Host event on rc5, so a client can update GoalBar between reads.
+        ...this.#goalsService() === undefined ? [] : ['session.goal-events' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         // Separate from `session.jobs`: `list`/`follow` need only the roster, while
         // a kill needs the method that owns the child. A host whose controller has

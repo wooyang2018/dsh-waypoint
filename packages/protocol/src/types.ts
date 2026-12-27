@@ -6,7 +6,7 @@
  * @module @dsh-waypoint/protocol/types
  */
 
-import type { RemoteSessionPending } from './session-state.ts'
+import type { RemoteGoalActivation, RemoteSessionPending } from './session-state.ts'
 
 /** JSON primitive. */
 export type JsonPrimitive = string | number | boolean | null
@@ -298,6 +298,15 @@ export type AgentCapability =
    * the frozen projection and reporting everything fine.
    */
   | 'session.goal-read'
+  /**
+   * The agent serves `GET /goals/activation-events`, streaming live
+   * process-local goal activation edges for every mirrored Session.
+   *
+   * Goal activation is not a durable Session fact: a replayed goal/change folds
+   * to disarmed. The stream exists so a mirror can forward the owning Host's
+   * armed/disarmed edges to its own GoalBar between reads.
+   */
+  | 'session.goal-events'
   /**
    * The agent serves `/sessions/:id/jobs`, projecting its own job registry.
    *
@@ -1426,3 +1435,24 @@ export type RemoteSessionProjectionsValue =
     readonly values: RemoteSessionProjectionValues
   }
   | null
+
+
+/** Live process-local goal activation change, forwarded from the owning Host. */
+export interface RemoteGoalActivationChanged {
+  /** Remote Session whose live activation changed. */
+  readonly sessionId: string
+  /** Current goal identity and activation, absent when no goal is current. */
+  readonly goal?: {
+    readonly id: string
+    readonly revision: number
+    readonly activation: RemoteGoalActivation
+  }
+}
+
+/** Goal activation stream frame: ready, then one live change per edge. */
+export type RemoteGoalActivationFrame =
+  | { readonly type: 'ready' }
+  | { readonly type: 'activation'; readonly change: RemoteGoalActivationChanged }
+
+/** One invalidation frame from the remote Host's command/plugin catalogs. */
+export type RemoteCatalogEventFrame = { readonly type: 'ready' | 'changed' }

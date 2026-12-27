@@ -44,6 +44,7 @@ import type {
   RenameSessionResult,
   RenameWorkspaceResult,
   RemoteSessionProjectionsValue,
+  RemoteGoalActivationFrame,
   RemoteTimelineEditResult,
   SessionSnapshot,
   SessionStreamFrame,
@@ -1253,6 +1254,19 @@ export function isRemoteScheduleEventFrame(value: unknown): value is RemoteSched
   return isRecord(value) && (value.type === 'ready' || value.type === 'changed')
 }
 
+/** Guard for the remote goal activation stream. */
+export function isRemoteGoalActivationFrame(value: unknown): value is RemoteGoalActivationFrame {
+  if (!isRecord(value)) return false
+  if (value.type === 'ready') return true
+  if (value.type !== 'activation' || !isRecord(value.change)) return false
+  const change = value.change
+  if (!isString(change.sessionId) || change.sessionId === '') return false
+  if (change.goal === undefined) return true
+  if (!isRecord(change.goal)) return false
+  return isString(change.goal.id) && change.goal.id !== ''
+    && typeof change.goal.revision === 'number' && Number.isSafeInteger(change.goal.revision)
+    && (change.goal.activation === 'armed' || change.goal.activation === 'disarmed')
+}
 /** Guard for the remote catalog invalidation stream. */
 export function isRemoteCatalogEventFrame(value: unknown): value is RemoteCatalogEventFrame {
   return isRecord(value) && (value.type === 'ready' || value.type === 'changed')

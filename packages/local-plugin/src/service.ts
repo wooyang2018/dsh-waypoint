@@ -35,6 +35,7 @@ import {
   type RemoteApprovalFrame,
   type RemoteQuestionFrame,
   type RemoteQuestionOutcome,
+  type RemoteGoalActivationFrame,
   type RemoteAssistantFrame,
   type CreateSessionRequest,
   type CreateSessionResult,
@@ -1852,6 +1853,16 @@ export class RemoteHostsService {
   /** Send one approval answer to the remote agent. */
   async answerApproval(id: string, approvalId: string, outcome: ApprovalOutcome): Promise<AcceptedResult> {
     return this.#withClient(id, client => client.answerApproval(approvalId, outcome))
+  }
+
+  /** Follow live goal activation edges on one remote host. */
+  async *followGoalActivationEvents(id: string, signal: AbortSignal): AsyncGenerator<RemoteGoalActivationFrame> {
+    const client = await this.#requireClientSoon(id)
+    try {
+      yield* client.followGoalActivationEvents(signal)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
   }
 
   /** Follow remote `ask_user_question` requests for one host. */

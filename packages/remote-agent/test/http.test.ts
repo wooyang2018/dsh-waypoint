@@ -1295,6 +1295,7 @@ describe('every agent route answers its own method', () => {
     'catalog-commands': { path: AGENT_ROUTES.catalogCommands, method: 'POST' },
     'catalog-skills': { path: AGENT_ROUTES.catalogSkills, method: 'POST' },
     'catalog-events': { path: AGENT_ROUTES.catalogEvents, method: 'GET' },
+    'goal-activation-events': { path: AGENT_ROUTES.goalActivationEvents, method: 'GET' },
     'command-execute': { path: AGENT_ROUTES.commandExecute, method: 'POST' },
     terminals: { path: terminalListPath('s1'), method: 'GET' },
     'terminal-environment': { path: terminalEnvironmentPath('s1'), method: 'GET' },

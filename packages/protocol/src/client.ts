@@ -100,6 +100,7 @@ import type {
   RenameWorkspaceRequest,
   RenameWorkspaceResult,
   RemoteSessionProjectionsValue,
+  RemoteGoalActivationFrame,
   RemoteTimelineEditResult,
   SessionSnapshot,
   SessionSnapshotOptions,
@@ -228,6 +229,7 @@ import {
   isAttachmentReadResult,
   isRemoteCommandCatalogResult,
   isRemoteCatalogEventFrame,
+  isRemoteGoalActivationFrame,
   isRemoteCommandExecuteResult,
   isRemoteSkillCatalogResult,
   isWebUrlResult,
@@ -483,6 +485,11 @@ export class RemoteAgentClient {
   /** Follow remote command/plugin catalog invalidations. */
   async *followCatalogEvents(signal: AbortSignal): AsyncGenerator<RemoteCatalogEventFrame> {
     yield* this.#openFrames(AGENT_ROUTES.catalogEvents, signal, isRemoteCatalogEventFrame, 'catalog events', true)
+  }
+
+  /** Follow live goal activation edges on the remote Host. */
+  async *followGoalActivationEvents(signal: AbortSignal): AsyncGenerator<RemoteGoalActivationFrame> {
+    yield* this.#openFrames(AGENT_ROUTES.goalActivationEvents, signal, isRemoteGoalActivationFrame, 'goal activation events', true)
   }
 
   /** Create a remote session in a workspace or directory. */

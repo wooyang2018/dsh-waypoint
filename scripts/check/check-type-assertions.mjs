@@ -73,6 +73,10 @@ const ALLOWED = new Map([
     'subscribes to two Host event names through `ctx.on`; the event map is declared by packages this agent does not depend on, so the listener crossing is narrowed here',
   ],
   [
+    'packages/remote-agent/src/goal-activation-events.ts',
+    'subscribes to the Host goal/activation-changed event through ctx.on; the event map is declared by the optional goal package this agent does not depend on, so the listener crossing is narrowed here the same way catalog-events.ts narrows its two Host events',
+  ],
+  [
     'packages/remote-agent/src/search.ts',
     'crosses `ctx.get(\'workspaceFiles\')` to call the Host\'s rc5 search service through the same structural interface the other agent bridges use',
   ],

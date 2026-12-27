@@ -87,6 +87,7 @@ import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
 import { followCatalogEvents } from './catalog-events.ts'
+import { followGoalActivationEvents } from './goal-activation-events.ts'
 import { listFileReferences } from './file-references.ts'
 import { runGit } from './git.ts'
 import { diffFor, summaryFor } from './workspace-changes.ts'
@@ -656,6 +657,12 @@ const AGENT_HANDLERS = {
     GET: async (_route, { ctx, req, res, service }) => {
       await streamFrames(ctx, req, res, 'command and skill catalogs', 'frame', signal =>
         followCatalogEvents(ctx, signal), service.config.heartbeatMs)
+    },
+  }),
+  'goal-activation-events': entry('goal-activation-events', {
+    GET: async (_route, { ctx, req, res, service }) => {
+      await streamFrames(ctx, req, res, 'goal activation', 'frame', signal =>
+        followGoalActivationEvents(ctx, signal), service.config.heartbeatMs)
     },
   }),
   'catalog-skills': entry('catalog-skills', {

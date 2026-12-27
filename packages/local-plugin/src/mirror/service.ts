@@ -84,6 +84,7 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
+import { GoalActivationBridge } from './goal-activation-bridge.ts'
 import { MirrorReplayWindows } from './replay-windows.ts'
 import { ClientClaimState } from './client-claim.ts'
 import { markPlaced, spanInsideWindow } from './event-projector.ts'
@@ -1256,6 +1257,8 @@ export class RemoteMirrorService {
   #changesPrefetch: ((sessionId: string, target: RemoteChangeTarget) => Promise<void>) | undefined
   /** Approval streams, replay dedup and the queue that waits for a mount. */
   readonly #approvals: ApprovalBridge
+  /** Remote goal activation edges forwarded into local Host events. */
+  readonly #goalActivation: GoalActivationBridge
   /**
    * Pending-queue reads and queue mutations, forwarded to the owning host.
    *
@@ -1448,6 +1451,11 @@ export class RemoteMirrorService {
       hosts,
       ...queries,
     })
+    this.#goalActivation = new GoalActivationBridge({
+      ctx,
+      hosts,
+      recordFor: (hostId, remoteSessionId) => this.#sessionRows[key(hostId, remoteSessionId)],
+    })
     this.#pendingQueue = new PendingQueueBridge({
       hosts,
       mirrorFor: (localSessionId: string) => this.mirrorFor(localSessionId),
@@ -1615,6 +1623,7 @@ export class RemoteMirrorService {
     await settleAll([...shadowIds].map(id => async () => { await this.#deleteShadow(id) }))
     this.#approvals.dispose()
     this.#questions.dispose()
+    this.#goalActivation.dispose()
     this.#runtimes.clear()
     this.#registrations.clear()
     this.#sessionDetachers.clear()
@@ -4491,6 +4500,7 @@ export class RemoteMirrorService {
   #ensureHostStreams(host: HostView): void {
     this.#approvals.ensureStream(host)
     this.#questions.ensureStream(host)
+    this.#goalActivation.ensureStream(host)
   }
 
   async #syncHost(host: HostView): Promise<void> {
