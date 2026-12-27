@@ -619,6 +619,7 @@ export function remapRemoteEvent(
       : { op: 'replace', startSeq: span.startSeq, endSeq: span.endSeq }
 
   const remappedData = feedbackEventData(event, localSessionId).data
+    ?? timelineEventData(event, localSessionId).data
     ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
   const data = remapEventData(event.type, remappedData, remoteToLocal).data
   const finalData = degraded === undefined ? data : mergeDegraded(data, degraded)
@@ -653,6 +654,34 @@ export function feedbackEventData(
 ): { data?: unknown } {
   if (localSessionId === undefined || localSessionId === '') return {}
   if (event.type !== 'feedback/message-put' && event.type !== 'feedback/message-delete') return {}
+  if (typeof event.data !== 'object' || event.data === null || Array.isArray(event.data)) return {}
+  const record = event.data as Record<string, unknown>
+  if (typeof record.sessionId !== 'string' || record.sessionId === localSessionId) return {}
+  return { data: { ...record, sessionId: localSessionId } }
+}
+
+/**
+ * Rewrite the Session id a replayed Timeline record names into this log's id.
+ *
+ * Every `plugin:timeline/*` record carries the owning Session's id in
+ * `data.sessionId` (`dsh-timeline` writes `session.id` on the host), and its
+ * projection folds a record only when that id equals the Session being read
+ * (`foldRecord` in `dsh-timeline/src/projection.ts`). The mirror's local
+ * Session has a different id from the remote one, so without this rewrite the
+ * replayed tree, annotation, priority and report records are all discarded as
+ * belonging to another Session. Only that one field is replaced; every other
+ * field of the record travels unchanged. Other plugin records are not touched.
+ *
+ * @param event - event about to be appended or seeded locally.
+ * @param localSessionId - this mirror's local Session id, when known.
+ * @returns a `data` override, or nothing when this event needs no rewrite.
+ */
+export function timelineEventData(
+  event: RemoteSessionEvent,
+  localSessionId: string | undefined,
+): { data?: unknown } {
+  if (localSessionId === undefined || localSessionId === '') return {}
+  if (!event.type.startsWith('plugin:timeline/')) return {}
   if (typeof event.data !== 'object' || event.data === null || Array.isArray(event.data)) return {}
   const record = event.data as Record<string, unknown>
   if (typeof record.sessionId !== 'string' || record.sessionId === localSessionId) return {}
@@ -926,9 +955,26 @@ export function isInjectedContext(event: RemoteSessionEvent): boolean {
  * diffed against.
  *
  * Local-view sources are here for a second reason: this side writes its own copy
- * from a projection (`plan-mode`, `model-selection`) or replaces it with a live
- * card (`user-approval`), so a replayed one would duplicate state the Host
+ * from a projection (`model-selection`) or replaces it with a live card
+ * (`user-approval`), so a replayed one would duplicate state the Host
  * already tracks.
+ *
+ * Two sources that once looked like local-view copies are deliberately NOT
+ * listed, because rc5 made them durable conversation facts the remote host
+ * wrote for this very transcript:
+ *
+ * - `session-reference` is the `recall` message that follows a
+ *   `[label](dsh-session:…)` mention. It carries the cited labels the chat's
+ *   `ReferenceLabelProjector` reads from the following context node; dropping
+ *   it blanked the bubble's reference summary. Keeping it does not inject
+ *   anything into a local model (a mirror has no local model loop), and it is
+ *   not standing context: `form: 'recall'`.
+ * - `plan-mode` is rc5's `form: 'notice'` narration ("The user switched this
+ *   session to plan mode."). It is the user-visible confirmation of a
+ *   committed mode change, not duplicated state: a mirror replays the
+ *   remote's switch rather than running a local pre-step that would write its
+ *   own copy. Dropping it made the plan-mode switch vanish from the
+ *   transcript.
  */
 export const INJECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
   // Standing model context, republished as it changes.
@@ -939,16 +985,13 @@ export const INJECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
   'tmux-context',
   'repeat-tool-reminder',
   // One-off injections whose local equivalent is the surface that already shows
-  // them: an invoked skill body is in the skill's own card, and a `@` reference
-  // resolves to this side's file tree rather than the remote's.
+  // them: an invoked skill body is in the skill's own card.
   'skill-invocation',
-  'session-reference',
   // A committed directory change, announced into model history beside it. The
   // change is the fact and replays as a projection; the sentence is context the
   // local working-directory projection already states.
   'working-directory',
   // Local-view state this side projects or bridges itself.
-  'plan-mode',
   'model-selection',
   'user-approval',
 ])
@@ -1097,7 +1140,8 @@ export function toSeedEvent(
   const sourceEventSeqs = event.sourceEventSeqs
     ?.map(source => map.get(source))
     .filter((source): source is number => source !== undefined)
-  const remappedData = feedbackEventData(event, localSessionId)?.data
+  const remappedData = feedbackEventData(event, localSessionId).data
+    ?? timelineEventData(event, localSessionId).data
     ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
   return {
     seq,
@@ -1355,7 +1399,10 @@ interface LocalPathReference {
  * The quoted form `@"…"` is recognized because that is how the composer itself
  * spells a path containing spaces — which is also how the remote menu spells one,
  * so quoting says nothing about which machine owns the path and the same
- * absolute-path test decides.
+ * absolute-path test decides. A bare UNC path `@\\server\share\file` is matched
+ * unquoted too: rc5's Desktop composer leaves a UNC path without spaces
+ * unquoted (`formatFileMention`), and without this arm it would reach the remote
+ * as literal text naming a share on this network, rather than crossing as bytes.
  *
  * @param text - one text content part.
  * @param platform - the machine whose spellings count; defaults to the one this
@@ -1370,6 +1417,10 @@ export function localPathReferences(text: string, platform: string = process.pla
   const patterns: readonly RegExp[] = [
     /@"([^"\r\n]+)"/gu,
     /@([A-Za-z]:[\\/][^\s"'<>|]*)/gu,
+    // A UNC path: two leading backslashes, then a server and share. The
+    // quoted form above catches one with spaces; this arm is the unquoted
+    // spelling the Desktop composer emits when the path has none.
+    /@(\\\\[^\s"'<>|]+)/gu,
     /@(\/{1}[^\s"'<>|]*)/gu,
   ]
   for (const pattern of patterns) {
@@ -1380,7 +1431,7 @@ export function localPathReferences(text: string, platform: string = process.pla
       if (seen.has(token)) continue
       const path = raw.trim()
       // A lone separator or a bare drive root is not a file request.
-      if (path === '' || /^[A-Za-z]:[\\/]?$/u.test(path) || /^\/{1,2}$/u.test(path)) continue
+      if (path === '' || /^[A-Za-z]:[\\/]?$/u.test(path) || /^\/{1,2}$/u.test(path) || /^\\\\$/u.test(path)) continue
       if (!isLocalAbsolutePath(path, platform)) continue
       seen.add(token)
       found.push({ token, path })

@@ -60,13 +60,15 @@ interface AgentLike {
   readonly sessionId?: unknown
 }
 
-/** What a hosted read answers, before it is unwrapped into the stock result. */
-interface HostedGoalRead {
-  readonly ok: boolean
-  readonly value?: { readonly activation?: unknown }
-  readonly error?: unknown
-}
-
+/**
+ * What a hosted read answers, before it is unwrapped into the stock result.
+ *
+ * The Host's `host/session/goal` endpoint answers `MirrorGoalAnswer | null`:
+ * `null` for a Session that is not a materialized mirror, `{}` for a mirror that
+ * currently holds no goal, and `{ view }` when the owning process has one. The
+ * browser's `goals.get` Remote answers a `RemoteResult<GoalView | undefined>`
+ * instead, so the two shapes are deliberately translated at this boundary.
+ */
 /**
  * The Session id one `get` argument names.
  *
@@ -92,14 +94,27 @@ function sessionIdOf(agent: unknown): string | undefined {
  *
  * `RemoteResult` is `{ ok: true, value }` or `{ ok: false, error }`; the banner
  * only reads `ok` and `value.activation`, and its failure path keeps the last
- * snapshot, so forwarding a refusal as a refusal is the whole contract.
+ * snapshot, so forwarding a refusal as a refusal is the whole contract. rc5's
+ * `activation-source.ts` reads exactly this shape (`result.value` is a
+ * `GoalView | undefined`), while this plugin's Host endpoint answers
+ * `MirrorGoalAnswer | null` (`{ view }`, `{}`, or `null`); see
+ * {@link asRemoteResult} for the boundary translation.
  *
  * @param answer - the host's answer, or null for a Session that is not a mirror.
  * @returns the wrapped result, or undefined when this call is not this module's.
  */
-function asRemoteResult(answer: HostedGoalRead | null): unknown {
-  if (answer === null) return undefined
-  return answer
+function asRemoteResult(answer: unknown): unknown {
+  if (answer === null || answer === undefined) return undefined
+  if (typeof answer !== 'object' || Array.isArray(answer)) return undefined
+  const record = answer as Record<string, unknown>
+  // A composition that already answers a RemoteResult is passed through, so a
+  // newer Host can keep the stock contract without another adapter version.
+  if (typeof record.ok === 'boolean') return answer
+  if ('error' in record && !('view' in record)) {
+    return { ok: false, error: record.error }
+  }
+  const view = record.view
+  return { ok: true, value: view === null || view === undefined ? undefined : view }
 }
 
 /**
@@ -127,17 +142,49 @@ export function installMirrorGoalActivation(
   const goals = remote?.goals
   if (goals === undefined || typeof goals.get !== 'function') return undefined
   const original = goals.get.bind(goals)
-  goals.get = (agent: unknown) => {
+  // rc5's generated Remote client installs each namespace method as an
+  // own, configurable getter with no setter (`RemoteNamespaceService.install`
+  // in `dsh-api-gateway/src/client/index.ts`). Assigning `goals.get = ...`
+  // therefore throws `TypeError: Cannot set property get ... which has only a
+  // getter` in strict mode and takes the whole plugin mount down. Replace the
+  // property descriptor instead, and keep the exact original descriptor so a
+  // dispose restores the stock accessor rather than freezing a bound copy.
+  const ownDescriptor = Object.getOwnPropertyDescriptor(goals, 'get')
+  const routed = (agent: unknown) => {
     const sessionId = sessionIdOf(agent)
     // Nothing to route: the caller named no Session, so the stock read is the
     // only thing that can answer.
     if (sessionId === undefined) return original(agent)
     return api.sessionGoal(sessionId).then(
-      answer => asRemoteResult(answer as HostedGoalRead | null) ?? original(agent),
+      answer => asRemoteResult(answer) ?? original(agent),
       // A Host that cannot answer proves nothing about the Session, so the
       // local fold stays authoritative rather than the banner going blank.
       () => original(agent),
     )
   }
-  return () => { goals.get = original }
+  try {
+    Object.defineProperty(goals, 'get', {
+      configurable: ownDescriptor?.configurable ?? true,
+      enumerable: ownDescriptor?.enumerable ?? true,
+      writable: true,
+      value: routed,
+    })
+  } catch (error) {
+    // A non-configurable method cannot be replaced without changing identity
+    // for every other caller; leave the composition untouched rather than
+    // turning a compatibility mismatch into a mount failure.
+    return undefined
+  }
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    if (ownDescriptor === undefined) {
+      // The method was inherited from the prototype; removing our own property
+      // uncovers it again.
+      Reflect.deleteProperty(goals, 'get')
+      return
+    }
+    Object.defineProperty(goals, 'get', ownDescriptor)
+  }
 }

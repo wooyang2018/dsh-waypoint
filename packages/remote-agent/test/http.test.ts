@@ -17,6 +17,7 @@ import {
   sessionCancelPath,
   sessionForkPath,
   sessionGoalsPath,
+  sessionProjectionsPath,
   sessionModelPath,
   sessionPromptPath,
   sessionPath,
@@ -1266,6 +1267,7 @@ describe('every agent route answers its own method', () => {
     'session-goals': { path: sessionGoalsPath('s1'), method: 'POST' },
     'session-team': { path: sessionTeamPath('s1'), method: 'POST' },
     'session-pending': { path: sessionPendingPath('s1'), method: 'GET' },
+    'session-projections': { path: sessionProjectionsPath('s1'), method: 'GET' },
     'session-queue': { path: sessionQueuePath('s1'), method: 'POST' },
     'session-jobs': { path: `${sessionPath('s1')}/jobs`, method: 'GET' },
     'session-job-follow': { path: `${sessionPath('s1')}/jobs/job-1`, method: 'GET' },
@@ -1316,6 +1318,7 @@ describe('every agent route answers its own method', () => {
     'schedule-delete-inactive': { path: AGENT_ROUTES.scheduleDeleteInactive, method: 'POST' },
     'schedule-delivery-limits': { path: AGENT_ROUTES.scheduleDeliveryLimits, method: 'GET' },
     'schedule-events': { path: AGENT_ROUTES.scheduleEvents, method: 'GET' },
+    'timeline-edit': { path: AGENT_ROUTES.timelineEdit, method: 'POST' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
   /** The narrowest host that survives every handler being dispatched. */
@@ -1393,6 +1396,8 @@ describe('every agent route answers its own method', () => {
       goalOperation: async () => ({ kind: 'cleared' }),
       setTeamMode: async () => ({ enabled: true }),
       pendingState: async () => ({ queue: { 'next-turn': [], 'next-step': [] }, plan: { active: false } }),
+      sessionProjections: async () => ({ kind: 'sequenced' as const, asOfSeq: 0, values: {} }),
+      timelineEdit: async () => ({ ok: true as const, value: { action: 'priority' } }),
       // A recognition probe, not a behaviour one: any `accepted` receipt proves the
       // route dispatched. What makes `updateQueue` worth recognizing is that the
       // real one forwards to the Host's own controller, so a rename there must not

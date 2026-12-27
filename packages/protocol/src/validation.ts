@@ -43,6 +43,8 @@ import type {
   RemoteWorkspace,
   RenameSessionResult,
   RenameWorkspaceResult,
+  RemoteSessionProjectionsValue,
+  RemoteTimelineEditResult,
   SessionSnapshot,
   SessionStreamFrame,
   StartSubagentResult,
@@ -1284,4 +1286,40 @@ export function isRemoteScheduleDeleteInactive(value: unknown): value is RemoteS
 /** Guard for the Host's delivery limits. */
 export function isRemoteScheduleDeliveryLimits(value: unknown): value is RemoteScheduleDeliveryLimits {
   return isRecord(value) && typeof value.newSessionIntervalSeconds === 'number'
+}
+
+/**
+ * Guard for one Timeline edit result.
+ *
+ * Both arms are the route's own business union: `{ok:true, value}` carries the
+ * remote Timeline's `UserEditResult` verbatim (this package does not depend on
+ * that optional package, so the value stays unknown), and `{ok:false, error}`
+ * carries a named failure with a string `code`, a string `message` and optional
+ * opaque `details`. A future failure arm with extra fields is accepted, like the
+ * feedback union, so a newer Timeline is not rejected for adding detail.
+ */
+export function isRemoteTimelineEditResult(value: unknown): value is RemoteTimelineEditResult {
+  if (!isRecord(value)) return false
+  if (value.ok === true) return 'value' in value
+  if (value.ok !== false || !isRecord(value.error)) return false
+  const error = value.error
+  return isString(error.code) && error.code !== '' && isString(error.message)
+}
+
+/**
+ * Guard for one Session projections answer.
+ *
+ * `null` is a legitimate answer (the remote has no such Session). Otherwise the
+ * remote controller returns exact `sequenced` values carrying `asOfSeq`, or
+ * `migration-required` cache hints without a sequence. Every projection value is
+ * owned by the remote projection registry and treated as opaque here.
+ */
+export function isRemoteSessionProjectionsValue(value: unknown): value is RemoteSessionProjectionsValue {
+  if (value === null) return true
+  if (!isRecord(value) || !isRecord(value.values)) return false
+  if (value.kind === 'sequenced') {
+    return typeof value.asOfSeq === 'number' && Number.isSafeInteger(value.asOfSeq) && value.asOfSeq >= 0
+  }
+  if (value.kind === 'migration-required') return true
+  return false
 }

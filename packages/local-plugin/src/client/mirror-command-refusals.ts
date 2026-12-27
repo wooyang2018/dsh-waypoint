@@ -9,9 +9,17 @@
  * The header menu's **Download** item reaches this action without a command line
  * and does not pass through the Host's command executor; this module covers that
  * surface. Typed `/export` is refused on the Host instead (see
- * `remote/catalog.ts`). Feedback used to be refused here too because its record
- * had nowhere to go; it is now forwarded to the host, so the dialog opens as it
- * does for a local Session and its writes travel to the owner of the log.
+ * `remote/catalog.ts`). rc5's companion **Copy as Markdown** action is also
+ * local to the browser, but its `SessionMarkdownCopyController` is a private
+ * variable created inside the export client plugin's `apply`, with no Context
+ * service name; its Header menu callback closes over that instance. The public
+ * `contextMenus.resolve` is not the path the built-in popup uses (it calls the
+ * registry internally), so this module does not claim to intercept it: the
+ * reliable mirror guard for that action is Host-side on `GET /api/session.markdown`
+ * (see `remote/http-guard.ts`). Feedback
+ * used to be refused here too because its record had nowhere to go; it is now
+ * forwarded to the host, so the dialog opens as it does for a local Session and
+ * its writes travel to the owner of the log.
  *
  * @module dsh-waypoint/client/mirror-command-refusals
  */
@@ -74,4 +82,5 @@ export function installMirrorCommandRefusals(ctx: Context, api: HostsApi, t: Tra
       return () => { controller.download = original }
     }, 'dsh-waypoint: refuse export for mirrors')
   })
+
 }

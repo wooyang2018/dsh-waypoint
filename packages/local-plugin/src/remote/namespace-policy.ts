@@ -120,7 +120,12 @@ export const MIRRORED_NAMESPACE_POLICY = {
   userQuestions: 'delegate',
   /** The plugin-inspector surface acts on this Host's own Agent. */
   dynamicCordisRunner: 'delegate',
-  /** Reference candidates for one Agent: a read of this Host's composition. */
+  /**
+   * Reference candidates for one Agent: `delegate` for a local Session, while
+   * `installMirroredSessionReferences` overrides the decorated
+   * `remoteExportCandidates` instance method for mirrors so this Host's shadow
+   * Sessions and local ids never become remote mentions.
+   */
   sessionReferenceResolver: 'delegate',
   /** Recommendations for one Agent: a read, with no Session state behind it. */
   pluginRecommendations: 'delegate',

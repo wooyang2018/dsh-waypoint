@@ -17,7 +17,7 @@ import { assertAnsweringClientContract } from './mirror/answering-client.ts'
 import { installRemoteSessionArchive, checkArchiveContract } from './remote/archive.ts'
 import { installRemoteSessionRename, checkRenameContract } from './remote/rename.ts'
 import { installRemoteWorkspaceRename, checkWorkspaceRenameContract } from './remote/workspace-rename.ts'
-import { installRemoteWorkspaceFiles } from './remote/files.ts'
+import { installRemoteOfficeKitRefusal, installRemoteWorkspaceFiles } from './remote/files.ts'
 import { installRemoteConfine } from './remote/sandbox.ts'
 import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
@@ -30,6 +30,8 @@ import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
 import { installRemoteFileReferences } from './remote/file-references.ts'
 import { installMirroredWorktreeRefusal } from './remote/worktree.ts'
 import { installRemoteSessionQueue } from './remote/session-queue.ts'
+import { installHttpGuard } from './remote/http-guard.ts'
+import { installProjectionOverlay } from './remote/projection-bridge.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import {
   installMirroredApprovalPolicy,
@@ -45,6 +47,7 @@ import {
   installMirroredTeamMode,
   installMirroredToolResultStream,
   installMirroredAgentPreset,
+  installMirroredSessionReferences,
   installMirroredUserQuestionAnswer,
   installUnclassifiedRefusals,
   reportUnclassifiedNamespaces,
@@ -286,6 +289,35 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   }
 
   installRemoteToolGuards(ctx)
+  // rc5's non-Gateway surfaces: the timeline panel's edit channel is a generic
+  // Connection RPC route, not a Typert Remote method, and the open-in-app
+  // directory opener is a plain Host HTTP route owned by another plugin. Both
+  // are decided at the one public request waterfall before local route dispatch.
+  ctx.effect(
+    () => installHttpGuard(ctx, mirrors, service),
+    'dsh-waypoint: mirrored HTTP route guard',
+  )
+  // OfficeKit's stock renderer compares `source.absolutePath` against
+  // `ctx.fs.processPath`; for a mirror the adapter maps the former to the local
+  // anchor and the latter to the remote path, so the stock renderer can only
+  // answer source-changed. Refuse mirror renders with a remote-host message.
+  ctx.effect(
+    () => installRemoteOfficeKitRefusal(ctx, mirrors),
+    'dsh-waypoint: mirrored Office preview refusal',
+  )
+  // rc5 computes projections only on the Host that drives the Session. The
+  // local Host's fold cannot answer process state that exists only on the
+  // owning Host (`plan`, `permissions`, the remote timeline view). The overlay
+  // wraps `sessionController`'s outward projection read/push methods: it
+  // strips locally folded copies of those keys for mirrors and serves the
+  // remote authority's values, falling back to the local fold when the owner
+  // cannot answer.
+  ctx.inject(['sessionController'], child => {
+    child.effect(
+      () => installProjectionOverlay(child, mirrors, service),
+      'dsh-waypoint: mirrored projection overlay',
+    )
+  })
   ctx.inject(['tools'], child => {
     // The tool registry has no per-registration step-time condition, so visibility
     // is re-applied on demand instead of being read by the registry on each model
@@ -313,6 +345,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     // refuses the switch instead of appending a node the host never wrote. A draft
     // keeps the stock method: its preset is consumed by `createSession`.
     ['agentPresets', installMirroredAgentPreset, 'agent-preset refusal'],
+    // rc5's session references (`@[label](dsh-session:…)`) are resolved from
+    // the local Session index, where a mirrored Session's own candidates are
+    // local shadows whose ids mean nothing on the owning host. Return no local
+    // candidates for a mirror until the remote resolver route exists.
+    ['sessionReferenceResolver', installMirroredSessionReferences, 'session reference candidates'],
     ['sessionController', installMirroredSessionFork, 'fork forwarding'],
     // A second pass over the same service is deliberate: each installer replaces
     // its own methods, and `replaceMethods` restores exactly what it took, so two

@@ -394,6 +394,28 @@ export type AgentCapability =
    * the user reads.
    */
   | 'session.job-kill'
+  /**
+   * The agent serves `GET /sessions/:sessionId/projections`, reading the remote
+   * Host's Session projection registry without activating the Session.
+   *
+   * Projections such as `timeline`, `plan` and `permissions` are folded on the
+   * process that runs the conversation. A mirrored Session's local fold sees only
+   * the replayed window (and the local id it was given), so a client that must
+   * show the host's exact values asks the host when this capability is present;
+   * an agent that predates the route does not advertise it.
+   */
+  | 'session.projections'
+  /**
+   * The agent serves `POST /timeline/edit`, applying user edits to the remote
+   * Host's active Timeline storage.
+   *
+   * The Timeline panel's RPC channel exists only on the remote Host's web server,
+   * so edits made against a mirrored Session must travel through this route to
+   * land on the process that owns the Timeline projection. Advertised only when
+   * the remote profile composes a `timeline` service with a callable `edit`
+   * method; an agent without it refuses the edit instead of writing locally.
+   */
+  | 'session.timeline'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
@@ -1351,3 +1373,56 @@ export interface RemoteAssistantFrame {
     | { readonly kind: 'committed'; readonly eventType: string; readonly seq: number }
     | { readonly kind: 'abandoned' }
 }
+
+/**
+ * One `timeline.edit` result, as the remote Timeline storage answered it.
+ *
+ * The Timeline package owns the `UserEditResult` union (import, remove, control,
+ * delivery, annotate and priority arms, each with its own fields); this protocol
+ * carries it verbatim rather than mirroring a union that grows with that package.
+ * Failures are the route's own named business codes — `timeline/unavailable`
+ * when the host composes no writable Timeline, `timeline/request-failed` when
+ * the storage rejected the edit — and never take down the transport envelope.
+ */
+export type RemoteTimelineEditResult =
+  | { readonly ok: true; readonly value: unknown }
+  | {
+    readonly ok: false
+    readonly error: {
+      readonly code: string
+      readonly message: string
+      readonly details?: unknown
+    }
+  }
+
+/**
+ * Values the remote Host's Session projection registry reports at one cut.
+ *
+ * The host's own projection package contributes the known keys; this protocol
+ * treats every value as opaque JSON, preserving them verbatim for a local bridge
+ * to publish. `migration-required` carries sequence-free cache hints instead of
+ * an exact baseline.
+ */
+export interface RemoteSessionProjectionValues {
+  readonly [key: string]: unknown
+}
+
+/**
+ * One `session.projections` read, or `null` when the remote has no such Session.
+ *
+ * Mirrors the remote Session controller's `SessionProjectionsValue`: exact
+ * sequenced values at `asOfSeq`, migration cache hints, or absence. A host that
+ * cannot answer the read at all fails with the named protocol code
+ * `session/projections-unavailable` rather than inventing an empty value map.
+ */
+export type RemoteSessionProjectionsValue =
+  | {
+    readonly kind: 'sequenced'
+    readonly asOfSeq: number
+    readonly values: RemoteSessionProjectionValues
+  }
+  | {
+    readonly kind: 'migration-required'
+    readonly values: RemoteSessionProjectionValues
+  }
+  | null

@@ -280,7 +280,7 @@ export function deliverForwardedUrl(options: {
 /**
  * Put a forwarded address in a tab of its own, from a click that asked for one.
  *
- * A modifier (`ctrl`/`meta`/`shift`) and `target=_blank` mean "not this page",
+ * A modifier (`ctrl`/`meta`/`shift`/`alt`) and `target=_blank` mean "not this page",
  * so the sidebar — which can only take over the pane beside the conversation —
  * is not a candidate at all. That leaves the claimed window as the carrier that
  * honours the request, and it is `null` in exactly the environment where every

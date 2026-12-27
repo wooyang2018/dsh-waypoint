@@ -772,15 +772,89 @@ describe('menu freshness', () => {
   })
 
   it('invalidates an unexpired cache when the remote host reports a catalog change', async () => {
-    const h = harness()
+      const h = harness()
+      try {
+        await h.commands.list(h.agent)
+        h.host.commands = [...h.host.commands, { name: 'plan', description: 'Enter plan mode' }]
+        h.emitCatalogChange()
+        await new Promise(resolve => setImmediate(resolve))
+        const listed = await h.commands.list(h.agent) as { name: string }[]
+        assert.ok(listed.some(command => command.name === 'plan'))
+        assert.ok(h.emitted.includes('commands/change'))
+      } finally {
+        h.restore()
+      }
+    })
+
+  it('announces plugin-manager/changed with a legal PluginChange reason, never the retired remote string', async () => {
+    // rc5 PluginChange.reason is 'plugin' | 'bundle' | 'install' | 'remove'.
+    // The skills catalog is invalidated through that event; a payload with an
+    // invented reason would be rejected by any strict subscriber.
+    const payloads: Array<{ name: string; payload: unknown }> = []
+    const emitted: string[] = []
+    const skills = { list: async () => ({ skills: [] }) }
+    const ctx = {
+      logger: { debug() {}, warn() {}, info() {} },
+      get(key: string) {
+        if (key === 'sessionSkillCatalog') return skills
+        return undefined
+      },
+      emit(name: string, payload?: unknown) {
+        emitted.push(name)
+        payloads.push({ name, payload })
+      },
+    }
+    const restore = installRemoteCatalog(
+      ctx as never,
+      { catalogAddressFor: () => undefined } as never,
+      {} as never,
+      resolveConfig({ mirrorRemoteCatalog: true }),
+      'sessionSkillCatalog',
+      (invalidate) => {
+        // Directly exercise the invalidation hook, which is what a host catalog
+        // change or a preset replay calls.
+        invalidate(undefined, 'host-1')
+        return () => {}
+      },
+    )
     try {
-      await h.commands.list(h.agent)
-      h.host.commands = [...h.host.commands, { name: 'plan', description: 'Enter plan mode' }]
-      h.emitCatalogChange()
-      await new Promise(resolve => setImmediate(resolve))
-      const listed = await h.commands.list(h.agent) as { name: string }[]
-      assert.ok(listed.some(command => command.name === 'plan'))
-      assert.ok(h.emitted.includes('commands/change'))
+      const pluginChanges = payloads.filter(entry => entry.name === 'plugin-manager/changed')
+      assert.equal(pluginChanges.length, 1, 'one invalidation announces the plugin change once')
+      const reason = (pluginChanges[0]?.payload as { reason?: unknown } | undefined)?.reason
+      assert.ok(
+        reason === 'plugin' || reason === 'bundle' || reason === 'install' || reason === 'remove',
+        `reason must be a legal PluginChange reason, got ${String(reason)}`,
+      )
+      assert.notEqual(reason, 'remote', 'the old non-contract string must not be emitted')
+    } finally {
+      restore()
+    }
+  })
+
+  it('refuses a command whose multiple attachments exceed the shared prompt body cap before sending or materializing', async () => {
+    const MIB = 1024 * 1024
+    const h = harness()
+    // Each image arrives already base64-encoded from the browser. 7 MiB of raw
+    // bytes encode to ~9.33 MiB of `data`; two images sum to ~18.7 MiB, past the
+    // 12 MiB body cap even though neither image has a per-image limit.
+    const encodedImage = Buffer.alloc(7 * MIB, 1).toString('base64')
+    try {
+      await assert.rejects(
+        () => Promise.resolve(h.commands.execute(h.agent, '/note hi', [
+          { type: 'image', data: encodedImage, mediaType: 'image/png', name: 'left.png' },
+          { type: 'image', data: encodedImage, mediaType: 'image/png', name: 'right.png' },
+        ], new AbortController().signal)),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'the refusal is a LocalError')
+          assert.equal(error.code, 'request/invalid')
+          assert.equal(error.retryable, false)
+          assert.equal(error.ui?.key, 'error.mirrorPromptTooLarge')
+          assert.deepEqual(error.ui?.params, { limit: 12, names: 'left.png, right.png' })
+          return true
+        },
+      )
+      assert.equal(h.host.executions.length, 0, 'nothing reaches the host')
+      assert.deepEqual(h.materialized, [], 'a refused command must not materialize a draft')
     } finally {
       h.restore()
     }

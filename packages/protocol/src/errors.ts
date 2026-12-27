@@ -212,6 +212,40 @@ export const PROTOCOL_ERROR_CODES = [
   'terminal/unavailable',
   'terminal/error',
   'terminal/limit-reached',
+  /**
+   * The remote Host cannot answer a Session projection read.
+   *
+   * Its profile composes no Session controller with a `projections` method, or
+   * the read failed for a reason other than an absent Session (which is the
+   * ordinary `null` answer). `details: { sessionId, reason? }`, where `reason`
+   * is the remote's own error code when it supplied one.
+   */
+  'session/projections-unavailable',
+  /**
+   * The remote Host cannot apply a Timeline edit.
+   *
+   * The profile composes no `timeline` service with a callable `edit` method.
+   * `POST /timeline/edit` normally reports this inside its `{ok:false}` business
+   * union; the code is also part of the protocol vocabulary so a local caller
+   * can name the same condition when it refuses before sending.
+   */
+  'timeline/unavailable',
+  /**
+   * The remote Timeline refused the edit itself.
+   *
+   * The request reached the remote Timeline storage and was rejected there (its
+   * Zod schema, persistence or domain rules). The business union carries the
+   * storage's own sentence; this code names the same condition for local callers.
+   */
+  'timeline/request-failed',
+  /**
+   * A Timeline edit needs owner access the caller does not have.
+   *
+   * The remote Timeline RPC channel answers this for a non-owner principal; the
+   * agent's bearer-authenticated route only carries it through when a storage
+   * composition reports it.
+   */
+  'timeline/forbidden',
   'internal',
 ] as const
 
@@ -280,6 +314,8 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'changes/unavailable':
     case 'terminal/unavailable':
     case 'terminal/limit-reached':
+    case 'session/projections-unavailable':
+    case 'timeline/unavailable':
     case 'schedule/target-archived':
       return 409
     case 'agent/not-ready':
@@ -293,10 +329,13 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/unsupported':
       return 501
     case 'terminal/error':
+    case 'timeline/request-failed':
     case 'workspace-file/search-failed':
       return 500
     case 'workspace-file/watch-unsupported':
       return 501
+    case 'timeline/forbidden':
+      return 403
     case 'internal':
       return 500
   }

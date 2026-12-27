@@ -53,6 +53,15 @@ export const AGENT_ROUTES = {
   scheduleDeleteInactive: `${AGENT_API_PREFIX}/schedule/delete-inactive`,
   scheduleDeliveryLimits: `${AGENT_API_PREFIX}/schedule/delivery-limits`,
   scheduleEvents: `${AGENT_API_PREFIX}/schedule/events`,
+  /**
+   * Apply one user edit to the remote host's active Timeline storage.
+   *
+   * The Timeline panel's own RPC channel (`/timeline`) only exists on the
+   * Host's web server; this route is how a mirrored Session's edits reach
+   * the process that owns the Timeline projection instead of landing on the
+   * local mirror.
+   */
+  timelineEdit: `${AGENT_API_PREFIX}/timeline/edit`,
 } as const
 
 /** Path of the Host-wide Schedule task catalog. */
@@ -89,6 +98,14 @@ export type AgentRoute =
   | { readonly kind: 'session-rename'; readonly sessionId: string }
   | { readonly kind: 'session-working-directory'; readonly sessionId: string }
   | { readonly kind: 'session-goals'; readonly sessionId: string }
+  /**
+   * One non-activating read of the remote registry's Session projections.
+   *
+   * `GET /sessions/:sessionId/projections` returns the same
+   * `SessionProjectionsValue` the remote Host's Session controller answers
+   * its own browser, or `null` when the Session is absent there.
+   */
+  | { readonly kind: 'session-projections'; readonly sessionId: string }
   | { readonly kind: 'session-team'; readonly sessionId: string }
   | { readonly kind: 'session-pending'; readonly sessionId: string }
   | { readonly kind: 'session-queue'; readonly sessionId: string }
@@ -131,6 +148,7 @@ export type AgentRoute =
   | { readonly kind: 'schedule-delete-inactive' }
   | { readonly kind: 'schedule-delivery-limits' }
   | { readonly kind: 'schedule-events' }
+  | { readonly kind: 'timeline-edit' }
   | { readonly kind: 'terminals' }
   | { readonly kind: 'terminal-environment' }
   | { readonly kind: 'terminal-shells' }
@@ -204,6 +222,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   rename: 'session-rename',
   'working-directory': 'session-working-directory',
   goals: 'session-goals',
+  projections: 'session-projections',
   team: 'session-team',
   jobs: 'session-jobs',
   pending: 'session-pending',
@@ -373,6 +392,17 @@ export function sessionWorkingDirectoryPath(sessionId: string): string {
  */
 export function sessionGoalsPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'goals')
+}
+
+/**
+ * Path that reads one remote Session's registry projections.
+ *
+ * A non-activating read: the remote Session controller answers from its live
+ * projection registry or a passive cold observation, without resuming the
+ * Session or writing its log.
+ */
+export function sessionProjectionsPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'projections')
 }
 
 /** Path that sets one Session tree's Team mode on its owning host. */
@@ -633,6 +663,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.scheduleDeleteInactive]: { kind: 'schedule-delete-inactive' },
   [AGENT_ROUTES.scheduleDeliveryLimits]: { kind: 'schedule-delivery-limits' },
   [AGENT_ROUTES.scheduleEvents]: { kind: 'schedule-events' },
+  [AGENT_ROUTES.timelineEdit]: { kind: 'timeline-edit' },
   [AGENT_ROUTES.terminals]: { kind: 'terminals' },
   [AGENT_ROUTES.terminalEnvironment]: { kind: 'terminal-environment' },
   [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },

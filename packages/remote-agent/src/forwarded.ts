@@ -236,6 +236,35 @@ export interface ForwardedSessionFeedback {
 }
 
 /**
+ * The slice of the Host's optional `timeline` storage a forwarded edit calls.
+ *
+ * `@deepseek-ai/dsh-timeline` is an experimental package the profile may not
+ * compose, so this agent never imports it (not even for types): the service is
+ * reached through `ctx.get('timeline')` and only the one public method the
+ * Timeline panel's `/timeline edit` RPC calls is named here. The request and
+ * result are the Timeline package's own Zod shapes; the agent forwards them
+ * whole and does not re-validate or rewrite either side.
+ */
+export interface ForwardedTimelineService {
+  edit(payload: unknown): Promise<unknown>
+}
+
+/**
+ * The slice of the Host's `sessionController` a forwarded projections read calls.
+ *
+ * `projections` is a passive read: it returns exact `sequenced` projection
+ * values for a live Session, migration cache hints for an un-migrated log, or
+ * `null` when the Session is absent. It must not activate the Session, so this
+ * route never resumes or writes one.
+ */
+export interface ForwardedSessionProjections {
+  projections?(
+    request: { readonly sessionId: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
+}
+
+/**
  * Read one of those services, or `undefined` when this profile omits it.
  *
  * `ctx.get` rather than the property accessor for every case: a profile that omits

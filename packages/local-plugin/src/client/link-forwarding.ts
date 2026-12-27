@@ -4,8 +4,8 @@
  * The right-sidebar browser renders pages on **this** machine, so
  * `http://localhost:5173` in a transcript resolves here rather than on the host
  * the Session runs on. Publishing the port on local loopback is the one hop
- * that makes the link work, and asking the user to type the port into Settings
- * first is the maintenance the whole feature exists to remove.
+ * that makes the link work, and asking the user to publish it by hand first is
+ * the maintenance the whole feature exists to remove.
  *
  * ## Why the mirror lookup is cached
  *
@@ -205,9 +205,18 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
   }, 'dsh-waypoint: loopback link forwarding')
 }
 
-/** Whether this click asked for a tab of its own, by modifier or by anchor. */
+/**
+ * Whether this click asked for a tab of its own, by modifier or by anchor.
+ *
+ * The modifiers are rc5 `MarkdownAnchor`'s own list: `metaKey`, `ctrlKey`,
+ * `shiftKey` and `altKey` all make its React handler return early and leave
+ * the native new-window gesture in place, so all four are a request for a
+ * tab of the click's own here too. `target="_blank"` is kept as a second
+ * signal because rc5's HTTP(S) anchors carry it (and `link-forward-click`
+ * expects them to open a window) even on an unmodified click.
+ */
 function opensOwnTab(event: MouseEvent, anchor: Element): boolean {
-  return event.ctrlKey || event.metaKey || event.shiftKey
+  return event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
     || anchor.getAttribute('target') === '_blank'
 }
 

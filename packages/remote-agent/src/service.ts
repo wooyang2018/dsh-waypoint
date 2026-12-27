@@ -117,6 +117,8 @@ import {
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
   type RemoteSessionEventPage,
+  type RemoteSessionProjectionsValue,
+  type RemoteTimelineEditResult,
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
 import { prepareWorkspacePath } from './workspace-path.ts'
@@ -137,8 +139,10 @@ import {
   type ForwardedMessageFeedback,
   type ForwardedPlanModeService,
   type ForwardedSessionFeedback,
+  type ForwardedSessionProjections,
   type ForwardedSubagentControl,
   type ForwardedTeamService,
+  type ForwardedTimelineService,
   type ForwardedWorkingDirectoryService,
 } from './forwarded.ts'
 import { scheduleService } from './schedule.ts'
@@ -643,6 +647,14 @@ export class RemoteAgentService {
         ...typeof this.#jobController()?.kill === 'function' ? ['session.job-kill' as const] : [],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
+        // Only a profile that composes the optional Timeline service with a
+        // callable `edit` can land an edit on the remote Timeline. An agent
+        // without it refuses the edit instead of writing the local mirror.
+        ...this.#timelineService() === undefined ? [] : ['session.timeline' as const],
+        // Projection reads are the remote Host's `sessionController.projections`:
+        // the route is always here, but a controller release without the passive
+        // read must not be advertised as able to answer it.
+        ...typeof this.#sessionProjections()?.projections === 'function' ? ['session.projections' as const] : [],
         // A host that composes no Schedule registry cannot answer for one, and
         // the manager must not offer a manager tab that only fails on use.
         ...scheduleService(this.ctx) === undefined ? [] : ['schedule.manage' as const],
@@ -1961,6 +1973,85 @@ export class RemoteAgentService {
   }
 
   /**
+   * Apply one user edit to the remote Host's active Timeline storage.
+   *
+   * Forwarded verbatim to the in-process `timeline.edit(payload)`: that method
+   * validates the request with the Timeline package's own Zod schema and writes
+   * only when it holds the Session's durable persistence. `payload.sessionId` is
+   * the remote Session id the caller already translated; this route neither
+   * rewrites nor resolves it against local agents. Every ordinary outcome is the
+   * `{ok, value | error}` business union (the route answers HTTP 200 for both),
+   * while an absent service is the same named `timeline/unavailable` failure so
+   * the local Timeline panel reads one predictable shape either way.
+   *
+   * @param payload - remote Timeline `editRequestSchema` shape, opaque here.
+   * @returns the Timeline's `UserEditResult` or its named failure.
+   */
+  async timelineEdit(payload: unknown): Promise<RemoteTimelineEditResult> {
+    const timeline = this.#timelineService()
+    if (timeline === undefined) {
+      return {
+        ok: false,
+        error: {
+          code: 'timeline/unavailable',
+          message: 'this host composes no writable Timeline service',
+        },
+      }
+    }
+    try {
+      return { ok: true, value: await timeline.edit(payload) }
+    } catch (error: unknown) {
+      const message = messageOf(error)
+      return {
+        ok: false,
+        error: {
+          code: 'timeline/request-failed',
+          message: message === '' ? 'Timeline request failed' : message,
+        },
+      }
+    }
+  }
+
+  /**
+   * Read one remote Session's exact registry projections, passively.
+   *
+   * Delegates to the remote Host's `sessionController.projections`, which reads
+   * the live projection registry or a passive cold observation without letting
+   * any Session event, and answers `null` for a Session that does not exist.
+   * Any other controller failure (or a controller release without the read) is
+   * normalised to the named protocol code `session/projections-unavailable` so
+   * the local bridge gets a predictable JSON failure instead of an internal 500.
+   *
+   * @param sessionId - remote Session id to read projections for.
+   * @returns the controller's `SessionProjectionsValue`, or `null` when absent.
+   */
+  async sessionProjections(sessionId: string): Promise<RemoteSessionProjectionsValue> {
+    const controller = this.#sessionProjections()
+    if (controller === undefined || typeof controller.projections !== 'function') {
+      throw new RemoteProtocolError({
+        code: 'session/projections-unavailable',
+        message: 'this host composes no session controller that can read projections',
+        details: { sessionId },
+      })
+    }
+    try {
+      const value = await controller.projections({ sessionId }, new AbortController().signal)
+      // The remote controller's contract already returns this union or null;
+      // forward the JSON exactly as the controller produced it.
+      return value as RemoteSessionProjectionsValue
+    } catch (error: unknown) {
+      const reason = remoteErrorCode(error)
+      if (reason === 'session/not-found' || reason === 'SESSION_QUERY_SESSION_NOT_FOUND') return null
+      throw new RemoteProtocolError({
+        code: 'session/projections-unavailable',
+        message: messageOf(error) === '' ? 'Session projections could not be read' : messageOf(error),
+        details: { sessionId, ...reason === undefined ? {} : { reason } },
+        cause: error,
+      })
+    }
+  }
+
+  /**
    * Stream this host's job roster for one Session.
    *
    * Delegated to the Host's own `job` Remote owner rather than rebuilt here: its
@@ -2073,6 +2164,27 @@ export class RemoteAgentService {
   /** The working-directory service this profile composes, if any. */
   #workingDirectoryService(): ForwardedWorkingDirectoryService | undefined {
     return contextService<ForwardedWorkingDirectoryService>(this.ctx, 'workingDirectory')
+  }
+
+  /**
+   * The Timeline storage this profile composes, when it is writable from this
+   * route.
+   *
+   * Timeline is an optional experimental package: this agent deliberately has no
+   * import of it (not even type-only), so the service is probed structurally
+   * through `ctx.get('timeline')`. Both the service and its `edit` method must
+   * exist before the capability is advertised or the route can succeed.
+   */
+  #timelineService(): ForwardedTimelineService | undefined {
+    const timeline = contextService<Partial<ForwardedTimelineService>>(this.ctx, 'timeline')
+    return timeline !== undefined && typeof timeline.edit === 'function'
+      ? timeline as ForwardedTimelineService
+      : undefined
+  }
+
+  /** The Host's Session controller, when it exposes the passive projections read. */
+  #sessionProjections(): ForwardedSessionProjections | undefined {
+    return contextService<ForwardedSessionProjections>(this.ctx, 'sessionController')
   }
 
   /** The Host's `job` Remote owner, if this profile composes one. */

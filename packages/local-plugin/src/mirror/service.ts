@@ -75,7 +75,11 @@ import type {
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError, asLocalError } from '../errors.ts'
-import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
+import {
+  MAX_FORWARDED_FILE_BYTES,
+  MAX_FORWARDED_FILE_MB,
+  assertForwardedPromptBudget,
+} from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'
@@ -896,6 +900,7 @@ async function subagentPromptParts(
       ...typeof name === 'string' ? { name } : {},
     })
   }
+  assertForwardedPromptBudget(parts)
   return parts
 }
 
@@ -2018,6 +2023,48 @@ export class RemoteMirrorService {
    */
   remoteFileContext(workspaceRoot: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
     return this.#attribution.remoteFileContext(workspaceRoot)
+  }
+
+  /**
+   * Resolve one local Session id to its remote filesystem context.
+   *
+   * A materialized mirror's `workspace-root/change` replays the remote absolute
+   * cwd, so rc5's stock `workspaceFileScope` lookup (which derives the root from
+   * the current working directory) names a directory no local workspace anchor
+   * equals. The adapter asks this method first, which is addressed by the
+   * Session id the browser already holds and therefore survives a remote `/cd`.
+   *
+   * @param localSessionId - local mirror or draft Session id.
+   * @returns the owning host, remote root and canonical local anchor, or
+   *   undefined for a Session this process does not mirror.
+   */
+  remoteFileContextForSession(localSessionId: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
+    // `#runtimes` holds materialized mirrors that are mounted right now; a
+    // mirror with a stopped/torn-down runtime stays in the session table, so
+    // the record lookup below is the durable half of the same answer. A child
+    // mirror is still a mirror, and its anchor is its own record's anchor.
+    const runtime = this.#runtimes.get(localSessionId)
+    const record = runtime?.record
+      ?? Object.values(this.#sessionRows).find(row => row.localSessionId === localSessionId)
+    if (record !== undefined) {
+      const anchor = canonicalPath(record.anchor)
+      const owner = Object.values(this.#workspaceRows).find(row =>
+        row.hostId === record.hostId
+        && row.remoteRoot !== undefined
+        && !this.#workspaceRemoved(row)
+        && canonicalPath(row.anchor) === anchor)
+      if (owner?.remoteRoot !== undefined) {
+        return { hostId: owner.hostId, remoteRoot: owner.remoteRoot, anchor }
+      }
+      // A session whose workspace row is gone but whose anchor is still the
+      // mirror's anchor during retirement: answer from the pending blank if
+      // it exists, otherwise leave the adapter to its legacy path.
+    }
+    const pending = this.#pendingBlanks.get(localSessionId)
+    if (pending !== undefined) {
+      return { hostId: pending.hostId, remoteRoot: pending.remoteRoot, anchor: canonicalPath(pending.anchor) }
+    }
+    return undefined
   }
 
   // ==========================================================================
@@ -3226,6 +3273,9 @@ export class RemoteMirrorService {
    *   limit named, instead of a generic `request/too-large` from the agent's
    *   framing layer. The 9 MiB figure is the 12 MiB body cap minus base64's
    *   4/3 expansion; keeping both numbers in one place makes the reason clear.
+   *   One file is not the whole body, though: after every part is assembled,
+   *   the encoded total of all images and files is checked against that same
+   *   12 MiB ceiling (`assertForwardedPromptBudget`), naming every contributor.
    * - A local path that cannot be forwarded fails with the path named, rather
    *   than being sent as text the remote cannot open.
    *
@@ -3264,6 +3314,7 @@ export class RemoteMirrorService {
       const file = await forwardFilePart(part, runtime.record.hostId, this.#hosts, attachments, forwarded)
       if (file !== undefined) content.push(file)
     }
+    assertForwardedPromptBudget(content)
     const text = content
       .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
       .map(part => part.text)
@@ -3360,7 +3411,7 @@ export class RemoteMirrorService {
         })
       }
       if (resolved.kind === 'directory') {
-        throw new LocalError('request/invalid', `local path is a directory: ${reference.path}`, {
+        throw new LocalError('request/invalid', `local path is a directory; mirrored Sessions forward file references only: ${reference.path}`, {
           retryable: false,
           ui: { key: 'error.mirrorLocalPathIsDirectory', params: { path: reference.path } },
         })
@@ -5161,6 +5212,7 @@ export class RemoteMirrorService {
         ui: { key: 'error.mirrorUnsupported' },
       })
     }
+    assertForwardedPromptBudget(content)
     return content
   }
 
@@ -8202,6 +8254,26 @@ export class RemoteMirrorService {
         this.#log.debug('dsh-waypoint: catalog invalidation failed: %s', String(error))
       }
     }
+    // A preset switch replayed from the remote is the mirror's own committed
+    // record, but the rc5 client caches command/skill compositions per Session
+    // and only drops them when the Host announces `agent-preset/selected`
+    // (`dsh-client-ui-commands` resets that Session's directory; ui-skill
+    // clears). The hook above only invalidates this plugin's remote catalog
+    // cache and aliases; announce the Host event for the local mirror id so
+    // the browser's own caches follow the remote's switch as they do locally.
+    // This is a soft invalidation hint only: nothing is written and a missing
+    // listener or a rejected emit is contained.
+    if (event.type === 'agent-preset/selected') {
+      const preset = (event.data as { agentPreset?: unknown } | undefined)?.agentPreset
+      if (typeof preset === 'string' && preset !== '') {
+        try {
+          const announce = this.#ctx.emit as unknown as (name: string, sessionId: string, agentPreset: string) => void
+          announce.call(this.#ctx, 'agent-preset/selected', runtime.record.localSessionId, preset)
+        } catch (error) {
+          this.#log.debug('dsh-waypoint: agent-preset/selected announcement failed: %s', String(error))
+        }
+      }
+    }
     // A browser answering a card this side is also showing. The decision is a
     // Remote Session fact, so the replay is how it reaches this mirror; the
     // listener has to run before the append so a card closed here cannot be
@@ -8467,7 +8539,12 @@ export class RemoteMirrorService {
       try {
         mappedSeq = appendRemoteEvent(
           runtime.session,
-          remapRemoteEvent(event, runtime.replay.remoteToLocalSeq, runtime.replay.skippedRemoteSeqs),
+          remapRemoteEvent(
+            event,
+            runtime.replay.remoteToLocalSeq,
+            runtime.replay.skippedRemoteSeqs,
+            runtime.record.localSessionId,
+          ),
           runtime,
           this.#recordWriter,
         )

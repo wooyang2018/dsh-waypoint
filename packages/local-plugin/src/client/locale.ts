@@ -118,10 +118,12 @@ export const zh = {
     '这个附件已不在暂存区，无法转发到远端会话；请重新附加后再发送。',
   'error.mirrorAttachmentTooLarge':
     '附件超过 {limit} MB，无法转发到远端会话；请改用更小的文件，或把它放到远端工作区后按路径引用。',
+  'error.mirrorPromptTooLarge':
+    '这些附件合计超过单条提示可转发的 {limit} MB 上限，无法发送到远端会话：{names}。请减少附件或改用更小的文件，或把文件放到远端工作区后按路径引用。',
   'error.mirrorLocalPathUnavailable':
     '这个路径只在本地存在（{path}），远端会话读不到它。请改用附件（+ / 拖拽 / 粘贴），或把文件放进远端工作区后按路径引用。',
   'error.mirrorLocalPathIsDirectory':
-    '这个路径在本地是目录（{path}），远端会话无法读取它的内容。请改为指定目录里的具体文件，或放进远端工作区。',
+    '镜像会话只支持文件引用，本地目录不能被转发；请改为指定目录里的具体文件，或把目录移到远端工作区后再引用。',
   'error.mirrorPromptFailed': '这条消息没能转发到远端会话，远端没有收到它。请检查远端连接后重试。',
   'error.mirrorPermissionPresetFailed':
     '远端没有切换到预设「{preset}」，会话仍在用原来的权限设置。沙箱模式由远端执行，本地不会假装切换成功；请检查远端连接后重试。',
@@ -143,6 +145,12 @@ export const zh = {
     '导出读取的是远端会话日志，镜像会话在本地没有这份日志；请在远端 DSH 网页（{host}）里导出这个会话。',
   'error.mirrorWorktreeUnsupported':
     '镜像会话的 Git 工作树由远端主机管理，当前不支持在本地创建、切换或恢复。请在远端主机或远端终端里运行 git worktree。',
+  'error.mirrorTimelineUnsupported':
+    '时间线的编辑只能在拥有这段会话的远端主机上进行，而当前远端没有可写的时间线（未启用远端 Timeline，或远端 Agent 版本过旧）；本地不会写入镜像会话。请到远端 DSH 的 Web UI 中编辑时间线，或重装远端 Agent 后重试。',
+  'error.mirrorTimelineDraft':
+    '这个镜像会话还是草稿，远端还没有时间线可编辑。请先发送一条消息打开会话，再编辑时间线；本地不会写入镜像会话。',
+  'error.mirrorOpenInAppRemotePath':
+    '这个工作区路径位于远端主机（{host}），不能在本机上用本地应用打开。请在远端主机上用远端 DSH 的 Web UI 或远端终端打开它。',
   'error.mirrorForkFailed':
     '远端主机已经分叉出这个会话，但这个分支无法在本地建立镜像。它仍可在远端 DSH 网页里继续。',
   'error.operationFailed': '操作失败',
@@ -468,10 +476,12 @@ export const en: Record<CopyKey, string> = {
     'That attachment is no longer staged, so it cannot be forwarded; re-attach it and send again.',
   'error.mirrorAttachmentTooLarge':
     'This attachment is over {limit} MB, which cannot be forwarded to the remote Session; use a smaller file, or place it in the remote workspace and reference its path.',
+  'error.mirrorPromptTooLarge':
+    'The attachments in this message exceed the {limit} MB a single prompt can forward, so they were not sent to the remote Session: {names}. Remove an attachment, use smaller files, or place the files in the remote workspace and reference their paths.',
   'error.mirrorLocalPathUnavailable':
     'This path exists only on your machine ({path}), so the remote Session cannot read it. Attach the file instead (+ / drag / paste), or place it in the remote workspace and reference its path.',
   'error.mirrorLocalPathIsDirectory':
-    'This path is a local directory ({path}), so the remote Session cannot read its contents. Name a file inside it, or place the directory in the remote workspace.',
+    'A mirrored Session can reference files, not local directories; name a specific file in that directory instead, or place the directory in the remote workspace and reference it there.',
   'error.mirrorPromptFailed':
     'This message could not be forwarded to the remote Session, so the remote never received it. Check the remote connection and try again.',
   'error.mirrorPermissionPresetFailed':
@@ -496,6 +506,12 @@ export const en: Record<CopyKey, string> = {
     'Export reads the Session log on the machine that owns the Session, which a mirrored Session does not have here. Open the Session in the remote DSH web UI ({host}) to export it.',
   'error.mirrorWorktreeUnsupported':
     'Git worktrees for a mirrored Session belong to the remote host. Creating, entering, or restoring one is not supported here; run git worktree on the remote host or in its terminal.',
+  'error.mirrorTimelineUnsupported':
+    'Timeline edits belong to the host that owns this Session, and the remote has no writable Timeline (the remote Timeline is not enabled or the remote agent is too old). Nothing was written to the local mirror. Edit Timeline in the remote DSH web UI, or reinstall the remote agent and try again.',
+  'error.mirrorTimelineDraft':
+    'This mirrored Session is still a draft with no remote Timeline yet. Send a message to open the conversation before editing Timeline; nothing was written to the local mirror.',
+  'error.mirrorOpenInAppRemotePath':
+    'This workspace path lives on the remote host ({host}) and cannot be opened with a local app on this machine. Open it in the remote DSH web UI or a remote terminal on that host.',
   'error.mirrorForkFailed':
     'The host forked this Session, but its branch could not be mirrored here. It is still available in the remote DSH web UI.',
   'error.operationFailed': 'Operation failed',

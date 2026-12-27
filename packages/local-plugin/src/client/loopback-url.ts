@@ -80,9 +80,18 @@ const BARE_HOST_PORT = /^(?:(?<host>[a-z0-9.-]+)|\[(?<v6>[0-9a-f:.]+)\]):(?<port
 function absolutize(href: string): string {
   const trimmed = href.trim()
   if (!BARE_HOST_PORT.test(trimmed)) return trimmed
-  // HTTP is the honest default: it is what a dev server serves, and a TLS one
-  // announces `https://` itself. The worst case is a scheme-correct page that
-  // fails to load, which the host row in Settings then explains.
+  // HTTP is the honest default for a transcript link: it is what a dev server
+  // serves, and a TLS one announces `https://` itself. The worst case is a
+  // scheme-correct page that fails to load, which the host row in Settings then
+  // explains.
+  //
+  // Deliberately not rc5's address-bar rule: parseBrowserAddress in
+  // `@deepseek-ai/dsh-client-ui-sidebar-browser/src/client/browser/url.ts`
+  // prepends `https://` to bare input from the address bar or typed-open.
+  // That is a different entry point with a different default; silently
+  // switching this click path to `https://` would break forwarding of the
+  // ordinary HTTP dev-server links (`localhost:5173`) that this module exists
+  // for. Explicit `https://` links keep TLS through rewriteToLocal.
   return `http://${trimmed}`
 }
 

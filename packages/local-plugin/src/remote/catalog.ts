@@ -39,7 +39,11 @@ import type {
 import { isRemoteCommandAttachmentList } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../config.ts'
 import { LocalError } from '../errors.ts'
-import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
+import {
+  MAX_FORWARDED_FILE_BYTES,
+  MAX_FORWARDED_FILE_MB,
+  assertForwardedPromptBudget,
+} from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
@@ -574,6 +578,10 @@ async function commandAttachments(
   if (!isRemoteCommandAttachmentList(parts)) {
     throw new LocalError('request/invalid', 'a command attachment could not be encoded', { retryable: false })
   }
+  // The command route shares the prompt route's 12 MiB body cap. Each file
+  // already passed the single-file rule above, but a command may carry several
+  // files and images, so check their encoded total before anything is sent.
+  assertForwardedPromptBudget(parts)
   return parts
 }
 
@@ -727,10 +735,23 @@ function emitCommandsChange(ctx: Context): void {
   }
 }
 
-/** Invalidate the client's skill cache through rc5's plugin-change event. */
+/**
+ * Invalidate the client's skill cache through rc5's forwarded plugin-change
+ * event.
+ *
+ * rc5 types the payload as `PluginChange`, whose `reason` is one of `'plugin'`,
+ * `'bundle'`, `'install'`, `'remove'` (`dsh-plugin-manager/src/types.ts`). A
+ * custom `'remote'` string is not a legal value: it type-checks only because this
+ * emit is structurally widened, and a subscriber validating the payload would
+ * reject it. `'plugin'` is the closest legal reason — a plugin-composed catalog
+ * changed — and the event is only a cache-invalidation hint. It does travel to
+ * other local peers through rc5's forwarded-event allowlist, exactly as the
+ * commands/change hint does; it carries no state and does not write anything
+ * into the remote host.
+ */
 function emitPluginManagerChanged(ctx: Context): void {
   try {
-    ;(ctx.emit as unknown as (name: string, payload: unknown) => void).call(ctx, 'plugin-manager/changed', { reason: 'remote' })
+    ;(ctx.emit as unknown as (name: string, payload: unknown) => void).call(ctx, 'plugin-manager/changed', { reason: 'plugin' satisfies 'plugin' | 'bundle' | 'install' | 'remove' })
   } catch (error) {
     ctx.logger.debug('dsh-waypoint: plugin-manager/changed announcement failed: %s', String(error))
   }

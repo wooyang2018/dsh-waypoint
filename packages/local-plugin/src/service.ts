@@ -2296,15 +2296,21 @@ export class RemoteHostsService {
    * This is what makes a remote dev server reachable from the right-sidebar
    * browser: the page itself is rendered on this machine, so a URL there
    * resolves here. The click interceptor in `client/link-forwarding.ts` is the
-   * only caller.
+   * external caller (through `host/ports/publish`); `#restoreForwards` also
+   * calls this method internally to rebuild recorded intent.
    *
    * Three properties are deliberate:
    *
    * - **Idempotent.** Clicking the same link twice must not restart the child
    *   the open page is reading from, so a live row is returned untouched.
-   * - **Memory only.** The published set is not persisted: it is rebuilt by the
-   *   click that needs it, and a restart leaves no row behind for a user who no
-   *   longer remembers asking.
+   * - **Durable intent, not memory only.** A `listening` publication is
+   *   recorded in the host record's `publishedPorts` (`#rememberPublishedPort`)
+   *   and survives a restart; a failed publication is not recorded, so a busy
+   *   local port does not become a port restored on every reconnect. The
+   *   recorded intent is rebuilt lazily by `#restoreForwards` when a snapshot
+   *   reads `state()` — the Settings poll and a `host/session/mirror` lookup
+   *   that hits a mirrored Session — not by `#doConnect` or reconnecting by
+   *   itself. `unpublishPort` removes the recorded intent again.
    * - **One child per port.** The previous implementation carried the whole set
    *   on one `ssh` (adding a `-L` to a running ssh is not a thing), which meant
    *   publishing a second port tore down the first and blipped any page already

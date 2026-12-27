@@ -158,7 +158,17 @@ describe('remote file watch retries', () => {
     const controller = new AbortController()
     try {
       const iterator = changes(controller.signal)[Symbol.asyncIterator]()
-      await assert.rejects(() => iterator.next(), (error: unknown) => error === permanent)
+      await assert.rejects(
+        () => iterator.next(),
+        (error: unknown) => {
+          const failure = error as { isDSHRemoteError?: unknown; code?: unknown; cause?: unknown }
+          return failure.isDSHRemoteError === true
+            && failure.code === 'gateway/internal'
+            && (failure.cause as { code?: unknown } | undefined)?.code === 'agent/unavailable'
+            && failure.cause === permanent
+        },
+        'the permanent refusal is not retried and leaves as a named rc5 Remote failure',
+      )
       assert.equal(attempts, 1, 'a refusal that is the same on every attempt is not retried')
     } finally {
       controller.abort()

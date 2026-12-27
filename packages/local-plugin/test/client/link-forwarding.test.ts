@@ -301,16 +301,24 @@ function harness(options: {
 }
 
 /** A synthetic click on one anchor, recording whether it was suppressed. */
-function click(href: string, modifiers: { readonly ctrlKey?: boolean } = {}) {
-  const anchor = new StubElement({ href })
+function click(href: string, modifiers: {
+  readonly ctrlKey?: boolean
+  readonly metaKey?: boolean
+  readonly shiftKey?: boolean
+  readonly altKey?: boolean
+  /** An anchor attribute such as `target="_blank"`, as rc5 Markdown anchors carry it. */
+  readonly target?: string
+} = {}) {
+  const anchor = new StubElement({ href, ...modifiers.target === undefined ? {} : { target: modifiers.target } })
   let prevented = false
   let stopped = false
   const event = {
     defaultPrevented: false,
     button: 0,
     ctrlKey: modifiers.ctrlKey === true,
-    metaKey: false,
-    shiftKey: false,
+    metaKey: modifiers.metaKey === true,
+    shiftKey: modifiers.shiftKey === true,
+    altKey: modifiers.altKey === true,
     target: anchor,
     preventDefault: () => { prevented = true },
     stopImmediatePropagation: () => { stopped = true },
@@ -448,6 +456,45 @@ describe('a loopback click in a mirrored Session', () => {
       'window.replace:http://127.0.0.1:5173/',
     ])
     assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for it')
+  })
+
+  it('treats alt-click as a request for its own tab, as rc5 MarkdownAnchor does', async () => {
+    // rc5 `dsh-client-ui-primitives/src/client/markdown/render.tsx`
+    // `MarkdownAnchor` returns early for metaKey, ctrlKey, shiftKey and
+    // altKey, leaving native `_blank`. The plugin mirrors that list, so
+    // alt-click claims its own window like the other three modifiers instead
+    // of falling through to the sidebar.
+    const h = harness({ sidebar: true, browserTab: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/', { altKey: true }).event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'window.replace:http://127.0.0.1:5173/',
+    ])
+    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for it')
+  })
+
+  it('keeps target=_blank as a request for its own tab rather than the sidebar', async () => {
+    // rc5 HTTP(S) Markdown anchors always carry target="_blank". Treating that
+    // as an own-tab request is the existing, accepted behaviour
+    // (`link-forward-click` expects a popup), so a plain click on such an
+    // anchor claims and steers its own window even when the sidebar could take
+    // it. Whether it should instead honour rc5 linkOpening='new-tab' /
+    // target="_blank" is a product decision, not changed here.
+    const h = harness({ sidebar: true, browserTab: true })
+    await h.settle()
+    const { event, prevented } = click('http://localhost:5173/app', { target: '_blank' })
+    h.fire(event)
+    await h.settle()
+    assert.equal(prevented(), true)
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'window.replace:http://127.0.0.1:5173/app',
+    ])
+    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for a _blank anchor')
   })
 })
 
@@ -603,6 +650,23 @@ describe('a refused claim inside the desktop shell', () => {
       'publish:host-1:5173',
       'sidebar:openTab:http://127.0.0.1:5173/app',
     ], 'a sidebar that can take the address is better than leaving the app')
+  })
+
+  it('hands a target=_blank Markdown link to the external browser, not the sidebar', async () => {
+    // rc5 MarkdownAnchor puts target="_blank" on every HTTP(S) anchor, and the
+    // plugin keeps that as an own-tab request. In the shell the claim is
+    // refused, so delivery is the ordinary navigation that `will-navigate`
+    // turns into `shell.openExternal`, even though a browser tab type exists.
+    const h = harness({ sidebar: true, browserTab: true, desktop: true, blockWindows: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app', { target: '_blank' }).event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'navigate:http://127.0.0.1:5173/app',
+    ], 'a _blank anchor is an own-tab request, not a sidebar candidate')
+    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'no sidebar tab for a _blank anchor')
   })
 
   it('honours a modifier by reaching the shell when the claim is refused', async () => {
@@ -913,6 +977,7 @@ describe('a click that crosses a shadow boundary', () => {
       ctrlKey: false,
       metaKey: false,
       shiftKey: false,
+      altKey: false,
       target: host,
       composedPath: () => [anchor, host],
       preventDefault: () => { prevented = true },

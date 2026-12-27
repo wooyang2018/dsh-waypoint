@@ -555,6 +555,18 @@ const AGENT_HANDLERS = {
       sendJson(res, await service.pendingState(route.sessionId))
     },
   }),
+  /**
+   * The remote Host's Session projection registry, retired passively.
+   *
+   * `sessionController.projections` answers `null` for an absent Session and
+   * throws a named code only for a host that cannot serve the read at all; the
+   * route is read-only and never activates or writes the Session.
+   */
+  'session-projections': entry('session-projections', {
+    GET: async (route, { service, res }) => {
+      sendJson(res, await service.sessionProjections(route.sessionId))
+    },
+  }),
   // The write half of the pair above. The queue is this host's inbox, so the item
   // id in the request is one this host minted, and the mutation is its own
   // `updateQueue` — including the refusals the caller's dock already branches on.
@@ -710,6 +722,19 @@ const AGENT_HANDLERS = {
   'schedule-events': entry('schedule-events', {
     GET: async (_route, { ctx, req, res, service }) => {
       await streamScheduleEvents(ctx, req, res, service.config.heartbeatMs)
+    },
+  }),
+  /**
+   * The Timeline panel's edits for a mirrored Session, applied on the host that
+   * owns the Timeline. `service.timelineEdit` forwards the body verbatim to the
+   * in-process `timeline.edit(payload)` and answers the route's `{ok, value |
+   * error}` business union over HTTP 200 — including `timeline/unavailable` when
+   * the profile composes no writable Timeline — so a Timeline refusal never
+   * masquerades as a transport failure or a missing route.
+   */
+  'timeline-edit': entry('timeline-edit', {
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.timelineEdit(body))
     },
   }),
   'changes-diff': entry('changes-diff', {

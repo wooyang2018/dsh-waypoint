@@ -35,6 +35,7 @@ import {
   sessionPromptPath,
   sessionUnarchivePath,
   sessionGoalsPath,
+  sessionProjectionsPath,
   sessionJobsPath,
   sessionJobFollowPath,
   sessionJobKillPath,
@@ -98,6 +99,8 @@ import type {
   RenameSessionResult,
   RenameWorkspaceRequest,
   RenameWorkspaceResult,
+  RemoteSessionProjectionsValue,
+  RemoteTimelineEditResult,
   SessionSnapshot,
   SessionSnapshotOptions,
   SessionStreamFrame,
@@ -198,6 +201,8 @@ import {
   isRemoteGitResult,
   isRemoteQuestionFrame,
   isRenameSessionResult,
+  isRemoteSessionProjectionsValue,
+  isRemoteTimelineEditResult,
   isApiFailure,
   isCreateSessionResult,
   isForkSessionResult,
@@ -794,6 +799,53 @@ export class RemoteAgentClient {
     return this.#request(sessionGoalsPath(sessionId), isRemoteGoalResult, {
       method: 'POST',
       body: request as unknown as Record<string, unknown>,
+    })
+  }
+
+  /**
+   * Apply one user edit to the remote host's Timeline storage.
+   *
+   * The Timeline panel's browser actions normally call the Host's `/timeline`
+   * RPC channel, which exists only on the process that owns the Session. For a
+   * mirrored Session the edit must reach the remote Timeline instead of folding
+   * into this machine's copy. `payload` is the remote timeline package's
+   * `editRequestSchema` shape (`{sessionId, action, ...}`) forwarded whole: the
+   * remote storage validates it itself, and `sessionId` is the **remote**
+   * Session id — no field is inspected or rewritten here.
+   *
+   * The ordinary outcomes — success, `timeline/unavailable`,
+   * `timeline/request-failed` — travel inside the route's `{ok,value|error}`
+   * business union over HTTP 200, so a Timeline refusal is a value the panel
+   * can display, not a transport failure.
+   *
+   * @param payload - remote Timeline edit request, forwarded verbatim.
+   * @param signal - caller cancellation, forwarded with the round trip.
+   * @returns the remote Timeline's `UserEditResult`, or its named failure.
+   */
+  timelineEdit(payload: unknown, signal?: AbortSignal): Promise<RemoteTimelineEditResult> {
+    return this.#request(AGENT_ROUTES.timelineEdit, isRemoteTimelineEditResult, {
+      method: 'POST',
+      body: payload,
+      ...signal === undefined ? {} : { signal },
+    })
+  }
+
+  /**
+   * Read the remote Host's Session projection registry for one Session.
+   *
+   * A passive, non-activating read: the remote Session controller returns its
+   * exact `sequenced` values at `asOfSeq`, migration cache hints, or `null` when
+   * the Session does not exist there. The value map is forwarded verbatim; a
+   * host that cannot answer at all fails with `session/projections-unavailable`.
+   *
+   * @param remoteSessionId - the remote Session's id (not a local mirror id).
+   * @param signal - caller cancellation, forwarded with the round trip.
+   * @returns the remote `SessionProjectionsValue`, or `null` when absent.
+   */
+  sessionProjections(remoteSessionId: string, signal?: AbortSignal): Promise<RemoteSessionProjectionsValue> {
+    return this.#request(sessionProjectionsPath(remoteSessionId), isRemoteSessionProjectionsValue, {
+      method: 'GET',
+      ...signal === undefined ? {} : { signal },
     })
   }
 

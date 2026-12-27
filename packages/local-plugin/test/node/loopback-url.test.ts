@@ -60,6 +60,28 @@ describe('parseLoopbackUrl accepts', () => {
     assert.equal(parseLoopbackUrl('0.0.0.0:8080')?.remotePort, 8_080)
     assert.equal(parseLoopbackUrl('  localhost:5173  ')?.remotePort, 5_173, 'surrounding space is ignored')
   })
+
+  it('defaults a scheme-less address to http, unlike the rc5 address bar', () => {
+    // The plugin intercepts rendered loopback anchors (mostly HTTP dev-server
+    // links), so its default is http. rc5's `parseBrowserAddress`
+    // (`dsh-client-ui-sidebar-browser/src/client/browser/url.ts`) treats bare
+    // address-bar/typed-open input without an explicit scheme as `https://`;
+    // the same raw text `localhost:5173` is therefore
+    // `http://localhost:5173/` here and `https://localhost:5173/` there. Do not
+    // "unify" the click path on https: that would break forwarding of ordinary
+    // scheme-less dev links.
+    assert.equal(parseLoopbackUrl('localhost:5173')?.url.protocol, 'http:')
+    assert.equal(parseLoopbackUrl('localhost:5173/app?x=1')?.url.href, 'http://localhost:5173/app?x=1')
+    assert.equal(parseLoopbackUrl('127.0.0.1:5173')?.url.href, 'http://127.0.0.1:5173/')
+    assert.equal(parseLoopbackUrl('[::1]:5173')?.url.href, 'http://[::1]:5173/')
+    // An explicit scheme is honoured and preserved, so a TLS dev server keeps
+    // its https both on parse and on rewrite.
+    assert.equal(parseLoopbackUrl('https://localhost:3000/x')?.url.protocol, 'https:')
+    assert.equal(parseLoopbackUrl('http://localhost:5173')?.url.protocol, 'http:')
+    const tls = parseLoopbackUrl('https://localhost:3000/x')
+    assert.ok(tls !== undefined)
+    assert.equal(rewriteToLocal(tls.url, '127.9.8.7', 3_000), 'https://127.9.8.7:3000/x')
+  })
 })
 
 describe('parseLoopbackUrl refuses', () => {

@@ -62,7 +62,6 @@ describe('remote workspace files over the agent', () => {
     }
     const calls: string[] = []
     const client = {
-      async fileRead(path: string) { calls.push(`read:${path}`); return { absolutePath: path, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'x', eof: true } },
       async fileBytes(path: string) { calls.push(`bytes:${path}`); return { absolutePath: path, version: 'v', bytes: 1, offset: 0, data: 'eA==', eof: true } },
       async fileStat(path: string) { calls.push(`stat:${path}`); return { absolutePath: path, version: 'v', bytes: 1, type: 'file' as const } },
       async fileList(path: string) { calls.push(`list:${path}`); return { path, entries: [{ name: 'a', type: 'file' as const, size: 1 }], truncated: false } },
@@ -84,7 +83,10 @@ describe('remote workspace files over the agent', () => {
     assert.equal((await service.stat(scope, 'a.txt', new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
     assert.equal((await service.list(scope, '', new AbortController().signal)).path, '')
     // The agent always sees the remote POSIX root, never the local anchor.
-    assert.deepEqual(calls, ['read:/remote/a.txt', 'stat:/remote/a.txt', 'bytes:/remote/a.txt', 'stat:/remote/a.txt', 'list:/remote'])
+    // `read` and `readBytes` each sweep the file through `fileBytes`; `stat`
+    // and `list` are their own calls. A complete `readBytes` learns the file's
+    // type and size from the first `fileBytes` page rather than a prior `stat`.
+    assert.deepEqual(calls, ['bytes:/remote/a.txt', 'stat:/remote/a.txt', 'bytes:/remote/a.txt', 'stat:/remote/a.txt', 'list:/remote'])
     const controller = new AbortController()
     const frames = []
     for await (const frame of service.changes(scope, 'a.txt', controller.signal)) {
@@ -166,9 +168,9 @@ describe('remote workspace files over the agent', () => {
       }
       const calls: string[] = []
       const client = {
-        async fileRead(remote: string) {
-          calls.push(`read:${remote}`)
-          return { absolutePath: remote, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'remote', eof: true }
+        async fileBytes(remote: string) {
+          calls.push(`bytes:${remote}`)
+          return { absolutePath: remote, version: 'v', bytes: 1, offset: 0, data: Buffer.from('remote').toString('base64'), eof: true }
         },
       }
       const hosts = { supportsAgent: () => true, agentFor: () => client }
@@ -195,7 +197,7 @@ describe('remote workspace files over the agent', () => {
     // mirror and the agent answers — the branch a drive letter cannot reach.
     const linux = await decide({ localPath: posix, remotePath: posix }, '/work/anchor', localOnly)
     assert.equal(linux.stockReads, 0, 'the stock service is not consulted')
-    assert.deepEqual(linux.calls, [`read:/remote/${localOnly}`], 'the agent answers for the mirrored name')
+    assert.deepEqual(linux.calls, [`bytes:/remote/${localOnly}`], 'the agent answers for the mirrored name')
   })
 
   it('decides the namespace through classifyDirectory, not a POSIX-absolute test', async () => {
@@ -225,9 +227,9 @@ describe('remote workspace files over the agent', () => {
       async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
     }
     const client = {
-      async fileRead(remote: string) {
+      async fileBytes(remote: string) {
         calls.push(remote)
-        return { absolutePath: remote, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'x', eof: true }
+        return { absolutePath: remote, version: 'v', bytes: 1, offset: 0, data: 'eA==', eof: true }
       },
     }
     const hosts = { supportsAgent: () => true, agentFor: () => client }
