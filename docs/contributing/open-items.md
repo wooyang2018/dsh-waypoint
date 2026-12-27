@@ -151,11 +151,18 @@
 1. 打开一个已实体化的镜像会话，在转写里打开一个**连续**子会话，向它发送一条消息；确认它收到并开始新的一轮。
 2. 在该子会话运行时点停止/中断；确认远端子会话的当前轮次结束，而父会话不受影响。
 
-#### 镜像会话时间线没有本地写入、重复报告，UI 与远端一致
+#### 镜像会话时间线面板与报告定时器的界面级验收
 
-**用户看到的行为**：对镜像会话打开时间线面板，改优先级、暂停/继续、添加一条讨论或导入一棵树；远端会话日志出现新的 `plugin:timeline/*` 记录，本地镜像 Session 的 JSONL 里没有新增 `plugin:timeline/*`，`mirrors.json` 的重放水位不异常抬高；即使本地也启用了 `@deepseek-ai/dsh-timeline`，等过一个报告间隔后本地仍无 `plugin:timeline/report|request|failure`，远端也不因本地 arm 而重复报告；PlanChip、权限当前值与时间线面板显示与远端一致。
+**用户看到的行为**：在浏览器里打开镜像会话的时间线面板，看到远端任务树，能通过面板控件改优先级、暂停/继续、添加一条讨论；即使本地也启用了 `@deepseek-ai/dsh-timeline`，等过一个报告间隔后本地仍无 `plugin:timeline/report|request|failure`，远端也不因本地 arm 而重复报告；PlanChip、权限当前值与时间线面板显示与远端一致。
 
-**为什么自动化不了**：本地闸门（`installMirrorTimelineStorageGate` 让 `timeline.available(session)` 对镜像返回 false）、HTTP 路由守卫（`/timeline/edit` 转发）和投影叠加桥都有单元测试，但三个都在双桩或真实 `node:http` 上证明；真正要证明的是一台真实主机上 `dsh-timeline` 的 Host 插件、远端存储、`mirrors.json` 落盘与浏览器界面一起工作时没有本地副作用。本轮对着 SSH 别名 `native3` 实跑了 `node scripts/acceptance/run.mjs --target native3 --scenario env-certify --json --out test-results/rc5-timeline-accept`：退出 2、`environment-invalid`，主机上的 agent `2.2.3-dev-20261226-133808-1opj` 与本轮插件档案里的 `2.2.3-dev-20261227-164755-zjfy` 不是同一构建，需先经插件重新 provision（会重启远端 `dsh web`）才能在同一构建上测；此外套件里还没有远端启用 `dsh-timeline` 的镜像场景，临时 profile 需组合 `dsh-timeline` 并准备模型凭据，所以没有继续在共享主机上做会中断他人的重装。日志与判定在仓库的 `test-results/rc5-timeline-accept/run.log`、`verdict.json`（gitignored，仅本机证据）。
+**已经由真机脚本证明的那一半**：在 `native3` 上经插件的 `provisionRemoteAgent` 把一次性远程 `DSH_HOME`（`/tmp/waypoint-rc5-timeline-20261228/dsh-home`）provision 为当前构建，并用官方 `dsh plugin --profile web add @deepseek-ai/dsh-timeline@0.3.0-rc.5` 启用远端和本地隔离 profile 的 timeline；把一个隔离本地 Host 的 `host/session/create` 连接到该远端后：
+
+- 经本地 `/timeline/edit` 的 import 和 priority（使用 **本地** `session-…` id）均返回 `ok:true`，远端 session JSONL 新增 `plugin:timeline/import`、`plugin:timeline/import-ready`、`plugin:timeline/priority`，且每条记录的 `data.sessionId` 是**远端** id；本地镜像 Session 的 `session.v4.jsonl.zstd` 仍只有 `session` 头记录（0 条 `plugin:timeline/*`）。
+- 直接读远端 `sessionProjections(remoteId)` 返回 `timeline.trees[0] = { title: 'Real-host timeline acceptance', tasks[0].priority: 'P0' }`；本地远端投影的 `plugin:timeline/*` 记录与真实 `timeline` 面板投影的界面显示尚未在真实浏览器里核对。
+- 本地也在隔离 profile 启用了 timeline，并设 `reportsEnabled: true`、`intervalMs: 60000`、`reminderIterations: 1`；等待 70 s 后远端与本地 JSONL 都未新增 `plugin:timeline/report|request|failure`（远端 `reportsEnabled` 关闭、本轮没有真实模型请求，因此只证明「本地 60 s 报告周期没有在镜像会话上产生本地报告」，不是「远端报告功能全流程」）。
+- 这次试验同时抓到并修复了一个**只有真机才暴露**的缺陷：`installHttpGuard` 原先装在插件根作用域，真实 rc5 Host 的 `connection.admit()` 在 Cordis 代理上抛出 `cannot get property "connection.authentication" without inject`，`admitOwner` 吞掉后所有镜像 HTTP 请求都落回 stock 路由（单测直接调 listener 的双桩看不到）。修法是把 guard 装到同时注入 `webServer` 与 `connection.authentication` 的 child 作用域，并新增 `http-guard-wiring` 测试钉住接线形状。
+
+**仍未自动化/未在真机 UI 上验证**：浏览器里的时间线侧栏面板交互（通过按钮而不是直接 HTTP RPC）、PlanChip 与权限当前值的像素/aria 断言、远端报告定时器在有模型轮次时真正生成 report 且不重复、真机报告周期下的 `timeline/request|failure` 负向断言；以及 `open-in-app` 拒绝的 UI 提示。
 
 试过并失败的路径：
 
@@ -163,11 +170,13 @@
 |---|---|
 | 仅在本地单测里安装 `installMirrorTimelineStorageGate` 并断言 `available({id: mirror})` 为 false | 证明闸门逻辑；不证明真实 dsh-timeline 的 reports/reminders 在镜像上真的不再触发 |
 | 检查 rc5 源码中 reports/reminders/append 均经 `storage.available` 门 | 只读源码证据（`dsh-timeline` 的 `reports.ts`、`reminders.ts` 与 `storage.ts` 中都以 `storage.available(session)` 为闸门），不是运行证据 |
-| 对 `native3` 跑 `env-certify`（`--out test-results/rc5-timeline-accept`） | 可达；退出 2 `environment-invalid`：主机 agent 与插件档案里的 agent 版本不一致，未 provision，且没有 timeline 镜像 scenario |
+| 对 `native3` 跑 `env-certify`（主 checkout 的旧 agent，`--out test-results/rc5-timeline-accept`） | 可达但退出 2 `environment-invalid`：主机 agent 与插件档案里的 agent 版本不一致；后改为在一次性 `/tmp` home 上 provision，没有动生产 `~/.dsh` 或全局 npm 前缀 |
+| 对 `native3` 用当前构建的隔离本地 Host + 一次性远端 home 跑 RPC 级 timeline 导入/优先级 | 通过：见上「已经由真机脚本证明的那一半」；日志与结构化报告在 `test-results/rc5-timeline-real/`（本机，gitignored） |
+| 走真实浏览器控件点时间线面板 | 本轮未写；需要 `ui` driver 的可复用侧栏控件选择器与 UIs 断言，作为下一个验收场景 |
 
 **人工验收怎么做**：
 
-1. 在隔离的 `DSH_HOME`（如 `node scripts/test/test-sandbox.mjs` 造的一次性环境）与一台一次性远端测试主机上，远端启用 `@deepseek-ai/dsh-timeline`，本地需要客户端 UI 时也启用；
+1. 在隔离的 `DSH_HOME`（如 `node scripts/test/test-sandbox.mjs`）与一次性远端测试主机上，按上面的方式启用远端和本地 `@deepseek-ai/dsh-timeline@0.3.0-rc.5`，不要使用生产 `~/.dsh`；
 2. 打开镜像会话 → 时间线面板显示远端任务树（经投影叠加）；
 3. 面板改优先级、暂停/继续、加一条讨论 → 比对远端会话日志和本地镜像 Session 的 JSONL：远端有新记录、本地无 `plugin:timeline/*`；
 4. 等过一个本应触发报告的间隔 → 本地仍无 `plugin:timeline/report|request|failure`，远端没有因本地 arm 产生的重复报告；
