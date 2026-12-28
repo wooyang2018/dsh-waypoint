@@ -350,7 +350,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [Agent 发现与配置清理](docs/specs/2026-12-26-agent-discovery-config-cleanup.md)——移除停机注记与 `agent/stopped`、删除 `strictHostKeyChecking: ask` 与 `remoteDshVersion`
 - [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理
 - [配置键收敛为每个包一张字段表](docs/specs/2026-12-26-config-fields-table.md)——schema、默认值、数值范围与 `resolveConfig` 全部由每个包唯一的 `CONFIG_FIELDS` 表派生
-- [镜像会话的完整远端 worktree](docs/specs/2026-12-27-remote-worktree.md)——镜像会话的原生 Forge 面板整面板委托给远端原生控制器、草稿经镜像单飞物化、连接期启用官方套件且每显式连接周期最多一次有界重启，以及原生归档清理回执与证据边界
+- [镜像会话的完整远端 worktree](docs/specs/2026-12-27-remote-worktree.md)——镜像的 Forge 面板整体委托给远端原生控制器，草稿在 Forge 挂载时物化，授权连接确保官方套件且至多重启一次，归档保留原生真实删除并回传清理结果
 
 ## 包结构
 

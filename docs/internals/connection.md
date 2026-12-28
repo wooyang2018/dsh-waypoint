@@ -1,6 +1,6 @@
 # 连接远端主机
 
-这页写给要改连接链路、或者正在排查「连不上」的开发者：从一次 `host/add` 到侧栏出现一个 `connected` 主机，中间只有五件事——发现、bootstrap、隧道、健康检查、重连，而每一次失败都落在其中一件上。重启、重装、切换模型环境这三个看起来相似的动作，差别也全在这里；连上之后状态字段怎么流转、每道上限管多大范围，见 §7。
+这页写给要改连接链路或排查「连不上」的开发者：从一次 `host/add` 到侧栏出现一个 `connected` 主机，中间是发现、bootstrap、隧道、健康检查与重连五件事，每次失败都落在其中一件上。重启、重装、切换模型环境这三个看起来相似的动作，差别也全在这里；连上之后状态字段怎么流转、每道上限管多大范围，见 §7。
 
 ## 本页导航
 
@@ -38,13 +38,15 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`ensureInstalled` 全程只有一个截止时刻：`provisionTimeoutMs`（默认 600 000 ms，`packages/local-plugin/src/config.ts`）从进入 `ensureInstalled` 开始计时，基线发现、手装 profile 探测、目录准备、上传、bootstrap 脚本与 `#waitForAgent` 的轮询都取「剩余预算」与各自原有上限的较小值（`remainingBudgetMs` in `packages/local-plugin/src/remote/provisioner.ts`）。installer 不再把调用方传入的超时抬到 600 s 下限，等待超时文案也显示配置的秒数。慢主机需要按 [configuration.md](../usage/configuration.md) 调大这个键。重启路径不受它管辖：重启脚本里另有一个 60 s 的等待，重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/restart-timeout`）——这是**真的第二个等待**，最坏是 150 s，和安装预算是两回事。
+`ensureInstalled` 全程只有一个截止时刻：`provisionTimeoutMs`（默认 600 000 ms，`packages/local-plugin/src/config.ts`）从进入 `ensureInstalled` 开始计时。基线发现、手装 profile 探测、目录准备、上传、bootstrap 脚本与 `#waitForAgent` 的轮询都取「剩余预算」与各步原有上限的较小值（`remainingBudgetMs` in `packages/local-plugin/src/remote/provisioner.ts`；`provisionRemoteAgent` 收到的是剩余预算）。等待超时文案显示配置的秒数；慢主机需要按 [configuration.md](../usage/configuration.md) 调大这个键。
+
+重启路径不纳入该预算：重启脚本自身最多等 60 s 看状态文件是否出现活着的 pid，脚本返回后 `restart` 在宿主侧再轮询状态文件，受 `restartReadyTimeoutMs`（默认 90 000 ms，每秒探一次）约束，到点抛 `agent/restart-timeout`。两个等待相加，最坏是 150 s。
 
 ## 2. 发现：状态文件记录最后一次绑定，宿主探测回答是否还在服务
 
 连接的第一步不是拉隧道，而是取端点。`discoverAgent`（`packages/local-plugin/src/ssh/probe.ts`）用 `execFile` 跑**一条固定形状**的探针命令（`discoveryProbeCommand`）：读远端状态文件，并在**宿主机上**用 `kill -0` 问记录的 pid 是否存活、用 `ps -p <pid> -o comm=` 取得命令名（不可得时为空）、用限时 1 秒的 bash `/dev/tcp` 问记录的端口是否接受连接（bash 或 `timeout` 不可用时为 `unknown`），最后原样打印状态文档。路径只来自插件配置并做了引号转义（`discoveryCommand`）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
 
-状态文件是版本 2 的文档（`AgentDiscoveryState` / `STATE_VERSION`），**只在 agent 绑定监听端口之后写一次**，含 token、端口、pid、时间戳、agent/DSH 版本与 URL；没有 `stoppedAt` 字段，`dispose` 也不再改写它。是否仍在服务完全由探针回答：
+状态文件是版本 2 的文档（`AgentDiscoveryState` / `STATE_VERSION`），**只在 agent 绑定监听端口之后写一次**，含 token、端口、pid、时间戳、agent/DSH 版本与 URL；不含“已停止”注记，`dispose` 不改写状态文件；进程是否仍在服务完全由探针回答：
 
 | 事实 | 发现结果 | 含义 |
 |---|---|---|
@@ -54,7 +56,7 @@ sequenceDiagram
 | 文档合法，pid 存活、命令未显示为其他程序，端口开放或探测未知 | `live` | 使用文档里的端口与 token |
 | SSH 调用本身失败或超时 | 抛 `ssh/probe-failed` | 传输事实，不属于状态文件事实 |
 
-`discoverAgent` 对能读到的文档不再抛 `agent/stopped` 之类的状态错误；四种结果是判别联合 `DiscoveryResult`，恢复由纯函数 `planEndpointRecovery`（`packages/local-plugin/src/endpoint-policy.ts`）决定：
+`discoverAgent` 对能读到的文档返回判别联合 `DiscoveryResult` 的四种结果；恢复由纯函数 `planEndpointRecovery`（`packages/local-plugin/src/endpoint-policy.ts`）决定：
 
 | 发现结果 | `autoProvision` | `remoteStart` | `#resolveAgentEndpoint` 的动作 |
 |---|---|---|---|
@@ -64,13 +66,13 @@ sequenceDiagram
 | `not-running` | 开 | `systemd` / `nohup` | `restartRemote`，随后重新发现；仍非 `live` 报 `agent/not-running` |
 | `not-running` | 开 | `none` | 不调用 `restartRemote`、不安装、不改状态文件；报 `agent/not-running` 并重连 |
 | `not-running` | 关 | 任意 | 不写远端；报 `agent/not-running` 并重连 |
-| `unreadable` 或 `ssh/probe-failed` | 任意 | 任意 | 有缓存端口与 token 时按缓存连接并记 warn，否则报对应错误 |
+| `unreadable` 或 `ssh/probe-failed` | 任意 | 任意 | 有缓存端口与 token 时按缓存连接并记 warn；否则报 `agent/state-unreadable` 或 `ssh/probe-failed` |
 
 慢探测（`#runSlowProbe`）也问 `planSlowProbe`：`live` 直接触发 `connect`；`not-running`/`absent` 仅在 `autoProvision` 打开、且 `remoteStart` 不是 `none` 时触发 `connect`（统一走上面的规则表）；`unreadable` 与 `ssh/probe-failed` 只重排下一次慢探测。重连窗口耗尽后，停止态主机由慢探测触发重启而不是永远停在 `waiting`。
 
-手动重启的等待超时抛 `agent/restart-timeout`（映射 `error.dshRestartTimeout`），`restartRemote` 的失败包装为 `agent/error` 并保留 `installerCode`；两者都不再借用停机或不可用的错误码。这个恢复路径由 `host-restart-graceful` 与 `host-restart-recovery` 覆盖：`SIGTERM` 后状态文件仍指向已死的 pid，探针报告 `not-running`，插件重启远端而不是重装。
+手动重启的等待超时抛 `agent/restart-timeout`（映射 `error.dshRestartTimeout`），`restartRemote` 的失败包装为 `agent/error` 并保留 `installerCode`。这两个错误码分别说明等待超时与重启脚本失败，不与停机或不可用混用。这个恢复路径由 `host-restart-graceful` 与 `host-restart-recovery` 覆盖：`SIGTERM` 后状态文件仍指向已死的 pid，探针报告 `not-running`，插件重启远端而不是重装。
 
-状态文件由远端 agent 自己在 `#bindListener` 中从 `ctx.webServer.port` 取真实端口后原子写入（`writeState` in `packages/remote-agent/src/state.ts`）。**写这个文件的前提是「它现在是我的」**只在启动时成立：`describeLiveSquatter` 读取已有状态文件（可解析的 v2 记录），若记录的 pid 不是自己、探针说它仍存活且命令像 `node`/`dsh`，就拒绝启动，让同一个 `DSH_HOME` 上永远只有一个 `dsh web`。旧版或不可读的记录在 `openState` 中按不存在处理，不阻止启动，新进程绑定端口后原子覆盖；退出路径不写文件，因此也不存在两个进程互相覆盖退出注记的问题。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/local-plugin/src/remote/provisioner.ts` 传 `options.port ?? 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
+状态文件由远端 agent 自己在 `#bindListener` 中从 `ctx.webServer.port` 取真实端口后以 `0600` 原子写入（`writeState` in `packages/remote-agent/src/state.ts`）。**写这个文件的前提是「它现在是我的」**只在启动时成立：`describeLiveSquatter` 读取已有状态文件（可解析的 v2 记录），若记录的 pid 不是自己、探针说它仍存活且命令像 `node`/`dsh`，就拒绝启动，让同一个 `DSH_HOME` 上只有一个 `dsh web`。旧版或不可读的记录在 `openState` 中按不存在处理，不阻止启动，新进程绑定端口后原子覆盖；退出路径不写文件，所以不会有退出注记。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`provisionRemoteAgent` 传 `options.port ?? 0`；`RemoteProvisioner.restartRemote` 也传 `port: 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
 ## 3. 装不了就说装不了：bootstrap 边界
 
@@ -85,9 +87,9 @@ sequenceDiagram
 
 有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。脚本因此做三件事：add 本身跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s，按进程组发信号，所以 pnpm 随它一起结束；超时以 `install/failed` 即 `exit 24` 失败，stderr 说明可以重试）——**这一条的上界只对装有真实 `timeout` 的宿主成立**；缺少它的宿主走直通 shim、打印 `the plugin add is unbounded`，该阶段没有上界。其次，add 之前若 `<profile>/package.json.lock` 仍在：pid 已死就删锁继续，pid 仍活或无法解析就立即以 `install/profile-locked`（`exit 29`）失败并点名 pid，**不等待、不自动回收**——结束那个进程及它启动的 pnpm 是操作者的动作。最后，`.plugin-manager/run.json` 的 pid 已死或 `ps` 明确显示不再是 `node/pnpm/dsh` 时清掉该记录，读不到时保留（`renderProfileLockGuard` in `packages/installer/src/profile-lock.ts`；该码在插件侧属于永久失败）。
 
-失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`），要判断某个码在不在里面，`grep` 那个常量。bootstrap 只保留六个退出码：`install/node-missing`（21）、`install/node-outdated`（22）、`install/npm-missing`（23）、通用的 `install/failed`（24）、`install/profile-locked`（29）与重启路径的 `install/runtime-missing`（30）。其中前三个与 `profile-locked` 是永久失败；`install/failed` 是瞬时可重试的，具体原因留在上下文脚本的 stderr 输出里。
+失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`）。bootstrap 与重启脚本用六个退出码报告：`install/node-missing`（21）、`install/node-outdated`（22）、`install/npm-missing`（23）、通用的 `install/failed`（24）、`install/profile-locked`（29）与重启路径的 `install/runtime-missing`（30）。其中前三个与 `profile-locked` 是永久失败；`install/failed` 是瞬时可重试的，具体原因留在上下文脚本的 stderr 输出里。
 
-永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时（`#installBlocked` in `packages/local-plugin/src/service.ts`）。清掉它的只有两个动作，因为只有这两个能改变那条失败所描述的事实：**重装**（`provision`）与**成功的远端 Node.js 安装**（`installNode` 成功后，那条阻塞描述的旧运行时已经不在了）。**`connect`、`refresh` 与 `restart` 都不清**——所以"修好远端再点重连"不会让这条记录消失，卡片上仍然报原来那条原因。这是刻意的（重连不该假设远端变了），但它意味着排障顺序是「先重装或先装 Node.js」，而不是「先重连」。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
+永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时（`#installBlocked` in `packages/local-plugin/src/service.ts`）。清掉它的只有能改变那条失败所描述事实的三个成功动作：**自动或手动重装**（`#resolveAgentEndpoint` 的安装分支或 `provision`）与**成功的远端 Node.js 安装**（`installNode` 成功后，阻挡描述的旧运行时已经不在）。**`connect`、`refresh` 与 `restart` 都不清**——所以"修好远端再点重连"不会让这条记录消失，卡片上仍然报原来那条原因。这是刻意的（重连不该假设远端变了），排障顺序因此是「先重装或先装 Node.js」，而不是「先重连」。同一个函数还有一个兜底：发现调用因传输失败或路径无效而抛错、但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端点连接，而不是把一次失败的 `cat` 当成主机已死。
 
 ## 4. 隧道：一条 -L，代理模式下再加一条 -R
 
@@ -125,17 +127,18 @@ return [
 
 **健康检查定时器**每 `healthIntervalMs`（默认 15 s）问一次 `GET /health` 并把答案重新应用一遍，所以远端的能力或 provider 变化不用重连就能到卡片上（`#healthCheck`、`#startHealthTimer` in `packages/local-plugin/src/service.ts`）。一次失败会停掉隧道、丢掉 client、把主机标成 `agent/unavailable`；它**只**为传输层失败安排重连，因为同样的 token 和同样的构建对一次拒绝的回答每次都一样——重试 `auth/invalid`、`auth/forbidden`、`protocol/version-mismatch` 只会烧掉重试预算，再把真正的原因埋进后面的超时里（`isUnretryableAgentFailure` in `packages/local-plugin/src/service.ts`，那份名单里还有 `auth/missing`）。
 
-**自己退出的隧道**是最常见的故障：SSH 子进程死了，或者远端 `dsh web` 没了。`#onTunnelExit` 清掉 client 和隧道、停掉每一个已发布的端口（给一个已经断开的主机留一条转发，会让本地端口一直被占、页面一直打不开）、把 `phase` 设成 `'error'` 并带上 `ssh/tunnel-failed`，然后安排重连。
+**自己退出的隧道**是最常见的故障：SSH 子进程死了，或者远端 `dsh web` 没了。`#onTunnelExit` 清掉 client 和隧道、停掉每一个已发布的端口（给一个已断开的主机留一条转发，会让本地端口一直被占、页面一直打不开）、把 `phase` 设成 `'error'` 并带上 `ssh/tunnel-failed`，然后安排重连。
 
-**重连本身是有界的，而界是时间不是次数。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。次数没有上限（旧的 `provisionRetryLimit` 已不存在）：次数表达不了「够不够一次重启」。
+**重连受时间窗口约束，不设次数上限。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。
 
-为什么用时间而不是次数：次数表达不了「够不够一次重启」。3 次加 1 s / 2 s / 4 s 退避是约七秒，而一台冷启动的远端 `dsh web` 要十秒左右——预算在它等的那个进程绑上端口之前就打完了。
+为什么用时间而不是次数：一台冷启动的远端 `dsh web` 需要十秒左右才绑上端口，而按次数计的三次重试加 1 s / 2 s / 4 s 退避约七秒，会在等待的进程就绪前耗尽预算。次数也无法区分试得慢与试得多。
 
-窗口用尽**不等于放弃**：主机进 `waiting`，并挂一个按 `maxReconnectDelayMs` 触发的低频探测，只跑 discovery，不安装、不计预算；主机回来就自动 `connect`。这条探测是「放弃」和「再也不注意主机回来」之间的差别，而只有前者是有意的。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住，这三种情况仍然直接跳过。
+窗口用尽**不等于放弃**：主机进 `waiting`，并挂一个按 `maxReconnectDelayMs` 触发的低频探测，只跑 discovery，不安装、不计预算；主机回来就自动 `connect`。慢探测只在连上故障窗口后负责发现主机是否回来；自动重连是主动停止等待，仅保留这次低频观察。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住时都跳过。
 
-三条降级边界值得单独记住：
+四条降级边界值得单独记住：
 
-- **协议版本是硬门**：`PROTOCOL_VERSION = 2`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
+- **协议版本是硬门**：`PROTOCOL_VERSION = 2`，且 `MIN_SUPPORTED_PROTOCOL_VERSION`、`MAX_SUPPORTED_PROTOCOL_VERSION` 同为 2。agent 的 `handleAgentRequest` 用 `negotiateProtocol` 核对请求头 `x-dsh-waypoint-protocol`，缺失、格式错误或不受支持就返回 `409 protocol/version-mismatch`，不进入业务路由；客户端 `RemoteAgentClient` 核对信封里的 `protocolVersion`（缺省读响应头 `x-dsh-waypoint-server-protocol`），不受支持即抛同一错误码。两端只接受修订版 2，没有静默降级（`packages/protocol/src/version.ts`、`packages/remote-agent/src/http.ts`、`packages/protocol/src/client.ts`；与 [protocol.md](protocol.md) 的「版本规则」一致）。版本不匹配属于 `isUnretryableAgentFailure`，健康检查失败不重连；`autoProvision` 的对账重装可把旧 agent 换成本构建的版本。
+- **同一协议修订版内按能力协商**：`HostInfo.capabilities`（`AgentCapability`）由 agent 按其构建和 profile 实际组合广告；客户端用 `supportsAgent` 检查缓存的 `hostInfo`，缺少某项能力时禁用控件或具名拒绝，其余能力照常使用。需要改变线上形状时两端一起升修订版。
 - **agent 版本是「不同就换」**，见 §4。**DSH 运行时版本只告警**：远端更旧时主机卡片提供 **update remote DSH**（更新远端 DSH），由用户决定（`dshUpdateFor` in `packages/local-plugin/src/version.ts`）。
 - **镜像的内存记录会被清理**：本地 mirror Session 已不在 `ctx.sessions` 里时，同步对它调 `#deleteShadow` 清掉影子与内存映射。会话映射不落盘，也没有持久会话存档可查；进程重启后从远端快照重新 seed（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
 
@@ -145,7 +148,7 @@ return [
 
 - **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）与**应用模型环境**走同一条安装器重启脚本：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按 `remoteStart` 的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），等到状态文件报出一个活着的 pid 才返回，并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。重启按钮另带上本次的模型环境与 overlay，因为这两样只在进程启动时读。
 
-  重启按**已记录的部署方式**走，不再每次探测：安装与重启都先选定一次 `systemd` / `nohup` / `none`，把请求的模式与实际模式写进 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。`remoteStart: systemd` 且 `systemctl --user` 可用就用用户单元，否则在**开始启动之前**选定 `nohup` 并记录；选定后只执行那一条路径，单元启动失败直接失败，不会再撤单元、等几秒然后叠起一个 `nohup`。重启在无记录（旧安装）时按活跃的单元或 `web.pid` 识别实际部署，再按记录或请求的模式走；请求的模式改变了就先用原路径停旧进程，停不下就失败，不启动第二种。`none` 什么都不启动，因此也不等待状态文件。
+  重启按**已记录的部署方式**走：安装与重启都先选定一次 `systemd` / `nohup` / `none`，把请求的模式与实际模式写进 `$DSH_HOME/waypoint-agent/deployment`（`renderDeploymentSelect` in `packages/installer/src/deployment.ts`）。`remoteStart: systemd` 且 `systemctl --user` 可用就用用户单元，否则在**开始启动之前**选定 `nohup` 并记录；选定后只执行那一条路径，单元启动失败直接失败，不撤单元再叠起一个 `nohup`。无记录（旧安装）时，重启按活跃的单元或 `web.pid` 识别实际部署，再按记录或请求的模式走；请求的模式改变了就先用原路径停旧进程，停不下就失败，不启动第二种。`none` 什么都不启动，因此也不等待状态文件。
 - **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
 
 三者共享一个顺序约束：都先让远端写出新的状态文件，再让本地重新发现端点。端点（端口 + token）不是本地能算出来的东西，见 §2。
@@ -156,7 +159,7 @@ return [
 
 ### 7.1 动作 × 状态
 
-卡片上有十个动作，七个 `HostPhase`、二十九个 `HostDetail`，而每一格该清还是该置并不显然——漏清一格，卡片就会在断开后继续显示「retrying, attempt N」。这张表就是那件事的完整答案。
+这张表列出每个动作对 `HostRuntime` 各字段的影响——漏清一格，卡片就会在断开后继续显示「retrying, attempt N」。`HostPhase` 与 `HostDetail` 的合法值分别以 `HOST_PHASES`、`HOST_DETAILS` 为准。
 
 `—` 表示该动作不碰这一项；「清」= 置空/置默认；「置」= 写一个新值。
 
@@ -180,7 +183,7 @@ return [
 两格值得单独说明，因为它们描述的就是当前的生命周期：
 
 - **`disconnect` 清 `detail` 与 `retry`。** 这两项描述的都是「在途或已排期的工作」，而断开的主机两样都没有。留着它们，卡片会先渲染 `retry`（「retrying, attempt N」）、再渲染上一次的 `installing`/`checkingAgent`——一个已经断开的卡片看起来正在忙。
-- **`restart`（失败）清字段**，并且**安排重连**。其余三个会在跟主机说话时失败的动作（`provision`、`upgrade`、`#applyModelEnvironment`）的 catch 都有 `#scheduleReconnect`；一次瞬时失败不会把主机停在 `error` 等用户再点一次。永久原因（`install/runtime-missing` 转去重装）在它之前已经排除，`#scheduleReconnect` 自己也会在 `#installBlocked` 时拒绝。
+- **`restart`（失败）清字段**，并且**安排重连**。其余会在跟主机说话时失败的动作（`provision`、`upgrade`、`#applyModelEnvironment`）的 catch 都有 `#scheduleReconnect`；一次瞬时失败不会把主机停在 `error` 等用户再点一次。永久原因（`install/runtime-missing` 转去重装）在它之前已经排除，`#scheduleReconnect` 自己也会在 `#installBlocked` 时拒绝。
 
 ### 7.2 数值上限各自的作用域
 
@@ -190,17 +193,15 @@ return [
 |---|---|---|---|---|
 | 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（`PollGatePool` 的进程级车道） | 代码 |
 | 每主机 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `mirror/poll-gate.ts`，`mirror/service.ts` 的 `#polls` 用一个 `PollGatePool` 同时施加两个界 | 代码 |
-| 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts`（两处强制），`service.ts` 的 `publishPort` | 代码 |
+| 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts` 定义；`service.ts` 的 `#publishPortOnce` 对每台主机强制 | 代码 |
 | 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
 | 每客户端（宿主侧表） | `VISIBLE_SESSION_TTL_MS` / `NOTICE_TTL_MS` / `MAX_PENDING_NOTICES` | 5 000 / 60 000 ms / 5 | `mirror/client-claim.ts` | 代码 |
 | 每远端进程 | `MAX_LISTED_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `MAX_LISTED_ENTRIES` 在 `protocol/src/files.ts` 定义、由两端的列表路由共享；其余在 `remote-agent/src/files.ts` | 代码 |
 | 每会话（远端） | `MAX_QUESTION_EXPIRIES` / `QUESTION_EXPIRY_TTL_MS` | 64 / 15 min | `remote-agent/src/questions.ts` | 代码 |
 | 配置项（受 schema 约束） | `mirrorPollMs` / `mirrorMaxEvents` / `healthIntervalMs` / `reconnectWindowMs` / `provisionTimeoutMs` / `maxReconnectDelayMs` | 见 `config.ts` 的 `CONFIG_FIELDS`：schema 与 `resolveConfig` 都由它生成 | `local-plugin/src/config.ts` | 用户 |
 
-**轮询那两个界是有来历的**：拿掉每主机那个，一台慢主机上挂几十个会话时，另一台正常主机的镜像要排在它们后面，症状是「另一台也变慢」——读起来完全不像并发上限，所以会被误判成隧道问题。只按主机分而不留进程级那个也不行：事件循环与远端的日志读是共享的，无限台主机各自 poll 会压满它。
+**轮询需要两个界。** 每主机那一个防止一台慢主机上挂着的几十个会话把另一台正常主机的镜像排在后面（症状是「另一台也变慢」，不像并发上限，容易被误判成隧道问题）；进程级那一个则因为事件循环与远端日志读是共享的，只按主机分、无限台主机各自 poll 会压满它。
 
 这两组车道也约束 pending 的独立刷新（挂载、队列变更、实时流 `turn/end`）与旧 agent 的顺序回退读取；SSE 健康时把轮询间隔降为对账频率只改变调度间隔，不放宽这里的并发上限。
-
-核对这两张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts` 重取数值，再逐个确认它属于哪一行；状态表按 `#setRuntime` 的调用点逐个数。
 
 相关页：[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](../usage/operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。

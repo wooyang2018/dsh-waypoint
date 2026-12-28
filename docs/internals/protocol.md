@@ -9,7 +9,7 @@
 
 ## 本页导航
 
-这页有 18 节，按「先看契约、再按路由查」的顺序排。第一次读建议看 §1–§5（为什么、基址、认证、信封、错误表），之后按需跳到具体路由。
+全文按「先看契约、再按路由查」的顺序排。第一次读建议看 §1–§5（为什么、基址、认证、信封、错误表），之后按需跳到具体路由。
 
 | 部分 | 节 | 回答什么问题 |
 |---|---|---|
@@ -269,9 +269,9 @@ x-dsh-waypoint-request-id: <回显或生成>
 
 已知路径上用错方法返回 `405` 加错误码 `request/invalid`。这覆盖"对只接受 POST 的路由发 GET"、"对读路由发 POST"，以及任何不是 `GET` 或 `POST` 的方法。于是客户端可以依赖方法检查，而不必把超时当成一种可能的答案。
 
-HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名会话与工作区注册、为原生文件树与预览读文件、为转发的附件做上传准入，以及为远端原生终端控制器代理创建、输入、resize 等操作。文件读是只读的；终端面——`POST /terminals`（让远端会话所在主机分配终端）与 `POST /terminals/:id/input` 都算——仍能到达远端账户的 shell，两者由同一个 bearer token 把关。token 等价于远端 shell 的事实不因实现改为代理而改变。本地界面的文件与终端流量走既有的 SSH 隧道，本地插件不为单次操作新开 SSH 连接。
+HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名会话与工作区注册、为原生文件树与预览读文件、为转发的附件做上传准入，以及为远端原生终端控制器代理创建、输入、resize 等操作。文件读是只读的；终端面——`POST /terminals`（让远端会话所在主机分配终端）与 `POST /terminals/:id/input` 都算——能到达远端账户的 shell，两者由同一个 bearer token 把关。终端走代理不改变 token 等价于远端 shell 的事实。本地界面的文件与终端流量走既有的 SSH 隧道，本地插件不为单次操作新开 SSH 连接。
 
-终端路由只做原生控制器的代理，所有终端 id 都限定在远端 Session 内，因此**每条终端路由都必须带 `sessionId`（远端会话 id）查询参数**；attach/input 还必须带本地生成的 `attachment` 标识。agent 用远端 Session 的 live Agent 调 `typertGateway.invoke` / `stream`（或对 `readScreen`/`inspectActivity`/`handBack` 这些未 `@Remote` 的公开方法直调 `terminalController`），并把原生 `TerminalFrame`（含 `ack`、`refusal`、带真实 `screen` 的 `snapshot` 与 `inputWindow`）原样转发。终端创建不再接受 `cwd`/`title`：工作目录由远端 Session 的当前目录决定，标题由原生控制器分配，`rename` 才改标题。
+终端路由只做原生控制器的代理，所有终端 id 都限定在远端 Session 内，因此**每条终端路由都必须带 `sessionId`（远端会话 id）查询参数**；attach/input 还必须带本地生成的 `attachment` 标识。agent 用远端 Session 的 live Agent 调 `typertGateway.invoke` / `stream`（或对 `readScreen`/`inspectActivity`/`handBack` 这些未 `@Remote` 的公开方法直调 `terminalController`），并把原生 `TerminalFrame`（含 `ack`、`refusal`、带真实 `screen` 的 `snapshot` 与 `inputWindow`）原样转发。终端创建只接受 `id`、`cols`、`rows` 与可选的 `shellPath`（见下）；工作目录由远端 Session 的当前目录决定，标题由原生控制器分配，`rename` 才改标题。
 
 每个 attachment 对应一个原生 attachment：本地 Host 为浏览器每次 attach 生成 UUID，把浏览器 uplink 的命令按顺序批量 POST 到该 attachment；远端 agent 把它压入仅属于该 attachment 的 uplink 队列，交给原生 `attach`。原生为每条命令回 `ack`（写入/清空输入预算）或带 `refusal` 的 `ack`；第二个 attachment 建立时原生向旧流发送 `writable: false`，旧流的输入得到 `read-only` refusal。任何 input POST 失败都由本地输入泵 abort 整条 attachment，不重放未确认命令；重连使用新的 attachment 与从 1 开始的新序列。
 
@@ -299,7 +299,7 @@ HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名
 
 `GET /approvals/events` 先发 `ready`，然后每个待决审批一帧 `request`，这些帧在有跟随者连上时重放。每帧携带远端会话 id、工具名、可选的调用 id/原因，以及本地化的展示文本。本地插件把它转发进本地 `approval/request` 瀑布，再把决定 POST 到 `/approvals/answer`。
 
-**两侧同时显示不改变这条流的形状。** 宿主机总是把同一个请求也转给它自己的 Web UI，但那是宿主机进程内的瀑布分发，不经过这条协议：本插件仍然是"认领一个 id、答一个 id"。反方向同理——浏览器先答时，宿主机把决定写进会话日志，镜像靠重放 `approval/decided` / `tool/result` 关掉本地卡片，而不是靠一条新增的下行帧。因此这次改动没有移动 `PROTOCOL_VERSION`。
+**两侧同时显示不改变这条流的形状。** 宿主机总是把同一个请求也转给它自己的 Web UI，但那是宿主机进程内的瀑布分发，不经过这条协议：本插件仍然是"认领一个 id、答一个 id"。反方向同样只有日志一条路径：浏览器先答时，宿主机把决定写进会话日志，镜像靠重放 `approval/decided` / `tool/result` 关掉本地卡片，没有单独的下行帧。
 
 ## 7.1 提问
 
@@ -313,7 +313,7 @@ HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名
 
 **重放以 `snapshot` 结束。** `{ "type": "snapshot", "pending": ["…"] }` 每条流写一次，写在那之后所有重放的 `request` **和**所有重放的 `expired` 之后，并列出这台主机仍持有的问题——没有就是空数组。它存在是为了上面两种帧都表达不了的那一种状态：一个在没有任何桥附着时关掉窗口的提问，会以墓碑的形式重放，但墓碑表有界且只在内存里，所以 agent 重启就清掉它，而一次比它 TTL 更久的断连也会熬过它。此后重连的桥对该问题既看不到 `request` 也看不到 `expired`，于是它上一条流留下的卡片还在等一个没人会读的答案。一张卡片的 id 不在 `pending` 里、且没有被刚结束的重放标为 expired，恰好就是这种情况。
 
-这条流**不协商**。agent 由插件 provision，且每当 `health.agentVersion` 不同就重装，所以比 agent 老的客户端是不受支持的配对，而不是降级配对：读不懂该帧的读者会在它上面抛 `request/invalid` 并结束自己的流（`RemoteAgentClient.followQuestions`），这正是本协议要的"大声失败"，下一次连接时的重装就是修复。因为没有什么协商要更新，一个请求形状未变的**新增帧**不会让 `PROTOCOL_VERSION` 移动。
+这条流只用协议修订版本身的门禁，每个请求仍必须满足 [§3](#3-认证与协商) 的修订版检查。agent 由插件 provision，且每当 `health.agentVersion` 不同就重装，所以比 agent 老的客户端是不受支持的配对，而不是降级配对：读不懂该帧的读者会在它上面抛 `request/invalid` 并结束自己的流（`RemoteAgentClient.followQuestions`）。这是本协议要求的明确失败，下一次连接时的重装把配对恢复一致。
 
 **一个问题 `id` 在单个 agent 进程内唯一。** 桥只用 id 指名一个问题——`expired` 与 `snapshot` 都不携带会话——因为远端的到期来源就是这样键控的：`QuestionBridge` 的私有 `#expired` 是一个以 id 为键的 `Map`，经 `expiries()` 暴露，并以 `RemoteAgentService.onQuestionExpired(id, reason)` 通知订阅者，它无法指名一个它不知道的会话。因此每个接收方都按主机**和** id 双重作用域，绝不只看 id：一个在机器之间被复制的会话日志，或两个 SSH 别名指向同一台机器，都会给两台主机同一个 id 而双方都没错。生产者不得在第一个提问仍待决时复用 id。扩大这个作用域是一次帧变更而不是客户端修复：墓碑要携带会话、两种帧都要指名它，镜像的等待表也要按 `(host, session, id)` 键控。
 
@@ -526,7 +526,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 `/workspace-changes/summary` 与 `/workspace-changes/diff` 服务原生**变更文件**卡片。它们按**远端会话 id 加轮次**寻址，而不是按路径：摘要活在远端进程里，本地镜像在追加那个宣告事件之前先把它取回来，好让卡片首帧就有数据。摘要不持久化；`diff` 按该摘要里的文件序号按需往返。
 
-两条路由都需要 `git.exec` / `workspace.changes` 能力。缺少能力时以 `error.agentOutdated` 拒绝；请求失败或超时也不再被吞成"没有卡片"，而是让宣告事件记为跳过并留下占位。
+两条路由都需要 `git.exec` / `workspace.changes` 能力。缺少能力时以 `error.agentOutdated` 拒绝；请求失败或超时让宣告事件记为跳过并留下占位，不改报成"没有卡片"。
 
 ## 12. Web URL 与启动令牌
 
@@ -537,7 +537,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - 每个写路由都由与读相同的 bearer token 加 loopback 检查认证。
 - `session.create` 加入一个既有工作区或一个显式的远端目录；它绝不创建远端 DSH 工作区 registry 之外的任意本地路径。
 - `session.prompt` 提交文本与内容块，**不携带** `provider`/`model`：模型是会话自己的状态，由 `session.model` 单独写入。带模型字段的提示会被拒（`request/invalid`），因为远端一旦看到它们就会再跑一次选模型，等于让每条消息都重新定一次模型。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
-- `session.prompt-identity` 无条件广告，且**不**折进 `session.prompt`：它承诺的是主机把调用方给的 `requestId` 记成那条消息的 `source.rpcId`，而不是自己铸一个。早于它的 agent 照常接受这条路由、也照常忽略这个未知键、于是静默地自己铸 id——而调用方从此再也看不到自己的 id 回来。两种失败完全不同：一种答"这台主机做不到，请重装"，另一种让客户端的回声气泡永远挂在真消息旁边。所以客户端必须能在**发出提示之前**看到这一项，缺它就拒绝（`mirror/unsupported` + `error.agentOutdated`）。镜像转发时两次尝试（选择被拒后的重发）都带同一个 id：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
+- `session.prompt-identity` 无条件广告，且**不**折进 `session.prompt`：它承诺的是主机把调用方给的 `requestId` 记成那条消息的 `source.rpcId`，而不是自己铸一个。缺少这一项时若不预先拒绝，客户端会在看到成功响应后永远等不到自己的 id 回来，回声气泡一直挂在真消息旁边；所以客户端必须在**发出提示之前**看到这一项，缺它就拒绝（`mirror/unsupported` + `error.agentOutdated`）。镜像转发时两次尝试（选择被拒后的重发）都带同一个 id：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
 - bearer token 授予会话写能力、对远端账户能读的任意文件的读访问，以及在远端主机上的一个登录 shell。把它当秘密对待，把 agent 留在 loopback 上。
 - `session.cancel` 只取消一个既存活会话的当前轮。
 - `session.archive` 与 `session.unarchive` 是一对，本地插件只向同时广告两者的主机转发 `session.archive`。已归档会话在恢复之前不跑任何模型步骤，所以没有回头路的远端归档会把远端会话困在归档集合里。插件只替换 `workspaceRegistry.archiveSession`：远端归档成功后由镜像服务删除本地影子，不写 DSH 的本地归档集合；插件不安装 `unarchiveSession` 替换，侧栏的取消归档只服务普通本地会话。设置页工作区里的 **Archive** 按钮调 `archiveWorkspaceSession`：先请求远端 `session.archive`，成功后再删除对应本地影子（并报告 deleted/none/failed）；**Unarchive** 按钮调 `unarchiveArchivedSession`：先请求远端 `session.unarchive`，成功后再用 `ensureRemoteSession` 从远端快照新建影子；远端失败则不改本地。`session.unarchive` 只把 id 从归档集合里移除——它不授予任何新写面，且对未归档的会话是幂等的。浏览一个工作区的全部会话另需 `session.workspace-sessions`（见 §10）。
@@ -546,8 +546,8 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - `session.approval` 只在主机组合出一个带 `setPolicy` 的审批服务时才广告。策略是 agent loop 在下一步读的一条会话日志事实，解释这次变更的提示被注入远端对话——镜像会把它重放出来。一个把策略记在本地镜像里的做法会显示一个这台主机从未采纳的策略，而门面又会吞掉那条提示。
 - `session.fork` 只在主机自己的 controller 有 `fork` 方法时广告，而路由的 `atSeq` 用的是**这台主机**的事件编号。子会话在这里创建——从这份日志切出、用源会话的 preset 组合、挂到源会话的工作区——回复是它的远端 id。持有一份镜像投影的调用方必须先翻译自己的边界再发送；一个对重放做 fork 的调用方会造出一个本机没人能跑的子会话。两种拒绝**不可**互换，因为浏览器按 `SessionForkError.rpcError.code` 分支：`session/migration-required` 会带着把该会话作为动作的"打开源会话，然后 fork"提示，而 `session/fork-unavailable` 只报告缺失的已完成轮。镜像把两者都用结构性的 `isDSHRemoteError` 标记重新抛出，因为 Host Gateway 只为那种形状保留 code。
 - `subagent.start` 只在主机有 `subagents` 服务 **且** 暴露 `startActivation` 时广告。子 agent 属于拥有其父对话的进程——DSH 把它绑到活的父 Agent，用那份日志 seed 一个 `fork` 子会话，并在那个执行世界里跑子会话的工具——所以子会话在这里创建，这一侧在镜像的父会话之下镜像它。活的父 Agent 与调用方的 signal 留在本地：父会话以会话 id 旅行，这台主机通过每个会话作用域写都用的同一个 `resolveLiveAgent` 解析它，那也是唤醒冷父会话的东西。一个这个 profile 从未组合的 backend 是 `subagent/unknown-provider` 而不是笼统失败：没有重试能修它，有用的答案是"那台主机装的是另一套"。
-- `subagent.files` 单独广告，**不**并入 `subagent.start`：两者回答的问题不同。提示里可以有 `file` 部件，字节与 prompt 路由走同一次 `fileUploads.uploadStream` 准入，而子会话的第一条消息是 `ContentBlock`，只能引用那次准入存下的**引用**（不是 prompt 路由引用的 receipt——receipt 是 `sessionController.prompt` 才解析的线上凭据）。早一个版本的 agent 有 start 路由、也会拒绝其中的字节，但它照样广告 `subagent.start`，所以只有这个独立名字能让客户端在**发送之前**拒绝该文件。它同时要求主机有 `fileUploads`：没有那个服务就没有准入。
-- `subagent.images` 同样单独广告，因为它说的是另一条准入路径：`image` 部件以 base64 与媒体类型旅行，主机把它交给 `ctx.attachments.admitPromptContent`，子会话的内容块引用那次调用铸造的**归一化**引用。两条路径不合并：文件走 `fileUploads.uploadStream` 得到内容寻址引用，图像走附件准入得到归一化引用，一个主机可以只有其中一条。没有 `attachments`（或它没有 `admitPromptContent`）的主机不广告这一项；早于它的 agent 有 start 路由却拒绝其中的图像，客户端据此在发送前以 `error.agentOutdated` 拒绝。
+- `subagent.files` 单独广告，**不**并入 `subagent.start`：两者回答的问题不同。提示里可以有 `file` 部件，字节与 prompt 路由走同一次 `fileUploads.uploadStream` 准入，而子会话的第一条消息是 `ContentBlock`，只能引用那次准入存下的**引用**（不是 prompt 路由引用的 receipt——receipt 是 `sessionController.prompt` 才解析的线上凭据）。只有这个独立名字能让客户端在**发送之前**拒绝该文件，而不是等 start 拒绝其中的字节。它同时要求主机有 `fileUploads`：没有那个服务就没有准入。
+- `subagent.images` 同样单独广告，因为它说的是另一条准入路径：`image` 部件以 base64 与媒体类型旅行，主机把它交给 `ctx.attachments.admitPromptContent`，子会话的内容块引用那次调用铸造的**归一化**引用。两条路径不合并：文件走 `fileUploads.uploadStream` 得到内容寻址引用，图像走附件准入得到归一化引用，一个主机可以只有其中一条。没有 `attachments`（或它没有 `admitPromptContent`）的主机不广告这一项，客户端据此在发送前以 `error.agentOutdated` 拒绝。
 - `subagent.control` 与 `subagent.start` 一起广告，它说的是这台主机**保留 start 创建的那个激活**。那个句柄是两个动词唯一存在的地方：`result` 是 DSH 计算出的契约值（最后一段非空 assistant 内容、一个暂存的 `structured` 负载、一个在 teardown 时决定的停止原因），`dispose` 关闭**那个激活**。两者都无法从 Session id 恢复，而会话取消不是替代品——DSH 拒绝为已经结束的子会话取消。所以结果是**被观察**的（`running` / `settled` / `failed`）而不是从镜像日志重新推导，而一个不再持有 receipt 的主机答 `subagent/unknown-child`：结果不可获得，调用方必须把它看作失败而不是一个编出来的值。receipt 在进程内且有界（256 个，最旧先丢），所以主机重启会丢失它们——这是写进文档的事实，不是糊过去的地方。
 - `subagent.prompt` 与 `subagent.interrupt` 各自在 `subagents` 服务暴露对应方法时广告：一个正在运行的子会话的收件箱与当前轮次只存在于拥有它的进程里，本地提示会往本机收件箱里塞一段远端驱动的对话。转发时父会话以 id 旅行，协议层先核对父子关系，再调用宿主自己的 `prompt`/`interruptByUser`；`prompt` 的图片准入由宿主完成，`file` 部件在发出前被拒绝。对 `selectModelByUser` 这个尚未转发的动词，本地镜像显式拒绝。
 - `session.message-feedback` 与 `session.feedback` 各自在 `messageFeedback`（`put`/`delete`）与 `sessionFeedback`（`record`）服务组合时广告：反馈是会话日志事实，日志的主人是宿主机。写入的结果联合原样回来（业务失败不是抛错），镜像重放 `feedback/message-put` 与 `feedback/message-delete` 时把 `data.sessionId` 改写成自己的本地会话 id，否则本地折叠会把这些记录当成别的会话的。
@@ -627,7 +627,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 引用所指的对象已不在时答 `attachment/not-found`（HTTP 404）而不是 `internal`：存储是内容寻址的，被裁掉是合法的，所以那是一个客户端可以降级的普通结果。
 
-**读取有硬上限：`MAX_ATTACHMENT_READ_BYTES`（32 MiB）。** 这条响应在**两端**都是整块装配的——agent 把整个对象 base64 编码进一个 `data` 字段，本地侧解码成一个 `Buffer` 才能校验摘要——所以一次读取的峰值大约是对象的 4/3 再用两份，而那发生在**同时服务着每一个镜像会话的那个进程**里。超过上限的引用答 `request/too-large`（HTTP 413），并且是**在读取之前**用引用自带的 `bytes` 判定的：先读再抱怨等于已经付了这笔开销。引用没带 `bytes` 时，本地侧在解码前对编码长度再判一次，所以一个少报大小的主机也无法撑爆这一侧。
+**读取有硬上限：`MAX_ATTACHMENT_READ_BYTES`（32 MiB）。** 这条响应在**两端**都是整块装配的——agent 把整个对象 base64 编码进一个 `data` 字段，本地侧解码成一个 `Buffer` 才能校验摘要——所以一次读取的峰值大约是对象的 4/3 再用两份，而那发生在**同时服务着每一个镜像会话的那个进程**里。超过上限的引用答 `request/too-large`（HTTP 413），并且是**在读取之前**用引用自带的 `bytes` 判定的：先读再拒绝等于已经付了这笔开销。引用没带 `bytes` 时，本地侧在解码前对编码长度再判一次，所以一个少报大小的主机也无法撑爆这一侧。
 
 这个上限**不从 `AGENT_PROMPT_BODY_BYTES` 推导**，这和上行相反。上行问的是"一个请求最多能带多少"，而响应没有这样的预算：远端贴了一个 200 MB 的视频，那个数一点也不说明本机能扛多少。
 
@@ -660,7 +660,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 ### 文件引用：为什么一个菜单需要远端，以及 `@` 的一条规则
 
-`@` 源调 `ctx.remote.fileReferences.list`，它解析到 Host 的 `sessionFileReferences` 服务，再从那里到被组合的 `fileReferences` provider——Web 表面上是 `dsh-file-reference-local`，它用 `node:fs` 遍历**本地**目录树。镜像会话已提交的目录是远端绝对路径，所以那次遍历回答的是错的那台机器。`POST /file-references` 改为询问拥有该会话的主机；远端跑它自己 Web UI 跑的那个 provider，于是排序、忽略规则、条目预算与结果上限全部保持远端的。
+`@` 源调 `ctx.remote.fileReferences.list`，它解析到 Host 的 `fileReferences` 服务，再从那里到被组合的 `fileReferences` provider——Web 表面上是 `dsh-file-reference-local`，它用 `node:fs` 遍历**本地**目录树。镜像会话已提交的目录是远端绝对路径，所以本地那次遍历回答的是错的那台机器。`POST /file-references` 询问拥有该会话的主机；远端跑它自己 Web UI 跑的那个 provider，于是排序、忽略规则、条目预算与结果上限全部保持远端的。
 
 | 能力 | 路由 | 为什么单独 |
 |---|---|---|
@@ -695,9 +695,9 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | `directories` | 500 条 | agent |
 | `files/search` | 检查 50 000 条、300 个匹配、深度 32、30 s 死线；`.git` 与 `node_modules` 永远跳过 | agent → `truncated` / `incomplete` |
 | `/git` | `timeoutMs` 默认 10 000，钳到 ≤ 30 000；8 MiB 收集输出 | agent → `truncated` |
+| 终端列表/保留/缓冲/配额 | 由远端 DSH 原生 `terminal-controller` 配置决定（0.3.0-rc.5 默认 `maxBufferedBytes` 2 MiB、`maxTerminals` 8/会话、`maxAgentTerminals` 4/会话、`unattendedTimeoutMs` 7 200 000）；waypoint 不保存终端历史或自行计数 | 远端 DSH 配置 |
+| 终端几何 | 原生 `maxCols` 500、`maxRows` 200（按远端配置校验/钳制），不采用 waypoint 自定的行列范围 | 远端 DSH 配置 |
 | Forge 面板 `call` / `watch` / `ensure` 请求体 | 沿用默认 POST 上限 256 KiB（`AGENT_REQUEST_BODY_BYTES`），不进入 `POST_BODY_LIMITS` 特例 | agent → `request/too-large` |
-| 终端列表/保留/缓冲/配额 | 由远端 DSH 原生 `terminal-controller` 配置决定（0.3.0-rc.5 默认 `maxBufferedBytes` 2 MiB、`maxTerminals` 8/会话、`maxAgentTerminals` 4/会话、`unattendedTimeoutMs` 7 200 000）；waypoint 不再保存终端历史或自行计数 | 远端 DSH 配置 |
-| 终端几何 | 原生 `maxCols` 500、`maxRows` 200（按远端配置校验/钳制），agent 不再写死 1–240 / 1–80 | 远端 DSH 配置 |
 | 终端输入/队列 | 一次 `/input` 请求 1–64 条命令、编码后 ≤192 KiB（本地批量上限）；agent 侧单 attachment 队列 256 条/1 MiB，满时 429 并结束该 attachment | agent 与本地输入泵 |
 | 审批 / 提问等待 | `approvalTimeoutMs` 与 `questionTimeoutMs` 为 0 —— 无限等待；各自 ≤ 86 400 000 ms | agent 配置 |
 | 流保活 | `heartbeatMs` 15 000（1 000–300 000） | agent 配置 |
@@ -710,7 +710,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 每个复合响应类型若分成两处手写——`types.ts` 里的 `interface`，和 `validation.ts` 里逐字段手写的守卫——两者之间没有任何东西连接：往 interface 加一个字段能编译通过，守卫继续接受没有该字段的载荷，而类型上写着它必然存在的调用方读到 `undefined`，症状是主机卡片少一列。
 
-现在 `schema-fields.ts` 里的字段表是唯一声明，守卫由它生成（`guardFromShape`）。`schema-fields.test.ts` 通过 TypeScript 编译器读出 interface 的成员，与表双向比对：表里多一个字段、少一个字段，都失败并指出方向。所以"加字段只改了 interface"是一个测试失败，不是一个季度后的 bug。
+`schema-fields.ts` 里的字段表是唯一声明，守卫由它生成（`guardFromShape`）。`schema-fields.test.ts` 通过 TypeScript 编译器读出 interface 的成员，与表双向比对：表里多一个字段、少一个字段，都失败并指出方向。所以"加字段只改了 interface"会立即让测试失败。
 
 **为什么不用 `@deepseek-ai/schemastery`。** 它已经是另外两个包的依赖，也能做这件事。但 `@dsh-waypoint/protocol` 的**运行时依赖为零**，而且被其余三个包全部引用——为了一件事把它拉进来，会进到每个消费者的 bundle 里。而这件事收缩到这些形状真正需要的，只有五种检查。词汇表因此刻意小且完备：新增一种字段种类而没有对应分支是编译错误，不是静默接受。
 
@@ -718,11 +718,11 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 只收进了守卫是逐字段直判的类型。带跨字段规则的（以 `kind` 判别的联合、必须等于数组长度的计数）仍手写，并在 `validation.ts` 里说明为什么——把规则写成表会让它看起来像数据。
 
-#### 为什么请求侧不这么改
+#### 请求侧为什么手写解析器
 
 `http-bodies.ts` 里 26 个 `as*` 解析器，只有 2 个是纯字段检查，而那 2 个仍然是**转换**（`objectBody` 之后逐字段构造一个新对象），不是校验。另外 24 个带接口表达不了的规则：`isAbsolute(path)`、不能为空的字符串、只能取两个值之一的模式。
 
-更关键的是**漂移风险在请求侧本来就不存在**：每个解析器的返回类型**就是** protocol 里的 interface（`asPromptRequest(value): PromptSessionRequest`），所以往接口加一个必填字段，解析器的 `return` 立刻编译不过。响应侧之所以需要字段表，正是因为那边没有这条类型连接——守卫的返回值是 `value is X`，一个布尔，编译器不会去核对它到底检查了哪些字段。
+更关键的是**漂移风险在请求侧由类型检查兜住**：每个解析器的返回类型**就是** protocol 里的 interface（`asPromptRequest(value): PromptSessionRequest`），所以往接口加一个必填字段，解析器的 `return` 立刻编译不过。响应侧之所以需要字段表，正是因为那边没有这条类型连接——守卫的返回值是 `value is X`，一个布尔，编译器不会去核对它到底检查了哪些字段。
 
 一句话：**同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。**
 

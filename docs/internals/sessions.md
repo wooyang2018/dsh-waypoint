@@ -1,292 +1,275 @@
 # 镜像会话
 
-这页写给要改镜像会话代码的人：一个跑在远端主机上的会话，为什么在本地表现得像一个普通会话，门面 Agent 替它回答了哪些问题，以及归档、重命名、fork 为什么都先落在远端（归档成功后本地影子被删除，重命名与 fork 只转发）。
+这页写给要改镜像会话代码的人：一个跑在远端主机上的会话，怎样在本地成为一个可打开、可发送、可读的普通会话；门面 Agent 替它回答哪些问题；种子历史从哪里来；归档、重命名与 fork 为什么先落在远端，归档成功后本地影子为什么被删除。本页讲会话出生与生命周期；上行事件流、游标与压缩重建在 [session-events.md](session-events.md)，Remote 命名空间分类与下行提示在 [session-adapters.md](session-adapters.md)，重放协议与本地状态所有权在 [replay-protocol.md](replay-protocol.md) 与 [local-state-ownership.md](local-state-ownership.md)。
 
 ## 本页导航
 
-这页讲一个远端会话怎么在本地「看起来像个普通会话」。按你要做的事跳：
-
 | 你要做什么 | 从这节开始 |
 |---|---|
-| 先搞清楚镜像会话到底由什么拼成 | [§2](#2-镜像会话由三样东西拼起来)——三样东西、一条记录里存了什么 |
-| 理解门面 Agent 为什么这样实现 | [§3](#3-门面-agentremotemirroragent)——收件箱、方法清单、守卫、预设 |
-| 会话从哪来（入口与草稿态） | [§4](#4-会话的四种入口) |
-| 重建时重放多少历史 | [§5](#5-seed-与-seedwindow-的三种取法) |
-| 远端归档集合为什么是唯一权威 | [§6](#6-远端归档集合是唯一权威) |
-| 为什么模型菜单不是门面答的 | [§7](#7-门面为什么不报模型) |
-| 改归档 / 重命名 / fork | [§8](#8-归档重命名与-fork)——三个动作各自由哪一层证明 |
+| 镜像会话由什么拼成 | [§2](#2-镜像会话由三样东西拼起来) |
+| 理解门面 Agent 与收件箱 | [§3](#3-门面-agentremotemirroragent) |
+| 会话的入口、草稿与提升 | [§4](#4-会话的四种入口) |
+| seed 重放多少历史 | [§5](#5-seed-与-seedwindow-的三种取法) |
+| 远端归档集合与设置页操作 | [§6](#6-远端归档集合是唯一权威) |
+| 门面为什么不报模型 | [§7](#7-门面为什么不报模型) |
+| 归档、重命名与 fork | [§8](#8-归档重命名与-fork) |
 
 ## 1. 这页回答什么问题
 
-本地侧的一切都建立在同一个约定上：**没有第二个 UI，也没有第二个 agent loop**。远端 DSH 仍然是执行的唯一所有者，本地会话只是它已提交事件日志的一份持久投影。好处很直接：侧栏、会话组装器、输入框、工具卡片、停止按钮全部复用既有代码路径。代价落在同一处——镜像必须自己维护"远端 seq ↔ 本地 seq"的映射，任何桥不过去的空洞都会让镜像停下。
+本地侧只有一份 UI 与一份 agent loop。远端 DSH 执行会话并提交日志；本地会话是那份日志的一份投影，读取、显示、输入与工具栏全部复用 DSH 既有路径。代价是镜像要自己维护远端到本地的编号映射，并把任何投影不过去的空洞显式记录，见 [session-events.md](session-events.md)。
 
-本页只讲会话这一层的形状与生命周期：一个本地会话是怎么来的，它的 Agent 是什么，seed 窗口怎么截，以及归档、重命名、fork 为什么都不是"改一个本地字段"。上行事件流、游标推进、空洞记录、压缩卡片的重建在 [session-events.md](session-events.md#5-上行事件流与序号映射)；Remote 命名空间的分类与适配在 [session-adapters.md](session-adapters.md)。
+会话的形状与生命周期有三个容易混淆的地方：
 
-一句话概括写作动机：**这三件事看起来都像本地状态，实际上都是远端日志的事实**。把这个区别搞错的代码不会报错，它会安静地把用户的意图写进一份下次重建就消失的副本里。
+- 本地 Session 存在，不等于它在侧栏可见或可追加；构造与会发布是分开的步骤（§4）。
+- 草稿态与已实体化的镜像拥有不同的远端对象：没有远端会话时，选择、标题和归档由本地处理并在物化时交接（§4）；一旦远端会话创建成功，后续路径以远端为准。
+- 归档、重命名、fork 看起来像本地操作，实际结果落在远端日志或远端工作区。远端是执行与历史的唯一所有者；本地不做第二份归档集合，也不在本地重命名后再转发。
 
 ## 2. 镜像会话由三样东西拼起来
 
-一段对话要能在本地 UI 里活着，需要三个互不重叠的东西：
-
 | 组成 | 谁提供 | 作用 |
 |---|---|---|
-| 本地 `Session` 对象 | `#createSession`（`packages/local-plugin/src/mirror/service.ts`）：`sessionData.create` → `Session.fromData` → `sessions.enter` → `sessions.announce` | 侧栏一行、可打开、可检索；历史来自 seed |
-| 门面 Agent | `RemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`） | 会话控制器、输入框、状态栏调用的每一个 Agent 方法 |
-| 跟随循环 | `RemoteMirrorService`（`packages/local-plugin/src/mirror/service.ts`） | 轮询快照、跟随事件流、把远端事件写进本地日志 |
+| 本地 `Session` | `#createSession`（`packages/local-plugin/src/mirror/service.ts`）：`sessionData.create` → `Session.fromData` → `sessions.enter` → `sessions.announce` | 侧栏一行、可打开、可检索；历史来自 seed 或实时投影 |
+| 门面 Agent | `RemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`） | 应答会话控制器、输入框和状态栏调用的 Agent 方法 |
+| 跟随循环 | `RemoteMirrorService`（`packages/local-plugin/src/mirror/service.ts`） | 轮询快照、跟随事件流、把远端事件投影进本地日志 |
 
-三者由 `#mountRuntime` 装配（`packages/local-plugin/src/mirror/service.ts`），由 `#stopRuntime` 或 `#deleteShadow` 拆掉。归档成功后影子被直接删除，本地不保留归档状态；恢复是在下一趟同步里从远端快照新建影子（见 §8）。
+`#mountRuntime` 装配三者，`#stopRuntime` 或 `#deleteShadow` 拆除。归档成功后影子被直接删除，本地没有归档状态；取消归档由远端快照在后续同步里新建影子（§8）。
 
 ### 一条会话记录里存了什么
 
-装配用的是一条**记录**（`MirrorRecord`，`packages/local-plugin/src/mirror/types.ts`），它只活在内存里：随本地影子一起建立，随影子删除或进程退出消失，下次启动在同步时从远端快照重新建立。
+装配用一条只活在本进程内存的 `MirrorRecord`（`packages/local-plugin/src/mirror/types.ts`）：随影子建立，随影子删除或进程退出消失；下次启动在同步时从远端快照重新建立。
 
 | 字段 | 作用 | 谁读它 |
 |---|---|---|
-| `hostId`、`remoteSessionId`、`localSessionId`、`anchor` | 身份与本地落点（锚点是一个空目录，见 [workspaces.md](workspaces.md)） | 每次挂载、每次归档路由 |
+| `hostId`、`remoteSessionId`、`localSessionId`、`anchor` | 身份与本地落点；锚点是空目录，见 [workspaces.md](workspaces.md) | 挂载、路由与归档 |
 | `parentSessionId` | 仅子代理镜像：父会话的本机 id | 剪枝、删除子代 |
-| `lastSeq` | 重放地板——下一页从哪里开始（只活在内存） | 跟随循环、`#poll`、`#reconcileMapping` |
-| `localSeqAtLastSeq` | `lastSeq` 上次推进时本地日志多长（只活在内存） | `#transcriptBeyondRecord`（记录落后那一态） |
-| `updatedAt` | 记录时间戳 | 诊断 |
+| `lastSeq` | 内存重放位置，下一项期望的远端序号 | 跟随、`#poll`、`ReplayEngine` |
+| `localSeqAtLastSeq` | `lastSeq` 上次推进时本地日志长度 | `#transcriptBeyondRecord`、重挂 |
+| `updatedAt` | 记录时间戳，只在内存更新 | 诊断 |
 
-远端 seq → 本地 seq 的映射与已验证窗口不属于这条记录，而是运行时的 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`）里的字段；它们同样只在内存，见 [session-events.md](session-events.md#6-序号映射表只属挂载运行时)。
+远端 seq → 本地 seq 映射与已验证窗口不在 `MirrorRecord` 里，而在运行时的 `MirrorRuntime.replay`（`ReplayState`，`packages/local-plugin/src/mirror/replay/state.ts`），同样只在内存，见 [session-events.md §6](session-events.md#6-序号映射表只属挂载运行时)。
 
-`mirrors.json`（当前 `MIRROR_VERSION` 为 3）只保存 `version`、`workspaces`（工作区绑定 `WorkspaceRecord`）与 `testHidden`。会话记录、会话映射、`lastSeq` 与重放表都不进这个文件，也没有边车文件：进程重启、影子被删除或 Restore mirror 之后，下一趟同步会从远端快照重新 seed 一个新本地 id 与新记录。这里也没有远端归档标志：远端归档集合在每趟同步时读取，并立即决定不创建或删除影子。
+`mirrors.json`（`MIRROR_VERSION=3`）只保存 `version`、`workspaces`（工作区绑定 `WorkspaceRecord`）与 `testHidden`。会话记录、映射、`lastSeq` 与重放表不进该文件，也没有边车；进程重启、影子删除或 Restore mirror 后，下一趟同步从远端快照重新 seed 新本地 id、新记录和新表。文件里没有远端归档标志；远端归档集合每趟同步读取后立即决定不创建或删除影子。完整本地状态盘点与判据在 [local-state-ownership.md](local-state-ownership.md)。
 
-**上面这张表只是本地状态的一部分。** 影子会话在这台机器上还留着更多东西——日志、磁盘、内存、以及**有意只属于本机**的那一类——而「哪些该随远端重建、哪些不该」是一条会反复被问到的判据（它和「这个值为什么和远端不一样」是同一个问题）。完整的盘点、两条公理、六类冲突来源，以及新增状态时该问什么，在 [local-state-ownership.md](local-state-ownership.md)；**给镜像加任何本地状态之前读那一页**，因为加错一个字段不会报错，只会在某次重建之后安静地消失。
-
-门面的注册点同样值得记住：`ctx.agents.enter(agent)`（`packages/local-plugin/src/mirror/service.ts`）把它登记进本机 Agent 注册表，于是会话控制器、侧栏、输入框都把它当普通 Agent 用。这条注册有个容易忽略的后果——**本机每一个以 `Agent` 为接收者的 Remote 服务都会接受它**：`agents.get(id) === agent` 为真，各家服务自己的 `assertLive` 式守卫因此通过，服务随后为一段跑在别处的对话读写**这台机器**的状态。这条推论引出的三分类与拦截在 [session-adapters.md](session-adapters.md#2-门面注册进-agents-之后的三种结局)。
+门面注册点是 `ctx.agents.enter(agent)`（`#enterAgentScope`，`packages/local-plugin/src/mirror/service.ts`）。这使它成为本机 Agent 注册表里的条目，所有以 `Agent` 为接收者的 Remote 服务都会认出它；这些服务需要按 [session-adapters.md](session-adapters.md#2-门面注册进-agents-之后的三种结局) 分类、转发或拒绝，避免一段跑在远端的对话读写这台机器的状态。
 
 ## 3. 门面 Agent——RemoteMirrorAgent
 
-门面只实现 UI 真正会调用的方法，不多做一个。
+门面只实现 UI 真正会调用的方法。
 
 | 方法 | 行为 |
 |---|---|
-| `status` | 跟随镜像的 `running` 标志（由远端 `turn/start` / `turn/end` 驱动），只回答 `running` 或 `idle` |
-| `cancel()` | 发 `POST /sessions/:id/cancel`，只把待定条目标记为已取消并丢弃；**不写事件、不改 running**——轮次是远端的，它自己的 `turn/end` 经重放回来才是结束。队列**不动**，因为远端自己的 cancel 保留收件箱。只有远端**接受**才算数，一次失败的取消保持 UI 处于 running，让 Stop 还能再按一次 |
-| `whenIdle()` | 等 `running` 变 false，用运行时自己的 waiter 列表 |
-| `send` / `followup` | 一律以 `mode: 'queue'` 转发；正在运行时由远端的 `followup` 入队，空闲时由远端立刻起一个轮次。本地不排队 |
-| 提示的身份 | 消息带着的 `source.rpcId` 原样转发给宿主机（`session.prompt-identity`），于是它写下的那条持久消息带着**客户端自己铸的那个 id** 回来——客户端靠它结算回声气泡、回收绑定的那次上传。本地不追加任何节点 |
-| `steer` | 立即以 `mode: 'steer'` 发送，不排队 |
-| `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending，刷新经过 `PollGate`。条目 id 是远端铸的，所以远端能找到它 |
-| `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（支持 `session.snapshot-pending` 时随每轮 `GET /sessions/:id?includePending=1` 的 snapshot 合并返回；否则在轮询车道内顺序读 `GET /sessions/:id/pending`），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
-| `model.current()` | 故意返回 `undefined`（见 §7） |
-| `model.select()` | 转给 `installSelection`：已物化的镜像只**转发**给主机，草稿才记在自己的日志里（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)） |
+| `status` | 跟随镜像的 `running`，只回答 `running` 或 `idle`；状态由远端 `turn/start`、`turn/end`、冷远端 settle、取消失败与拆卸驱动 |
+| `cancel()` | 调 `#hosts.cancelSession` 发取消；**只有远端接受后**才把 `pendingUsers` 各条标为已取消并清空，不写事件、不改 `running`、不动队列，只安排一次轮询让远端结束事件尽快回来。远端拒绝只记 `lastError` 并把 `running` 置回 `true`，让 Stop 可以再按 |
+| `whenIdle()` | `running` 为假就立即完成；否则把 resolver 推进 `runtime.waiters`，由 `#setRunning(runtime, false)` 在唯一的唤醒点清空并逐个调用 |
+| `send` / `followup` | 以 `mode: 'queue'` 转发；`send` 在 `wakeup` 或已在运行时走 `followup`。远端决定排队还是立刻起轮次，本地不排队 |
+| 提示身份 | 带 `source.rpcId` 的提示或空内容续跑转发给宿主机（`session.prompt-identity`），使远端写下的持久消息带客户端铸的同一 id；连接中的旧 agent 缺该能力时以 `outdatedAgent` 拒绝，不静默丢身份。本地不追加节点 |
+| `steer` | 以 `mode: 'steer'` 转发，不排队 |
+| `sessionController.updateQueue` | `remote/session-queue.ts` 把镜像的编辑、删除、改 steer 转发给 `applyMirrorQueueMutation`；只有实际列表由远端变更 |
+| `inbox` | `createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）是只读队列视图，读 `pendingQueues(runtime)`，回落 `queuedInput(runtime.session)` 的 `inbox` 投影，再回落空队列。所有 mutator 返回 `false` 或空数组，`clear()` 是空操作 |
+| `model.current()` | 返回 `undefined`（§7） |
+| `model.select()` | 调 `installSelection`：已物化镜像只转发，草稿记在 `PendingBlankSession.selection`（[session-adapters.md](session-adapters.md#模型选择只有一条写路径)） |
 
-`inject()` 是空实现：远端上下文注入还不属于镜像协议的一部分。
-
-`cancel()` 的"接受才算数"不是吹毛求疵：DSH 的契约里，一个已经结束的轮次本来就没有 cancel 可做，把它当成成功会让下一次 Stop 落在一个不存在的目标上。而 `send` 与 `followup` 都只是"把消息交给远端的收件箱"，`steer` 却是"插进正在跑的那个轮次"——两者在远端是两个不同的 `mode`，所以门面不能把它们揉成一个"发消息"。
-
-`whenIdle()` 用的是运行时自己的 `waiters` 数组，而不是一次轮询：多个地方会把 `running` 置假（`turn/end` 的追加、冷轮询的背板、一次成功的取消、拆卸运行时），但它们**都经过同一个 `#setRunning`**，唤醒只发生在那里。用一个信号列表而不是等待循环，是为了让"轮次结束"这件事只有一个唤醒点——多个唤醒点迟早会有一个漏掉，而漏掉的症状是"输入框一直显示正在运行"。
+`inject()` 是空实现，远端上下文注入不属于镜像协议。`send` 与 `followup` 交出的是远端收件箱，`steer` 插入正在运行的轮次，两条路径在远端是两个不同的 `mode`。`cancel()` 的“接受才算数”与“leave queue”让本地不伪造一次结束：轮次与待发消息都在远端，取消后的界面保持运行状态，直到远端的 `turn/end` 经重放到达。`whenIdle` 用一个 waiter 列表，因为所有会结束运行状态的变化都汇聚到 `#setRunning`，唤醒只发生在一处。
 
 ### 收件箱：远端唯一的队列
 
-队列归远端的 Agent 所有，镜像不写它。这条判据要成立，前提是「队列属于谁」回答正确：一旦队列归本插件所有，一整套自洽的理由（活过重挂载、不撒谎、两处读者一致）就会把本地队列论证成设计，而它们全部建立在那个错误前提上。
-
-这个前提是错的，而且错得很隐蔽：`updateQueue` 当时对"为什么不转发"的回答是"远端没有这条 item 可找"。这句话是循环论证——远端没有，是因为 id 是本机铸的；id 是本机铸的，是因为队列在本机。任何一条断开，整条就塌。
-
-现在的形状只有一句：**队列是远端 Agent 的收件箱，本地只读。**
+**队列是远端 Agent 的收件箱，本地只读。** 队列的 item id 由远端铸，取出、入队和消费由远端在轮次与步骤边界决定；本地若另存队列，就会得到远端查不到的 id 与一份无人执行的待发消息。
 
 | 操作 | 实际发生什么 |
 |---|---|
-| 读 `nextTurn` | 先读 `runtime.pending.queue`（宿主机最近一次合并或受门控刷新的 pending 应答，只有当前 `pendingReadGeneration` 的读取可覆盖它），没有再读 `inbox` 投影对重放 splice 的折叠 |
-| 入队 | `prompt(…, 'queue')` 转发；宿主机自己的 `followup` 决定是排队还是立刻起轮次 |
-| 编辑 / 删除 / 改成 steer | `PendingQueueBridge.mutate` 转发到宿主机的 `updateQueue`；本地只做两项前置校验（只收文本块、不接受未定义的动作种类） |
-| 刷新 | 每轮 poll（合并在 snapshot 或旧 agent 同车道顺序读）、挂载、每次变更后、实时流 `turn/end` 后；都经过 `PollGate`。快照重放中的 `turn/end` 与冷会话结算不额外读取 |
+| 读 `nextTurn` / `nextStep` | 先看 `runtime.pending`：主机最近一次受代次检查的 pending 应答。主机相位不是 `connected`、尚未读到或草稿没有远端对象时返回 `undefined`，读者落到重放的 `inbox` 投影；连接中的 agent 缺 `session.pending` 时以 `outdatedAgent` 拒绝（`mirror/unsupported`、`error.agentOutdated`），不误报为断连 |
+| 入队 | `prompt(…, 'queue')` 转发给远端；`#sendPrompt` 不写本地日志。远端接受后靠重放的持久 `user/message` 显示提示 |
+| 编辑 / 删除 / 改成 steer | `applyMirrorQueueMutation` 调 `PendingQueueBridge.mutate`（`pending-queue.ts`）→ `hosts.updateQueue` → 远端自己的 `sessionController.updateQueue`。本地先校验动作只会是 `edit` / `remove` / `steer`（否则 `gateway/bad-request`），编辑只收非空文本块（否则 `session/attachment-invalid`）；缺 `session.queue` 的 agent 以 `outdatedAgent('queue edit')` 拒绝。成功后尽力 `#refreshPending`，不能刷新仍旧算变更成功；断连时转发自身失败为 `host/not-connected`，不做本地成功 |
+| 刷新 | 挂载、每次变更后、实时流 `turn/end` 后、每轮 poll 都读；都经 `#polls`（`PollGatePool`）限流。合并轮询用 `session.snapshot-pending` 让主机把 pending 附在快照里；不支持该能力的旧 agent 在主机的同一条 poll 车道里顺序读 `GET /sessions/:id/pending`，不重新取门。每次读递增 `pendingReadGeneration`，只有当前代次的响应能写入 `runtime.pending`；缺失或失败只记 debug，保留上一份，poll 仍成功 |
 
-`createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）因此退化成一个**只读视图**：所有 mutator 都答 `false` / 空数组，`clear()` 是空操作。它们存在只是因为 DSH 的 `Agent` 契约要求这几个方法，而每一个都必须拒绝——写下去就是伪造一份远端没收到过的队列。`clear()` 尤其重要：DSH 的 `agent.cancel` 会清空收件箱，而远端自己的 cancel 保留它，本地照做就会删掉"用户已经写好但还没发"的唯一可见副本。
+只读视图的 mutator 存在，是因为 DSH `Agent` 契约要求它们。全部拒绝写入才能保证屏幕不会出现远端没收到的队列；`clear()` 尤其为空操作，因为 DSH 的一般取消会清队列，而远端 cancel 保留它，本地照做会删掉用户已输入但未发送的唯一可见副本。
 
-`agent/inbox/spliced` 与 `compaction/start` 都在重放一侧，理由不同：前者是队列的持久历史，按精确 splice 折叠天然幂等；后者是压缩事务的括号，重放只为让客户端的轨迹与统计折叠能渲染（见 [session-events.md](session-events.md)）。
+`agent/inbox/spliced` 与 `compaction/start` 都从远端重放，理由见 [replay-protocol.md](replay-protocol.md#原理安全优先洞必须可见)：前者是队列的持久历史，按精确 splice 折叠；后者是压缩事务的括号，客户端轨迹与统计折叠需要它。
 
-代价要如实写下来，因为它就是这条设计的账单：
+代价：
 
-- **断连时看到的是上一次重放的队列**，没有就是空。它在联网时也成立，只是迟一个 poll。
-- **入队多一次往返**。`#sendPrompt` 会等 `promptSession` 回来才继续，而队列的可见性靠随后受门控的 pending 刷新，所以感知延迟是一次 RTT，不是 `mirrorPollMs`。空闲状态下远端 Web UI 的队列或 plan 变化在下一轮 poll 可见：SSE 健康时默认对账间隔约 6 秒，否则约 1.5 秒（见[SSE 健康时轮询降为对账频率](../specs/2026-12-26-mirror-stream-poll-reconcile.md)）。
-- **远端 Web UI 与本机的队列是同一份数据**，所以在远端改一条、本机一个 poll 内跟着变；反过来也一样。只有一台客户端时，两份队列也永远同步。
-- **连接中的 agent 没有 `session.pending` / `session.queue`**：读在能力缺失时明确拒绝并提示重装 agent；缺少 `session.snapshot-pending` 的旧 agent 仍走同车道顺序回退。合并读取失败或响应缺 `pending` 时只记 debug、保留上一份值，不把 poll 判失败；断连时仍回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
+- 断连或尚未读到 pending 时，队列显示重放的 `inbox` 投影，停在上次主机写进日志的状态；主机已接受但未写进日志的条目在连接恢复前不可见。
+- 入队与变更比纯本地多一次往返；空闲时远端 Web UI 的队列变化在远端写日志并重放前或下一次 pending 读前不可见。SSE 健康时默认对账轮询约 6 秒，否则约 1.5 秒，见 [session-events.md §4](session-events.md#4-一次跟随的成本)。
+- 远端 Web UI 与本机读的是同一份队列，在任一端修改都会在远端日志或下一次读中反映。
 
 ### 队列上的两条陷阱
 
-两条都长得像"优化"，但都会静默吞掉用户的操作。
+两条约束看似优化细节，都会静默吞掉用户操作。
 
-**第一条：被替换的方法必须以未绑定形式捕获。** Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），因此在安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。正确写法是调用时 `Reflect.apply(originalUpdateQueue, this, [request])`，实现在 `packages/local-plugin/src/remote/session-queue.ts` 附近。`packages/local-plugin/src/remote/terminal-controller.ts` 用的是同一套写法，那边它守的是原装 `attach` 对每个会话都能拿到本次调用的 uplink。
+**第一条：被替换的方法必须以未绑定形式捕获。** Gateway 在每次调用的 receiver view 上解析 Remote 方法（`receiverContext.extend({ invocation })`）。安装时 `controller.updateQueue.bind(controller)` 冻结委托会丢掉调用时的 invocation。`remote/session-queue.ts` 以未绑定的 `originalUpdateQueue` 保存原方法，非镜像调用时用 `Reflect.apply(originalUpdateQueue, this, [request])` 执行；`remote/terminal-controller.ts` 用同一写法，使原装 `attach` 拿到本次调用的 uplink。镜像的 `applyMirrorQueueMutation` 必须 `async`，与宿主 Remote 方法一样以被拒绝的 Promise 报告拒绝。
 
-**第二条：前置校验必须比转发更严格。** 转发之后最容易犯的错是"远端会拒绝的，我就不用管"——恰恰相反。远端拿到的是没有类型信息的 JSON，一个 `action.kind` 拼错的请求在它的 switch 上可能落到删除分支；一个带图片块的 edit 会让宿主把图片塞进只承载文本的队列。所以本地先拒绝这两种形状，只在确认真实意图之后才过隧道。旧的第二条陷阱是"冲刷必须重读收件箱"，它随冲刷一起消失了。
+**第二条：前置校验比转发更严格。** 远端拿到的是没有类型信息的 JSON，一个 `action.kind` 拼错的请求可能落到它的删除或未知分支；一个带图片块的 edit 会把图片塞进只承载文本的队列。因此 `applyMirrorQueueMutation` 在过隧道之前先拒绝未知动作种类、非文本块与全空白编辑。只有确认请求形状是宿主支持的真实意图之后才转发。
 
 ### 门面为什么只实现这些方法
 
-`MirrorAgent` 这个接口还有几个成员（`runMaintenance`、`options`、`scope`、`ctx`），它们都在构造时一次给定，门面不做转发：`scope` 由 `createScope(agentScopeContext(ctx), this)` 造，`options` 是 `#sendPrompt` 会就地更新的那个对象（所以模型选择可以在一次提示之后被丢掉而不必重建 Agent），而 `runMaintenance` 拿到一个从不触发的 `AbortController`——维护任务在远端是远端自己的事，本地给一个空信号比伪造一个可取消的句柄更诚实。
+`MirrorAgent` 的其余成员在构造时给定：`scope` 由 `createScope(agentScopeContext(ctx), this)` 创建；`options` 是 `#sendPrompt` 与会话内选择事件会就地更新的可变对象，供选择器在远端回放到达前显示本地选择或回退；`runMaintenance` 把任务交给一个新的 `AbortController.signal`，该信号永不主动中止，因为维护任务是远端自己的事，本地不伪造可取消句柄；`ctx` 来自 `scope.ctx`。
 
-`agentScopeContext` 取的是 DSH `AgentLoop` 服务的上下文——原生 Agent 的 scope 也从这里派生。门面因此继承与原生 Agent 相同的依赖表（`tools`、`systemPrompt`、`llm`、`sessionProjections`、`sessionData`、`agents`、`sessions`），而不是本插件较窄的 `inject` 列表；插件根 `inject` 声明 `agentLoop` 以保证首个门面创建前该服务已就绪。DSH 内置监听器会在 `agent/created` 或 `tools/change` 时读取 `agent.ctx.tools`（Timeline 会对注册表里每个 Agent 调 `agent.ctx.tools.restrict`），缺了它就会抛 `cannot get property "tools" without inject` 并否决新建会话。
+`agentScopeContext`（`packages/local-plugin/src/mirror/agents.ts`）取 DSH `AgentLoop` 的上下文，原生 Agent 的 scope 也由它派生。门面因此持有内置 `agent/created` 监听器与 Timeline 所需的依赖（`tools`、`systemPrompt`、`llm`、`sessionProjections`、`sessionData`、`agents`、`sessions`）；插件根 `inject` 声明 `agentLoop` 以保证首个门面创建前该服务已就绪。
 
-**只实现 UI 会调用的方法**这条原则的判据是具体的：凡是"本地侧必须有一份答案才能渲染"的，门面要答；凡是"答案只在远端才有意义"的，门面要么返回一个诚实的空值（`model.current()`），要么把调用转给镜像服务（`send`/`steer`/`cancel`）。前者对应 `undefined`，后者对应 `#sendPrompt`。没有第三种情况——第三种会是"本地猜一个答案"，而那种答案在本页里反复出现为 bug 的来源。
+判据是：本地必须有一份答案才能渲染的问题由门面回答；答案只在远端才有意义的，返回诚实的空值（`model.current`）或把调用转给镜像服务（`send`、`steer`、`cancel`）。不制作本地猜测的答案。
 
 ### 门面与本地原生会话的守卫
 
-门面之所以必须是一个**真的** Agent 实例，而不只是一个被注册的 id，是因为注册表里有一条守卫要检查类型（`packages/local-plugin/src/mirror/service.ts`）：当一条已经镜像的会话（或一个待实体化的草稿）被重新打开、而注册进来的 Agent 既不是 `RemoteMirrorAgent` 也不是 `LazyRemoteMirrorAgent` 时，`agent/created` 处理器直接抛错并拒绝这次 resume。
+注册表需要门面是真正的 `RemoteMirrorAgent` 或草稿期的 `LazyRemoteMirrorAgent`。`RemoteMirrorService.start()` 的 `agent/created` 监听器在一条已镜像会话或待物化草稿被装上一个其他类型的 Agent 时抛 `Remote mirror is reconnecting; wait for the remote host before reopening this session.`，拒绝那次 resume；它防止重连窗口里把原生本地 Agent 装进镜像会话并用本地模型执行。
 
-这条守卫解决的是一个具体的竞态：远端重连期间，DSH 可能先把一个**原生** Agent 装到那条会话上，而那个 Agent 会试图用本地模型跑这段对话。守卫把它变成一次明确的"等远端连上再打开"，而不是一次看起来正常的本地执行。反过来，`agent/pre-step` 里那条对称的检查让门面自己的会话直接 `next()`，不进入提升逻辑——否则一个镜像会话的每一步都会去问"这个 cwd 是不是落在某个镜像锚点下"，而答案永远是"是"，于是提升会试图提升一个已经是镜像的会话。
-
-两条守卫合起来的意思是：**这个进程里只可能有一个 Agent 回答一条镜像会话**，而它是哪个由注册表决定，不由时序决定。
+对称的 `agent/pre-step` 根监听器对两个门面直接 `next()`，不走提升逻辑；否则镜像会话每一步都会按 cwd 命中自己的锚点并试图提升一个已是镜像的会话。非门面的原生初稿被处理为提升候选，见 §4。
 
 ### 门面不绑预设
 
-门面**不携带任何预设绑定**：它由 `createScope(ctx, this)` 创建，从不加入某个 `agentPresets` 世代。于是 Web 表面按 Agent 挂载的一切——`command-goal`、`command-compact`、`plan-mode`、`skill-filesystem`——都注册进了这个 Agent 的作用域链够不到的分层。这不是疏忽而是一个必须被填补的缝隙：斜杠菜单因此只能向远端要目录（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)）。
+门面由 `createScope(ctx, this)` 创建，不加入任何 `agentPresets` 世代，因此 Web 表面按预设挂载的 `command-goal`、`command-compact`、`plan-mode`、`skill-filesystem` 不在它的作用域链里。斜杠菜单必须向远端要目录，见 [session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)。
 
 ## 4. 会话的四种入口
 
-| 入口 | 走的路径 |
+| 入口 | 路径 |
 |---|---|
-| 工作区行上的 `+` / 全局"新建会话"（镜像工作区） | `client/routing.ts` 拦截 → `host/session/blank`（`startBlankSession`，`packages/local-plugin/src/mirror/service.ts`）→ 空本地会话 + 惰性 Agent |
-| 建工作区对话框 | `client/workspace-add.ts` → `host/workspace/create` → 等本地镜像就位 → `host/session/blank` |
-| 远端已经存在的会话 | `sync()` 发现它 → `#ensureMirror` 直接建映射 |
-| cwd 落在镜像锚点下的原生新会话 | `agent/pre-step` 拦截 → `#promoteNativeDraft`（`packages/local-plugin/src/mirror/service.ts`）把它提升成远端会话 |
+| 工作区行 `+` 或镜像工作区的全局新建 | `client/routing.ts` → `host/session/blank` → `startBlankSession`（`packages/local-plugin/src/mirror/service.ts`）→ 本地草稿 + `LazyRemoteMirrorAgent` |
+| 新建工作区对话框 | `client/workspace-add.ts` → 建工作区 → 本地镜像就位 → `host/session/blank` |
+| 远端已有会话 | `sync()` 发现 → `#ensureMirror` → 远端快照 seed 新本地会话 |
+| 原生新会话的 cwd 落入镜像锚点 | `agent/pre-step` → `#promoteNativeDraft` 提升成远端会话，随后把原生草稿归档 |
 
-前两种是"**本地先、首次提示时才开远端**"：`startBlankSession` 立刻用 `#createSession` 建一个本地会话、装上 `LazyRemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`），而远端的 `POST /sessions` 只在第一次 `send`/`steer` 时发生（`#materializeBlankOnce`，`packages/local-plugin/src/mirror/service.ts`）。这让"新建会话"变成瞬时动作，而不是把一个空 UI 停在慢远端上等一次网络往返。代价是草稿态必须在本地存在一小段时间，因此凡是"草稿没有远端对象"的规则（重命名、`/` 菜单、fork）都各有一条草稿分支。
+前两种是**本地先、首次提示才创建远端会话**。`startBlankSession` 若同一主机、同一本地工作区已有未物化且 preset 相符的草稿就复用它，否则经 `singleFlight` 创建本地会话、登记 `LazyRemoteMirrorAgent` 并把 `PendingBlankSession` 放入 `#pendingBlanks`。`LazyRemoteMirrorAgent.#ensure` 把首次 `send`/`followup`/`steer` 合并到同一次 `materializeBlank`，由 `#materializeBlankOnce` 调远端 `POST /sessions`。新建是瞬时的；代价是草稿期必须维持本地分支：重命名、`/` 菜单、归档、fork 在无远端对象时各有不同行为（§8 与下表）。
 
-第三种是"**远端先、再补本地投影**"——正是"打开一个已存在的远端工作区"那种情况。这时本地没有任何用户输入，seed 全部来自远端快照。
+第三种是**远端先、再补本地投影**：没有本地用户输入，seed 全来自远端快照。
 
-第四种是最微妙的一条：用户在一台**本地**工作区里新建会话，后来该工作区的 cwd 落进了某个镜像锚点。这条路径既不能简单拒绝（用户已经开始打字了），也不能不管（那些字会跑在错误的机器上）。所以它在 `agent/pre-step` 阶段被提升：网关把已产生的用户消息一并交给远端，远端会话从这些消息开始。提升是一次性的，`#promoteNativeDraft` 的注释解释了这个对象为什么必须按引用持有——提升过程中任何一次 `await` 之后，都必须重新检查它是否仍然有效，否则会提升出一个已被别的路径关掉的会话。
+第四种处理用户已在原生会话中打字的竞态：会话新建在本地工作区，后续其 cwd 落入镜像锚点，既不能直接拒绝，也不能让这些提示在错误机器上执行。`agent/pre-step` 仅对非门面、无 `parentSession` 的初稿第一回合第一步（或已在 `#promotions` 的重试）且含用户提示时介入；`#mirroredWorkspaceFor` 确认锚点归属后才提升，其他情况 `next()`。
 
 **带原生 Forge UI 的客户端打开镜像草稿的会话页时也会触发物化。** 本地原生 Forge 在草稿页挂载即订阅 `forgePanel.follow`，而镜像会话的 Forge 面板整面板委托给远端原生控制器。适配器在发出任何 Session 作用域的 Forge 调用前，先经 `RemoteMirrorService.remoteSessionForForgePanel`（`packages/local-plugin/src/mirror/service.ts`）进入同一个 `materializeBlank` 单飞：面板 `follow`、用户立即发送的首条提示、其他 Forge 调用与 `requestWorktree` 都加入同一个 pending 的物化承诺，最多创建一个远端 Session；本地 id 保持不变，物化完成后 `mirrorFor(localId)` 指向新的远端 id，后续调用重新读映射而不缓存旧 id。只有当前连接能提供 Forge 时才启动物化——`autoProvision` 生效值为真时要求本次连接的 ensure 结果是 `ready`，为假时要求健康能力 `forge.panel` 已广告且实际调用可用；缺能力、ensure 未就绪或未连接时抛 `waypoint/forge-unavailable`（`details.reason` 分别是 `capability-missing` / `ensure-not-ready` / `not-connected`），不创建远端 Session，也不把调用交给本地占位锚点。物化失败保留原文原因（`materialize-failed`），不写任何本地 `plugin:client-ui-forge` 或 `plugin:worktree` 记录；已创建但本地挂载失败的远端空 Session 按上文既有规则留给后续同步收养。草稿被归档时仍走 `pending.abandoned` 的既有放弃路径，不清理远端 worktree。这是批准的取舍：**未发送提示的约束不适用于打开带 Forge 的草稿页**，此后远端侧栏可看见这个空 Session；打开不带 Forge UI 的会话仍不会创建任何远端会话。原生本地草稿（在本地工作区建好、cwd 后来落进锚点、等待由 `#promoteNativeDraft` 提升者）不是 `PendingBlankSession`，不因 cwd 相同而冒充镜像草稿，也不在远端物化；提升成镜像后才有新本地 id 的 Forge 委托。
 
 ### 建会话是四步，第四步就是“可见”
 
-本地 `Session` 的构造是四步：`sessionData.create`（写头与存储句柄）→ `Session.fromData`（表面重放 + `mode` 要求的标记）→ `sessions.enter`（进入 store，拿到 detach disposer）→ `sessions.announce`（发出 `session/created`）。四步都在 `#createSession`（`packages/local-plugin/src/mirror/service.ts`）里，因为两条路径（草稿与 seed）都走它。
+四步都在 `#createSession` 与 `#enterSession`（`packages/local-plugin/src/mirror/service.ts`）里，草稿与 seed 共用：
 
-**`enter` 不等于可见，而且这个差别是安静的。** 进入 store 后会话仍是只读的：任何 `append` 都报 `cannot append before session/created completes`；而 DSH 自己的会话控制器是听 `session/created` 才发 `api-session/added` 的，所以浏览器的会话列表（以及 `sessions.retain`）压根不知道这个 id 存在。只调 `enter` 时两件事同时坏掉，而两件都不点名原因：新草稿不出现在侧栏（点开它报 `sessions.retain: unknown session`），并且第一次投影的 `append` 报错——而投影路径把它 `catch` 进日志了，所以用户看到的是一段不再增长的对话。草稿创建路径连那个 `catch` 都没有，所以新草稿是直接消失。
+1. `sessionData.create` 写头与存储句柄，可选传入整组 seed；
+2. `Session.fromData(data, { mode: 'create' })` 重放表面并写入 `mode` 要求的标记；
+3. `sessions.enter(session)` 把会话放进 store，返回 detach disposer；
+4. `sessions.announce(session)` 派发 `session/created`。DSH 会话控制器据此发 `api-session/added`，浏览器会话列表与 `sessions.retain` 才认识这个 id；在 announce 之前任何 `append` 都报 `cannot append before session/created completes`，而列表也不知道该 id，打开会报 `sessions.retain: unknown session`。
 
-`announce` 失败时（`session/created` 的同步监听器抛错就是否决），`#createSession` 先调 detach 再重抛：一个进去了但永远不会被发布的会话，既不能追加也不会出现在任何列表里，是没有路径可以清理的残留。`session-announcement.test.ts` 钉住四个事实：草稿被 announce、复用不重复 announce、seed 路径也 announce、以及否决时不留条目。
+`announce` 抛错（同步 `session/created` 监听器否决）时，`#createSession` 先 detach 再重抛，不留 entered-but-unpublished 的残留，并把 detach disposer 放进 `#sessionDetachers` 供删除影子调用。`session-announcement.test.ts` 在 DSH 会话服务与镜像服务的边界上断言草稿与 seed 都被 announce、复用草稿不重复 announce、否决时 store 无新增条目。
 
-客户端那一半在 `client/blank-visibility.ts`：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是**两次投递**，而 `openSession` 走 `sessions.retain`，列表还没发布这个 id 时直接抛 `unknown session`。所以 `startBlankSession` 在答复前会等一下（有界，每轮尝试先 `refresh()` 一次、再等目标 id 出现或间隔到期），而打开失败与创建失败分成两句话（`toast.openSessionFailed` / `toast.createSessionFailed`）。
+客户端在 `client/blank-visibility.ts` 处理两次投递造成的空窗：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是不同投递，而 `openSession` 走 `sessions.retain`，列表未发布 id 时直接抛 `unknown session`。`awaitBlankVisible` 先看列表是否已发布，否则在 `BLANK_VISIBILITY_BUDGET`（9 次、每次间隔 250 ms，共约 2 秒）内每轮先 `refresh()` 再等目标 id 出现或间隔到期；`client/api.ts` 借它决定打开成功，`routing.ts` 按创建失败（`toast.createSessionFailed`）与创建成功但打开失败（`toast.openSessionFailed`）区分文案。
 
 ### 草稿态与已实体化的镜像
 
-前两种入口产生的是一个**草稿**：本地有 `Session`，远端还没有会话。第三、四种产生的是**已实体化的镜像**：两端都有。这个区别在后面三节里反复出现，值得先钉死。
-
-| 规则 | 草稿 | 已实体化的镜像 |
+| 规则 | 草稿（无远端会话） | 已实体化镜像（两端都有） |
 |---|---|---|
-| 提示的落点 | 第一条提示触发 `POST /sessions`，然后立即转发它 | 直接转发 |
-| 归档 | 无远端对象：只本地删除草稿（`#deleteShadow`） | 先请求远端归档，成功后删除影子（§8） |
-| 重命名 | 本地写入是对的，实体化时交接一次 | 只发远端（§8） |
-| `/` 菜单 | 按预设 + 远端根目录寻址，且**不创建**远端会话 | 按远端会话 id 寻址 |
-| 命令执行 | 先实体化，因为 `command/run` 要进远端日志 | 直接执行 |
-| fork | 委托给原装实现，得到一个"缺完成轮次"的拒绝 | 翻译边界后转发 |
+| 提示 | 第一条提示触发 `#materializeBlankOnce` 创建远端会话，交接设置后转发；创建出远端会话后的重试按普通转发 | 直接转发 |
+| 归档 | 标记 `pending.abandoned` 并删除草稿（`no-remote-session`） | 先请求远端归档，成功后删除影子（§8） |
+| 重命名 | 本地写入允许；物化时 `#applyDraftTitle` 交接一次 | 只发远端 `renameRemoteFor` |
+| `/` 菜单 | 按预设 + 远端根目录寻址，不创建远端会话 | 按远端会话 id 寻址 |
+| 命令执行 | `remoteSessionForCommand` 先物化，因 `command/run` 要进远端日志 | 直接转发 |
+| fork | `forwardFork` 回答 `undefined`，由原装实现处理；DSH 因缺完成轮次而拒绝 | 翻译边界后转发 |
+| 权限、审批与模型旋钮 | 记在 `PendingBlankSession`，物化时转发一次 | 只转发，随后由远端重放更新投影 |
 | Forge 面板挂载（仅带 Forge UI 的客户端） | 首个 Session 作用域 Forge 调用触发同一条 `materializeBlank` 单飞，本地 id 不变；Forge 不可用时不创建 | 整面板直接委托给所属主机的原生 `forgePanel`；工作树与清理状态由远端回答 |
 
-判据是"远端有没有对象"，不是"用户见过多少条消息"：一条草稿在发出第一条提示之后就不再是草稿，即使那一次提示失败——`#materializeBlankOnce` 一旦创建成功，会话就是实体化的，重试走的是普通转发路径。
+判据是远端有没有对象，不是用户见过多少条消息：`#materializeBlankOnce` 一旦创建成功，`pending.remoteSessionId` 就设定，即使随后某一步失败，该会话已实体化。
 
 ### 提升为什么必须按引用持有
 
-`#promoteNativeDraft`（`packages/local-plugin/src/mirror/service.ts`）是四种入口里唯一会在多个 `await` 之间存活的一条，因此它显式维护一个 `#promotions` 表，并在**每一个** await 之后重新检查 `isAbandonedPromotion`。三种放弃时机各有一个后果，代码对每一种都做了处理：
+`#promoteNativeDraft`（`packages/local-plugin/src/mirror/service.ts`）在多个 `await` 间存活，因此把状态记在 `#promotions` 的 `PromotionState` 上并持有对象引用；每个 await 之后检查 `isAbandonedPromotion`。放弃标记来自 `agent/disposed`、归档或 `dispose`，三种时机分别处理：
 
-- 创建远端会话**期间**被放弃：远端会话已经存在、永远不会收到第一条提示，所以它被归档，而不是留着一个活着的、看不见的会话（`#stopAbandonedPromotion`）；
-- 创建成功但镜像失败：远端协议没有删除会话的路由，所以那个空远端会话留着、下一次同步可能收养它，而本地原生草稿被**故意**保持完整——用户至少还能看到自己打过的字；
-- 挂载期间被归档：拆掉镜像，而不是把一个侧栏显示不出来的会话交给调用者。
+- 创建远端会话的 await 期间被放弃：`#stopAbandonedPromotion` → `#archiveAbandonedPromotion` 归档刚出现的空远端会话并删除已建影子，然后抛出 `blankAbandonedError`；
+- 创建成功而镜像未能挂上：协议没有删除会话路由，空远端会话留着等待后续同步收养，原生草稿保持完整，用户仍可看到输入；一次失败的提升可在重试中继续，`sentMessageIds` 避免已发送消息重复转发；
+- 挂载期间被归档：同样拆掉镜像并归档远端，避免把侧栏显示不出的会话交给调用者。
 
-一次提升结束时，已发送消息的 id 记在 `sentMessageIds` 里，所以同一条消息不会被转发两次——提升可能被重试，而重复转发一条用户消息会变成对话里的两条。最后那个 `setTimeout` 归档原生草稿是"提升成功之后，草稿没有存在的理由"的落地：它在下一个 tick 归档，好让侧栏的切换不发生在同一次渲染里。
+失败条件显式命名：`mirrored workspace is unavailable`（目标不再成立）、`remote promotion target changed`（`hostId` 或远端工作区变更）、`remote host is not connected`、`mirrored workspace is not attached`、`remote mirror Agent is unavailable` 与 `remote agent selected preset …, expected …`（远端未采用请求的 preset）。它们都让这一次提升失败并上报，而不是静默留在某台机器上。
 
-三个错误值得单独点出，它们都不是防御性噪声：`mirrored workspace is unavailable`（工作区被移除）、`remote promotion target changed`（锚点归属变了）、`mirrored workspace is not attached`（工作区被摘掉）。每一种都意味着不能继续，而每一种在 UI 上都必须表现为一次失败而不是一次静默：**提升失败的代价是用户那条消息没有到达任何一台机器**。
+提升先把草稿已有的模型、权限预设与审批策略交给新远端会话（`#applyDraftSelection`、`#applyDraftPermission` 用 `latestPermissionPreset` / `latestApprovalPolicy` 读原生草稿日志），再逐条以 `'queue'` 转发尚未发送的用户消息；成功后排 `#queueOpenSession` 让客户端打开新镜像，并用 `setTimeout(…, 0)` 调本地工作区 `archiveSession` 归档原生的已完成草稿。提升是一次性的：重建走正常 seed，不恢复 `#promotions`。
 
 ## 5. seed 与 seedWindow 的三种取法
 
-`#ensureMirrorOnce` 拿到远端快照后，把事件映射成一组本地 `SessionEvent`，一次种下去：
+`#ensureMirrorOnce` 取远端快照后按如下顺序种子化历史；压缩区间补取与 `CompactionLedger` 的规则在 [session-events.md §9](session-events.md#seed-与流式的差别)：
 
-```ts
-const seed = filtered.map((event, index) => toSeedEvent(event, index, seqMap))
-session = (await this.#createSession(localId as SessionId, {
-  cwd: anchor,
-  ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {},
-}, seed)).session
-```
+1. `#hosts.snapshot(host.id, remote.sessionId, mirrorMaxEvents)` 取尾页；`#deepenSeedWindow` 在 `truncated` 且条数不足预算时用 `session.event-page` 向后翻页到配置宽度，缺此能力的连接中 agent 以 `outdatedAgent('seed history read')` 明确拒绝；
+2. `#mergeCompactionSpansIntoSeed` 按预算补齐当前窗口里压缩检查点、`compaction/summary` 与 `compaction/prune` 所缺的远端区间，再让 `seedWindow` 按完整轮次重新定起点；
+3. `#buildSeedWindow` 过滤、丢弃无法放置的检查点与无法表示的摘要，并生成 seed 事件映射与 `seededChanges`；
+4. `seedAttachments` 对过滤后窗口预热附件；然后 `#createSeeded` 用 `toSeedEvent` 转换并 `#createSession`，`#persistRecord` 设置 `lastSeq = (seedEndSeq ?? snapshot.cursor - 1) + 1`、`localSeqAtLastSeq = session.seq`，`#mountRuntime` 建立运行时，挂载后 `#prefetchTurn` 补齐 seed 带来的变更摘要。
 
-种之前有三道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
+三道过滤器目的是让本地历史可渲染，不追求完整：
 
-- `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢**远端注入的上下文**，而判定方式是一份**白名单**：`user/message` 的 `source.kind` 落在 `INJECTED_CONTEXT_SOURCES` 里才丢，或者结构上声明了 `form` 为 `instructions` / `catalog` / `snapshot` 才丢；`source` 缺失、`kind: 'user'`、`kind: 'compact-checkpoint'`、以及这个版本从没见过的 kind 一律保留。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上，所以这些要丢；但**「不是人写的」不等于「不是对话」**——goal 轮次、`tool-goal`、`agent-message`、`webhook` 这些都有卡片，丢掉它们等于丢一段可见的对话。实现细节值得看一眼：`user/message` 分支先判检查点再判来源，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
+- **`isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢远端注入上下文，按白名单而非“来源不是用户”。** `user/message` 的 `source.kind` 在 `INJECTED_CONTEXT_SOURCES` 才丢，或结构上声明 `form` 为 `instructions` / `catalog` / `snapshot` 才丢；无 `source`、`kind: 'user'`、`kind: 'compact-checkpoint'` 和未见过来源一律保留。远端注入的指令、运行时上下文、技能目录与正文、提醒、本地没有意义的 `@` 引用会污染本地提示或让镜像卡在合成消息上；goal、tool-goal、agent-message、webhook 等自动轮次则是真正的对话与状态输入，丢失它们会破坏严格投影。检查点共享 `surfaceOp` 形状但不是注入，先认检查点再判来源。完整名单依据见 [local-state-ownership.md §3.2](local-state-ownership.md#32-过滤)。
+- **`toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换改成追加，只有可放置的检查点例外。** 窗口可能从替换链中间截起，照抄远端 `replace` 会指向本地不存在的节点。对 `localSpan` 非空的压缩检查点，仍放到本地交集上（`replace`）以保留压缩卡；交集为空或不自然的检查点不降级为 `append`，因为追加后的检查点不再是替换，客户端 `compactSource` 不认它，摘要会显示成普通用户气泡。判断基于过滤后的 seed 表，非原始窗口。
+- **`seedableInboxEvents`（`packages/local-plugin/src/mirror/events.ts`）丢掉无法从空队列顺序折叠的 `agent/inbox/spliced`。** 截断可能切掉入队 splice 而留下出队 splice；DSH 的 `inbox` 投影把整份 seed 当作一条日志校验，`start + removedCount > 队列长度` 会拒绝整个 Session。丢弃不可放置或格式不合的 splice，按本地窗口实际能证明的队列继续折叠，后续仍合法的 splice 保留；丢弃条数记一条 warn。
 
-  这个函数按**来源**判定，不按类型分类：`agent/inbox/spliced` 与压缩括号 `compaction/start`/`end` 都在保留一侧，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。按来源判断是刻意的——一个按类型列举的函数，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**注入上下文：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
-- `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
-- `seedableInboxEvents`（`packages/local-plugin/src/mirror/events.ts`）从截断的 seed 窗口里丢掉无法从空队列按顺序折叠的 `agent/inbox/spliced`。截断可能切掉入队 splice 却留下随后的出队 splice；DSH 的 `inbox` 投影把整份 seed 当一条日志校验，出现 `start + removedCount > 队列长度` 就拒绝整个 Session。保留下来的 splice 按本地这份窗口实际能证明的队列折叠，后续仍然合法的 splice 不受影响。
+快照超过 `mirrorMaxEvents`（默认 2 000）而只有尾部时，`seedWindow`（`packages/local-plugin/src/mirror/events.ts`）有三种取法：
 
-当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：
+1. **原样全取**：快照未截断、首事件 seq 是 0，或窗口里没有 `turn/start`（首条 turn 起点在索引 0 也原样）。这是没有证据表明窗口不完整的默认分支。
+2. **完整轮次**：从尾部第一个 `turn/start` 开始，若其后存在 `turn/end`，取到最后一个 `turn/end`。本地开场轮次必须是完整的，才能被投影折叠。
+3. **半截轮次**：从第一个 `turn/start` 一直取到尾部末尾，当第一个 `turn/start` 之后没有 `turn/end`。这是有意取舍：看得见的半截轮次胜过空镜像。
 
-1. **原样全取**——快照未被截断、或首事件 seq 就是 0、或窗口里根本没有 `turn/start`。这一支是"没有证据表明窗口不完整"的默认答案，包括"窗口全是标题与噪声"这种看起来可疑但无从判断的情况。
-2. **完整轮次**——从尾部第一个 `turn/start`，到它之后最后一个 `turn/end`。一个只能从中间开始折叠的轮次会让本地日志的开场轮次折不出来，所以干脆从第一个完整轮次起。
-3. **半截轮次**——尾部结束在轮次中间时，从那个 `turn/start` 一直取到尾部末尾。这里是有意的取舍：看得见的半截轮次胜过空镜像。
+第二、三类都由尾部第一个 `turn/start` 决定；终点看它之后是否有 `turn/end`。窗口结束在一个完整轮次之后、下一条事件之前，与结束在轮次中间，是两种不同的尾部。窗口最后一条 seq 成为镜像 `lastSeq` 的基准（`seedEndSeq + 1`）；更早事件不进入本地日志，镜像不承诺看到更早历史。要显示完整历史需要单独设计按需拉取，放大 `mirrorMaxEvents` 仅扩大每次快照的读取宽度。
 
-窗口最后一个 seq 成为镜像的 `lastSeq`，它之前的一切留在远端 UI 里。也就是说 seed 不只是"取一部分"，它同时**承诺**"从这里往后我负责"，两端必须一致，否则下一趟轮询会把同一段历史再追加一遍。
+seed 还预热附件：`lastSeq` 越过后不会再有路径去取更早事件的字节，而 seed 是唯一看到这些引用的路径。`seedAttachments` 在本地会话存在之前用与实时路径共用的 `syncEventAttachments` 遍历过滤后窗口，按 host id 而不是按运行时取数；三条路径（实时流、快照重放、seed）共用一份“事件是否携带附件”的判定，避免图片在重建后永久空白。
 
-三种取法里最容易读错的是第二种与第三种的分界。它不由"尾部有没有 `turn/end`"决定，而由"第一个 `turn/start` 之后**有没有** `turn/end`"决定：一个窗口可能整体结束在一个轮次中间（没有 `turn/end`），也可能结束在一个完整轮次之后但在下一条事件之前。前者走第三支，后者走第二支。两支的差别只是终点，起点永远是从第一个 `turn/start` 起——因为一个从轮次中间开始的本地日志，它的开场轮次折不出来，而"开场折不出来"在 UI 上表现为一片空白的历史加一条看不出问题的对话。
+seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，因此依赖 `session/event` 监听器的机制不会为窗口运行：标题 pin 由 `#pinSeededTitle` 补，附件由 `seedAttachments` 补，变更摘要由 `seededChanges` 与 `#prefetchTurn` 补，提问锚点必须在任何 `tool/call` 之前由 `#createSeeded` 插到最早。**seed 绕过事件流，每个依赖事件监听的副作用都要在 seed 侧显式补一次。**
 
-窗口的起点还有一层隐含的作用：它不是"镜像记不住更早的东西"，而是"镜像**不承诺**更早的东西"。`lastSeq` 从窗口末尾开始，所以窗口之前的事件永远不会被重放，也就不需要被存储。这条承诺的另一面是：如果某天用户希望在本地看到完整历史，需要的不是放大 `mirrorMaxEvents`，而是一条按需拉取更早页的路由——那是本版本没有的东西。
-
-seed 还会预热附件存储，因为 seed 是**唯一**会看到这些事件的路径：`lastSeq` 一旦越过它们，再也没有东西去取它们的字节。`seedAttachments`（`packages/local-plugin/src/mirror/attachments.ts`，调用点 `packages/local-plugin/src/mirror/service.ts`）在本地会话存在之前，用**实时路径也会用的**那个 `syncEventAttachments` 走一遍同一个过滤后窗口——这也是它接 host id 而不是接 runtime 的原因：此刻还没有 runtime。共用同一个函数不是洁癖，三条到达路径（实时流、快照重放、seed）如果各写一份，它们迟早会对"这个事件能不能携带附件"给出不同答案，而那类分歧的表现是"图片偶尔永久空白"。没有这一步，重启后打开的镜像会把历史里每张图片都显示成永久空白卡片。
-
-seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.create` 直接把一组事件交进去，所以任何依赖"看见事件"的机制都不会为这个窗口运行——重放标题的钉住逻辑（[session-adapters.md](session-adapters.md#10-分类表没有覆盖的缺口)）因此需要一个单独的 seed 入口，而附件的预热必须在创建之前手工走一遍。这两处都是同一个原因的两个后果：**seed 是一条绕过事件流的通道，所以绕过它的每一条副作用都要显式补上**。
+`agent/inbox/spliced` 与压缩括号在保留一侧的原因不同，详见 [session-events.md §9](session-events.md#9-压缩卡片的重建)；`user/message` 的检查点与摘要也不是注入，它们正是聊天里压缩卡片渲染的来源。
 
 ## 6. 远端归档集合是唯一权威
 
-宿主机保留已归档会话的日志，但把它从所有分组表面上摘掉，于是 `session.list` 不再返回它。插件不维护第二份归档状态：agent 在列表**旁边**报告远端的归档集合（`archivedSessionIds`，能力 `session.archive-list`，协议上必需），每趟同步读到它之后直接决定影子的去留。
+宿主机保留已归档会话的日志，但从分组表面移除，`session.list` 不再返回它。插件不维护第二份归档状态：agent 在列表旁报告远端归档集合 `archivedSessionIds`（能力 `session.archive-list`），每趟同步读到它后直接决定影子去留。
 
 | 远端事实 | 同步动作 | 用户看到什么 |
 |---|---|---|
-| 会话在 `archivedSessionIds` 里 | 不镜像；已有影子经 `#deleteShadow` 删除 | 本地那一行消失；没有"远端已归档"警告，也不会在提交提示前被归档状态拒绝 |
-| 会话未归档、在列表里且归属于已镜像工作区 | 需要时 `#ensureMirror` 从远端快照 seed 一个新影子 | 本地出现可用的会话，本地 id 是新铸的 |
-| 会话从远端列表里消失（删除、不再归属某个已镜像工作区，或子代理被剪掉） | 已有影子经 `#deleteShadow` 删除 | 本地那一行消失 |
+| 会话在 `archivedSessionIds` 里 | 不镜像；已有影子经 `#deleteShadow` 删除 | 本地行消失；没有本地“远端已归档”状态或提交前归档拒绝 |
+| 会话未归档、在列表里且归属已镜像工作区 | 需要时 `#ensureMirror` 从快照 seed 新影子 | 本地出现可用会话，本地 id 是新铸的 |
+| 会话从远端列表消失（删除、不再归属某个已镜像工作区，或子代理被剪） | 已有影子经 `#deleteShadow` 删除 | 本地行消失 |
 
-远端归档之后，下一趟同步就删除影子：它停止本地跟随、反注册门面 Agent、把 Session 从本地 store 与工作区会计中摘掉、删除 `$DSH_HOME/sessions/*/<localId>` 下的插件自有产物并删掉内存记录；远端那份工作与历史完全不受影响。反过来，在远端 DSH 取消归档之后，下一趟同步看到它重新出现在列表里，就按普通 seed 路径新建一个影子——旧本地 id 不会回来，因为旧影子已经不存在了。
-
-所以本地没有"已归档的镜像"：没有归档标志、没有已归档警告、没有提示前的归档拒绝，也没有把远端归档反向传播成本地归档的动作。连接中而缺少 `archivedSessionIds` 的 agent 由 `sessions()` 以 `error.agentOutdated` 拒绝，同步不会把"不知道"当成"没归档"；断连期间已有的影子保持原样，直到重连后的下一趟同步给出结论。
+远端归档之后，下一趟同步删除影子：`#deleteShadow` 停跟随、反注册门面 Agent、detach 本地 Session 与工作区会计、删除 `$DSH_HOME/sessions/*/<localId>` 下插件自有产物并删内存记录；远端的工作与历史不受影响。远端 DSH 取消归档后，会话回到列表，下一趟同步按普通 seed 新建影子；旧本地 id 不回来。本地没有“已归档的镜像”，也不把远端归档反向传播成 DSH 本地归档集合。连接中的 agent 缺 `archivedSessionIds` 时同步以 `outdatedAgent` 拒绝，不把不知道当没归档；断连期间已有影子保持原样，直到重连后的同步给出结论。
 
 ### 设置页怎样浏览一个工作区的全部会话并归档/取消归档
 
-设置页顶部的 **Workspaces** 卡片按主机分段；点击某个工作区行时，面板调用 `host/workspace/sessions` → 远端 `GET /api/workspaces/:workspaceId/sessions/all`（能力 `session.workspace-sessions`）。远端 `listWorkspaceSessions` 只读地用该工作区的原始 `sessionIds` 账目与归档集合，返回**全部**会话（未归档在前、已归档在后，各自按创建时间降序）及其 `archived` 标记、最新 `session/title`、创建时间等摘要；标题从日志尾部向前按页查找，单条读取失败只让该行省略标题。浏览不创建影子、不改远端状态，也不参与周期对账。
+设置页顶部 **Workspaces** 卡片按主机分段。点击工作区行时面板调 `host/workspace/sessions` → 远端 `GET /api/workspaces/:workspaceId/sessions/all`（能力 `session.workspace-sessions`）。远端 `listWorkspaceSessions` 按该工作区原始 `sessionIds` 与归档集合只读返回全部会话：未归档在前、已归档在后，各自按创建时间降序，带 `archived` 标记、最新 `session/title` 与创建时间等摘要；标题从日志尾部向前按页查找，单条读失败只省略该行标题。浏览不创建影子、不改远端状态，也不参与周期对账。
 
-正常行的 **Archive** 调 `host/session/archive` → `RemoteMirrorService.archiveWorkspaceSession`：先校验连接与 `archiveSupport`，再请求远端 `session.archive`；成功后若本机有该会话的影子就删除它，结果 `ArchiveWorkspaceSessionResult.shadow` 区分 `deleted` / `none` / `failed`，**不调用**本地 `workspaceRegistry.archiveSession`。已归档行的 **Unarchive** 调 `host/session/unarchive` → `unarchiveArchivedSession`：先远端 `session.unarchive`，成功后调用 `ensureRemoteSession(hostId, remoteSessionId)` 从远端快照新建影子，结果 `UnarchiveArchivedResult.rebuild` 区分 `rebuilt` / `unavailable` / `failed`；远端失败则拒绝且不创建影子。单工作区的 **Restore mirror** 是另一条纯本地路径，不取消远端归档。
+正常行的 **Archive** 调 `host/session/archive` → `archiveWorkspaceSession`：先校验主机存在且已连接、`mirrorRemote` 开启、`archiveSupport` 为 `ok`，再请求远端归档；成功后若本机有影子就删除，结果 `ArchiveWorkspaceSessionResult.shadow` 为 `deleted` / `none` / `failed`，不调用本地 `workspaceRegistry.archiveSession`。已归档行的 **Unarchive** 调 `host/session/unarchive` → `unarchiveArchivedSession`：先请求远端取消归档，成功后调 `ensureRemoteSession(hostId, remoteSessionId)` 重建影子，`UnarchiveArchivedResult.rebuild` 为 `rebuilt` / `unavailable` / `failed`；远端失败拒绝且不建影子，远端成功而本地重建失败仍回报 `unarchived: true` 与非 rebuilt 的 `rebuild`。单工作区的 **Restore mirror** 是 `restoreWorkspaceMirror` 的纯本地路径，不取消远端归档。
 
 ### 通知机制为什么值得复用
 
-归档失败、重命名失败、fork 失败都用同一套机制，而不是各自造一个 toast。它由三部分组成，每一部分都对应一个必需的性质：
+归档失败、重命名失败、fork 后镜像失败、goal 投影锁存等事件共享一套通知机制，因为三件事需要同时满足：
 
-- 队列本身在 `ClientClaimState`（`packages/local-plugin/src/mirror/client-claim.ts`）里，`queueNotice` 把条目留在内存中，带 `NOTICE_TTL_MS`（60 秒）的过期时间；
-- 投递发生在 `host/session/open/claim` 心跳上——客户端本来每秒轮询两次，所以不需要额外请求；
-- `MAX_PENDING_NOTICES`（5）封顶，所以一台失败的宿主机不能淹没下一次轮询。
+- 队列在 `ClientClaimState`（`packages/local-plugin/src/mirror/client-claim.ts`）里。`queueNotice` 给条目 `NOTICE_TTL_MS`（60 秒）有效期，入队时丢弃过期条目并保留最新 `MAX_PENDING_NOTICES`（5）条，失败主机不能淹没下一次轮询；
+- 投递搭 `host/session/open/claim` 心跳，无需新请求。前台页面默认每 500 ms 一次，隐藏时降到 5 秒；
+- `takeNotices(localSessionId)` 只返回该会话的未过期通知并从队列移除，投递一次即消费，别的会话的通知仍留着等它自己的 claim；每条带稳定 `ui` 键，由浏览器本地化渲染。
 
-60 秒与 5 条这两个数字合起来表达一件事：**通知的价值集中在它刚发生的那一刻**。一条十分钟后才被看到、或者排在第 40 位的通知，用户已经不在那个上下文里了，而它挤掉的可能是唯一一条还相关的。投递一次就清空也是同一个取舍：重复投递会让用户以为是新的一次失败。
-
-> 为什么队列在单独一个类里：这张表、可见会话表、待打开的会话表都只回答同一个心跳，而 `RemoteMirrorService` 对它们只做算术、不做判断。类的边界是"谁拥有这张表"，不是"功能叫什么名字"——把 `queueNotice` 挪出去而把 `reportVisibleSession` 带来的副作用（冲刷审批与提问）留在服务里，正是这条边界；`client-claim.ts` 的模块注释把这条取舍写全了。
+60 秒与 5 条说明通知只在刚发生时有价值，投递一次即消失避免用户以为是新失败。
 
 ## 7. 门面为什么不报模型
 
-`RemoteMirrorAgent.model.current()` 返回 `undefined`，这是决定而不是遗漏。本地提示准入会拿这个方法返回的东西去问 `ctx.llm`，以此拒绝"给不支持图片的模型发图片"。对 `direct` 模式的宿主机，模型只存在于远端，于是解析抛 `LlmError NO_ADAPTER`——而准入会把不认识的抛出包装成 `session/agent-busy`，这就是为什么文字提示正常、任何图片提示都被判为"agent busy"的原因。这个症状特别容易误导：错误信息把问题指向"agent 忙"，而真实原因是"模型路由不在这一侧"。
+`RemoteMirrorAgent.model.current()` 返回 `undefined`，这是契约里的“此 Agent 不表达本地路由”。本地提示准入会拿当前模型向 `ctx.llm` 解析，以检查图片等能力；对 `direct` 模式的宿主机，模型只存在于远端，解析抛 `LlmError NO_ADAPTER`。准入会把不认识的抛出包装成 `session/agent-busy`，若门面报告远端路由，用户就会看到文字提示正常、任何图片提示被判“agent 忙”。返回 `undefined` 时，本地消费方已有保护：准入在解析前检查 `current !== undefined`。
 
-返回 `undefined` 说的是契约本来就容纳的实话（"这个 Agent 不表达任何本地路由"），每一个消费方都对它做了保护——提示准入在解析之前先检查 `current !== undefined`。什么也没丢：输入框的选择器读 `modelDirectories`（由远端目录经 `installModelCatalogMerge`，`packages/local-plugin/src/client/model-catalog-merge.ts` 喂），转发路径直接读 `RemoteMirrorService.selectionFor`（`packages/local-plugin/src/mirror/service.ts`），两者都不查门面；`forwardedSelection` 为测试与诊断暴露同一个答案。
+选择器和转发不依赖门面报告模型：
+
+输入框选择器读 `modelDirectories`，由远端目录经 `installModelCatalogMerge`（`packages/local-plugin/src/client/model-catalog-merge.ts`）喂入；
+
+转发读 `RemoteMirrorService.selectionFor`（`#sendPrompt` 不带 model 字段，模型由 `installSelection` / `#forwardSelection` 单独转发一次，宿主机重放 `model/selection` 后投影更新）；`forwardedSelection` 为测试与诊断保留同一答案。
+
+这样既不加第二写者，也不让本机准入误判远端能力。
 
 ## 8. 归档、重命名与 fork
 
 ### 为什么能力成对要求，却只替换归档入口
 
-归档一个镜像会话必须打到远端；**侧栏没有本地取消归档可做**，因为影子从不进入本地归档集合。DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能取消归档的主机不可接受：远端会留下一个再也不能使用的会话。插件因此只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后任一能力的 agent 对归档以 `error.remoteArchiveUnsupported` **拒绝**，不改任何状态。设置页工作区面板的 **Archive**/**Unarchive** 分别另走 `archiveWorkspaceSession` / `unarchiveArchivedSession`（§6）：只以远端归档状态为准，再删除或重建影子。
+归档镜像必须打到远端；**侧栏没有本地取消归档可做**，因为影子从不进入 DSH 本地归档集合。DSH 的 `ArchivedSessionGate` 会拒绝已归档会话的每个 `agent/pre-step`，直到取消归档。只支持归档、不能取消归档的主机不可接受，远端会留下再也不能使用的会话。插件只向同时宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）；落后任一能力时以 `mirror/unsupported`、`error.remoteArchiveUnsupported` **拒绝**，不改状态。设置页的 Archive / Unarchive 分别走 `archiveWorkspaceSession` / `unarchiveArchivedSession`（§6），同样以远端归档状态为准，再删除或重建影子。
 
-**这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空，所以残缺的布尔答案会把两种事实混在一起。`unsupported` 在拦截点直接拒绝；`not-connected` 照常走 `archiveRemoteFor`，远端调用失败后以 `error.remoteArchiveFailed` 拒绝，同时排一条通知。主机连着但远端拒绝归档也一样：影子保留、拒绝并通知。
+`archiveSupport` 返回三值 `'ok' | 'not-connected' | 'unsupported'`，因为“主机连不上”与“agent 不会归档”要用户处理的事不同；支持的判断来自运行时的健康文档，断连会把它清空。`unsupported` 在拦截点直接拒绝；`not-connected` 继续到远端调用，在那里失败后由 `archiveRemoteFor` 以 `failed` 回应、排通知，拦截点再拒绝。
 
 ### 拦截点在哪一层
 
-侧栏的归档动作最终解析到 Host 的 `workspaceRegistry.archiveSession`，所以 `installRemoteSessionArchive`（`packages/local-plugin/src/remote/archive.ts`）只替换**活服务实例**上的 `archiveSession` 这一个方法——与 `packages/local-plugin/src/remote/files.ts` 记录的同一层"单层插值"，原因也一样：浏览器侧的适配器根本看不到那次解析。`unarchiveSession` **不替换**：影子从不进入本地归档集合，因此没有本地取消归档可做。`REQUIRED_WORKSPACE_REGISTRY_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）只要求 `archiveSession`；`checkArchiveContract(registry).active` 为假时**整组不安装**（`packages/local-plugin/src/remote/archive.ts`），而不是装一个永远不被调用的替换——一个静默失效的替换比一个明确的"没装"更难诊断。
+侧栏归档动作解析到 Host 的 `workspaceRegistry.archiveSession`，所以 `installRemoteSessionArchive`（`packages/local-plugin/src/remote/archive.ts`）只替换活服务实例上的 `archiveSession` 方法；浏览器侧适配器看不到那次解析。`unarchiveSession` 不替换，影子从不进入本地归档集合。`REQUIRED_WORKSPACE_REGISTRY_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）只要求 `archiveSession`；`checkArchiveContract(registry).active` 为假时整组不安装并记录 warning，避免静默失效的替换（`packages/local-plugin/src/index.ts`）。
 
-`replaceMethods` 与 `installChecked`（`packages/local-plugin/src/index.ts`）是两条不同的安装路径，区别在"谁负责检查契约"：
+安装路径有两类，区别在谁负责契约检查：
 
 | 路径 | 谁检查 | 用在哪 |
 |---|---|---|
-| `installChecked` | 由 `index.ts` 统一 `checkPatchContract`，并上报 `active` / `bypassed` 路由状态 | 文件、子进程、沙箱、终端、工作目录这些"整组存在才装"的服务 |
-| 适配器自己检查 | 每个 `install*` 开头自己 `checkXContract`，不通过就直接返回空 restorer | 归档、重命名、模型选择、审批策略这些"单方法"的替换 |
+| `installChecked`（`packages/local-plugin/src/index.ts`） | 统一 `checkPatchContract` 与可选 `checkStockShape`，报告 `active` 或 `bypassed` 路由状态 | 文件、子进程、沙箱、终端、工作目录这些“整组存在才装”的服务 |
+| 适配器自己检查 | 各 `install*` 开头调用 `checkXContract`，不通过返回空 restorer | 归档、重命名、模型选择、审批策略等单方法替换 |
 
-两条路径的共同点是**不通过就不装**，差别只在失败时有没有一条统一的路由状态可查。`routing` 这条记录有实际用途：`operations.md` 的故障排查里"某个适配没生效"的第一步就是看它是不是 `bypassed`。
+两类都“不通过就不装”；`installChecked` 的失败另以 `bypassed` 上报给路由诊断，`operations.md` 的故障排查先查服务是否 `bypassed`。
 
 ### 归档：远端先，成功后删除影子
 
-- **归档**：`archiveRemoteFor` 先调远端 `archiveSession`；只有远端接受之后才调 `#deleteShadow` 删除影子。这是刻意反过来的一步，因为删除影子正是让镜像无法重试、也从此看不见的动作：先删再转发，一次失败的远端归档就留下了一个"这里已经没了、那边还活着还在跑"的会话——和这一步要消除的分叉一模一样，只是换了个方向。让远端先决定，失败就只是"行还在、还能打开"，而那是事实。
-- **侧栏没有"取消归档"分支。** 插件不替换 `unarchiveSession`；影子没有本地归档状态，侧栏的取消归档只服务普通本地会话。取消归档在远端 DSH UI 或设置页的 **Unarchive** 按钮完成：前者等下一趟同步新建影子，后者由 `unarchiveArchivedSession` 立即调 `ensureRemoteSession` 重建影子（§6）。
+`archiveRemoteFor` 先请求远端 `archiveSession`；只有远端接受之后才 `#deleteShadow`。先删影子会让一次失败的远端归档变成“本地已经没了、远端还活着还在跑”的分叉，而且行消失后无法重试。远端先则失败时行还在、会话还能打开，失败是事实。
+
+侧栏没有取消归档分支：`unarchiveSession` 不由插件替换。取消归档在远端 DSH UI 或设置页的 Unarchive 完成；前者等下一趟同步新建影子，后者由 `unarchiveArchivedSession` 立即调 `ensureRemoteSession` 重建（§6）。
 
 ### 归档清理：远端原生删除与本地影子的延迟回执
 
@@ -296,101 +279,84 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 ### 失败必须说出来，而不是安静地留着那一行
 
-侧栏只对"有轮次在跑"这一类拒绝（`workspace/session-active`）渲染确认框，其余一律只 `console.warn`，所以拒绝本身到不了人眼前。因此镜像服务在远端归档失败时排一条 `remoteArchiveFailed` 通知，在下一个 `host/session/open/claim` 心跳上投递（客户端本来就每秒轮询两次），带着稳定的 `ui` 键渲染成 toast。通知只存内存、只投递一次、有上限，所以一串失败不会变成一墙 toast。
+侧栏通常只对 `workspace/session-active` 一类运行中的拒绝渲染确认框，其余写入 console，用户看不到原因。因此 `archiveRemoteFor` 在远端失败时排一条 `remoteArchiveFailed` 通知，经下一个 claim 心跳带 `ui` 键显示为 toast。通知只存内存、投递一次、有上限，一串失败不会变成一墙 toast。拦截点 `installRemoteSessionArchive` 随后以 `LocalError('agent/error', …, ui: error.remoteArchiveFailed)` 拒绝，并保持影子原样可见、可重试。
 
 ### “没有远端对象”不是“远端失败”
 
-`archiveRemoteFor` 的回答是**四值**而不是“远端 id 或空”（`RemoteArchiveOutcome`，`packages/local-plugin/src/mirror/contracts.ts`）：
+`RemoteArchiveOutcome`（`packages/local-plugin/src/mirror/contracts.ts`）是四值：
 
-- `archived`：远端已归档，`#deleteShadow` 已删除影子；
-- `no-remote-session`：草稿还没有远端会话，先标成 abandoned 再本地删除影子，不转发任何远端调用；
-- `not-mirrored`：这个 id 不是镜像，拦截点已经把它交给原装 `archiveSession`；
-- `failed`：远端存在但归档失败，影子原样保留、没有写任何地方，并已排好通知；拦截点据此以 `error.remoteArchiveFailed` 拒绝。
+- `archived`：远端已归档，`#deleteShadow` 已删除影子，带 `remoteSessionId`；
+- `no-remote-session`：草稿没有远端会话，标 `pending.abandoned` 后删除本地影子，不转发远端调用也不报失败；
+- `not-mirrored`：这个 id 不属于镜像，拦截点已交给原装 `archiveSession`；
+- `failed`：远端存在但归档失败（包括断连时远调用的失败），影子保留不写任何状态，排好通知，拦截点以 `error.remoteArchiveFailed` 拒绝。
 
 ### 删除影子之后由同步重建
 
-镜像会话不带持久化日志：`#ensureMirrorOnce` 从远端快照在**内存**里种出它，而只有 `dsh-agent-loop` 会打开持久化句柄，所以建立镜像的那次 `#createSession` 没写下任何 DSH 日后能 resume 的东西（`#sessions.flush` 只把事件派发给监听者，JSONL 后端只为它自己打开的会话持句柄）。
-
-因此插件注册的门面 Agent 是 `agents.get` 对镜像的**唯一**答案，而影子被删除时 `#deleteShadow` 会反注册它并 detach 本地 Session。影子被删除（归档成功、远端归档或删除、Restore mirror、退出）之后，本地没有可重挂的行；下一次同步为仍然活跃的远端会话用新本地 id 从快照新建影子。没有单独的重挂入口，也没有跨重启的本地归档集合。
+镜像会话不带插件持有的持久化日志：`#ensureMirrorOnce` 从快照在内存种出它，只有 `dsh-agent-loop` 打开持久化句柄，所以 `#createSession` 没写下 DSH 日后能 resume 的东西（`#sessions.flush` 只派发给监听者；JSONL 后端只为它自己打开的会话持句柄，`#removeShadowArtifacts` 清理 DSH 可能为它写下的 header 目录）。门面 Agent 是 `agents.get` 对镜像的唯一答案，`#deleteShadow` 会反注册并在 detach disposer 上移除本地 Session。影子因归档成功、远端归档或删除、Restore mirror、退出而删除后，本地没有可重挂旧影子的行；下一次同步为仍活跃的远端会话用新本地 id 从快照新建影子。没有单独重挂入口，也没有跨重启的本地归档集合。
 
 ### 插件自己的清理不走工作区归档
 
-移除工作区、剪掉子代理镜像、测试隐藏、Restore mirror、远端归档/删除与进程退出时，插件一律直接调用 `#deleteShadow`，不通过 `workspaceRegistry.archiveSession`，也从不写 DSH 的本地归档集合。没有"本地-only 归档"标记，因为归档入口只服务用户对一个已实体化镜像的归档，且只在远端成功后才删除影子。原生本地会话（不是影子）的归档仍走 DSH 自己的语义。
+移除工作区、剪子代理镜像、测试隐藏、Restore mirror、远端归档或删除与进程退出时，插件一律直接 `#deleteShadow`，不通过 `workspaceRegistry.archiveSession`，不写 DSH 本地归档集合。没有“本地-only 归档”标记：用户归档入口只服务已实体化镜像，且只在远端成功后删除影子；原生本地会话仍走 DSH 自己的归档语义。`#deleteShadow` 先递归删除父记录指向的子影子，再清本会话。
 
 ### 一个顺序陷阱
 
-工作区可以被移除、又被更快地加回来，快过移除那趟删除影子的循环。`#retireWorkspace`（`packages/local-plugin/src/mirror/service.ts`）把在途工作发布进 `#retirements`（按主机与锚点作键），`#restoreWorkspaceBinding` 在重建绑定前 await 那条记录，避免移除的尾巴在恢复之后删掉新影子或写回旧墓碑。
+工作区可以被移除、又在移除清理的影子循环完成之前被加回来。`#retireWorkspace` 把在途工作发布到 `#retirements`（以 `hostId` 与 `anchor` 为键）；`#restoreWorkspaceBinding` 在重建绑定前 await 这条记录，恢复不会与旧清理交错而删掉新影子或写回旧墓碑。
 
 ### 被远端归档的镜像为什么不会自己回来
 
-`#syncHost` 每趟读一次远端列表旁边的 `archivedSessionIds`，跳过归档集合里的会话；已有影子若对应的远端会话已归档或从列表消失，`#deleteShadow` 直接删除它。取消归档后远端的 id 回到普通列表，下一趟同步为它 seed 新的本地影子——不需要也不存在任何本地"恢复归档"动作。
-
-### 一个会话失败不该拖垮整趟同步
-
-每个会话都在 `#mirrorOne`（`packages/local-plugin/src/mirror/service.ts`）自己的失败边界里镜像，所以一次被拒的快照——agent 错误、毒事件、远端会话在同步中途消失——只跳过那一个会话，目录其余部分照常镜像，每趟一条警告说明跳过了什么。没有这条边界时，第一个失败会让排在它后面的每个会话在故障期间一直不挂载，而"列表里少了一半会话"看起来像对账坏了，不像一个会话坏了。
+`#syncHost` 每趟读一次远端目录与旁边的 `archivedSessionIds`：归档集合里的会话直接跳过，已有顶层影子若对应会话已归档或不在活动顶层集合里就 `#deleteShadow`。取消归档后远端 id 回到普通列表，下一趟同步 seed 新本地影子；不需要也不存在本地“恢复归档”动作。`#mirrorOne` 为每个会话包一层失败边界，一次坏快照只跳过那个会话并进 `failed` 列表，目录其余部分照常镜像，趟末记一条带前五项的 warn。
 
 ### 重命名：远端先，但本地绝不先
 
-`sessionController.rename` 会把 `session/title` 追加到控制器持有的那个会话上，对镜像来说就是本地副本：侧栏立刻变，远端 Web UI 保留旧名，而这次重命名只活到本地日志被重建为止——重加工作区、剪掉镜像、或者换台机器，都会把远端的标题带回来。本地写入看起来成功，但会在重建时消失。
+`sessionController.rename` 对镜像的直接执行会把 `session/title` 追加到本地副本：侧栏立刻改，远端 UI 保留旧名，且这次改名在影子重建时消失。`installRemoteSessionRename`（`remote/rename.ts`）替换活实例的 `sessionController.rename`，与归档、[files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 的文件适配使用同一层实例替换，因为浏览器适配器看不到那次解析。
 
-`installRemoteSessionRename`（`packages/local-plugin/src/remote/rename.ts`）替换活实例上的 `sessionController.rename`，与本节给归档、以及 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 给文件记录的是同一层单层插值。重命名动作解析到那个方法，所以没有客户端适配器能看到它。
+顺序与归档一致：**远端先，失败两侧都不写。** 本地标题是重建时丢失的那份，先写会在一场拒绝后留下两本对不上的日志；远端失败时旧标题仍在两侧，用户看到一次拒绝并可重试。
 
-**顺序与归档一致，而且都是远端先。** 归档先调远端，因为删除影子正是让镜像无法重试、也无法再被看见的动作——先删再转发会把一次失败的远端归档变成"这里已归档、那边还活着"。重命名出于更直接的原因也要远端先：本地写入正是让侧栏变化的那个动作，先写就会在一次拒绝之后留下两本永远对不上的日志，而本地标题本来就是会丢的那一份。两者的判据是同一句：**失败之后不要留下一个自称成功、却无人能修的状态**。归档的失败被如实报出来（行还在，可以再点一次），重命名的失败被如实报出来（标题没变）。
-
-因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不被 `isInjectedContext` 丢掉，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
-
-**远端调用之前什么都不写，包括校验。** 标题服务会拒绝的标题必须在进隧道之前就被拒绝，但那个服务没有"只校验"的路径——`rename` 是唯一应用其规则的入口，而它同时会追加这个插值点存在就是为了避免的那条事件。插值点直接调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle`，以一个实际不设限的字节预算只判断是否为空，空则在本机抛出 `session/title-invalid`。接受的标题原样转发，规范化与按宿主 `maxTitleBytes` 截断都留给宿主；这个包因此是 `rename.ts` 的运行时必需 peer（`packages/local-plugin/package.json`）。
-
-**草稿是例外，而且故意留在本地。** 空白镜像在第一次提示之前没有远端会话，那里没有东西可重命名，本地写入就是对的。`#materializeBlankOnce` 在会话存在之后、第一条提示转发之前把标题交出去一次，用户打的字因此活进对话里。这次交接是尽力而为：一个被拒的标题不该让用户失去那条创建了会话的消息。它也不是静默的——失败会排一条 `mirrorRenameFailed` 通知，因为被拒的重命名丢掉的是**置顶**，而远端自动起标题之后侧栏名字会漂回去。
-
-**但"agent 能不能改名"必须在创建远端会话之前问。** 上面那条尽力而为只覆盖**传输**失败：标题已经交给了一个存在的东西，只是它没存下。能力缺失是另一回事——一个没有 `session.rename` 的 agent 接不住这个名字，而此时物化会让用户的第一条消息花在一段名字马上会被宿主机自己的起标题器换掉的对话上，正是远端先的重命名要消灭的那种丢失，只不过这次是用一条消息换来的。所以只要草稿已经被命过名、且远端会话还不存在，`#materializeBlankOnce` 就先拒绝（`mirror/unsupported` + `error.agentOutdated`）：不创建远端会话、不转发提示、草稿与它的名字原样留着，拒绝经 `reportBlankFailure` 到达页面。已经创建出远端会话之后的失败仍然按尽力而为处理并报告，因为那时那个会话已经是这次检查要避免的代价，再拒绝只会把它永远留在"活着但看不见"的状态里。
-
-**没有 `session.rename` 的 agent 拒绝改名，两侧都不写。** 这不是归档那种"无法恢复的远端"陷阱，而是更简单的一件事：留在本地的标题会被下一条重放的 `session/title` 覆盖，所以"改名成功"之后用户会看着名字消失。断连的主机得到的是另一个答案（`host/not-connected`，可重试），因为能力查询在主机没有健康文档时同样答"没有"——让用户去重装一台只是掉线的机器，比拒绝本身更糟。**用户在对话框里看到的是一句英文诊断，而不是本地化文案**：浏览器把 `sessionController.rename` 的失败按 `result.error.message` 原样渲染，不按码查文案（与既有的 `session/title-invalid` 相同），而插值点抛出的 `LocalError` 经 Host Gateway 到达时是 `gateway/internal` 加原始消息（Gateway 只为带结构性 `isDSHRemoteError` 标记的错误保留码）。`error.agentOutdated` 这类 `ui` 键只给本插件自己的通知表面用——草稿物化那条拒绝就走那里。
+- 非镜像走原装方法；草稿 `remoteSessionId === ''` 也走原装并在本地写入，因为尚无远端对象（§4 交接表）。
+- 已实体化镜像先 `assertForwardableTitle`：调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle(title, Number.MAX_SAFE_INTEGER)` 只判断是否为空；空或纯控制字符时以 `session/title-invalid` 在本机抛出，空标题不花远端往返。接受的标题原样交给 `renameRemoteFor`，规范化与宿主 `maxTitleBytes` 截断留给宿主机；该包是 `rename.ts` 的运行时依赖。
+- `renameRemoteFor` 先要求连接，再检查 `session.rename` 能力；缺能力以 `outdatedAgent('session rename')` 拒绝（`mirror/unsupported`、`error.agentOutdated`，提示重装），断连为 `host/not-connected`。两者分开，因为让用户重装一台只是掉线的机器是错误指引。随后 `#hosts.renameSession` 是唯一远端写入，返回已接受标题与本地日志当前 head 的 `seq` 作为乐观显示提示；不写本地事件。成功后的远端 `session/title` 重放更新投影（`mirror-lifecycle.test.ts` 证明重放后本地标题变化）。浏览器把 `rename` 拒绝作为原始 `error.message` 渲染；本机抛出的 `LocalError` 经 Host Gateway 到达时可能为 `gateway/internal` 加原始消息，而 `error.agentOutdated` 等 `ui` 键供本插件自己的通知表面使用。
+- 草稿的本地标题在物化交接时处理：`#materializeBlankOnce` 在创建远端会话之前先检查，如果本地草稿已被命名而 agent 缺 `session.rename`，直接以 `outdatedAgent` 拒绝，不创建远端会话、不转发提示、草稿与本地的名字保留；拒绝经 `reportBlankFailure` 上报。同一处还预检草稿选择的权限预设（`session.command`）与审批策略（`session.approval`），防止先造出一个无法展示的远端会话。
+- 远端会话已存在后的标题交接是尽力而为的一次转发：传输失败不改写本地草稿记录，也不丢弃那条提示，但排一条 `mirrorRenameFailed` 通知（`ui` 默认 `error.mirrorDraftTitleFailed`），因为远端自动起名后侧栏名称会漂回。交接在 `#materializeBlankOnce` 创建后、第一条提示转发前与模型、权限一起按顺序 await，每步失败由 `#handOverDraftStep` 命名日志并上报。
 
 ### fork：宿主机切自己的分支
 
-fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-session-controller`）读源会话的前缀、用合成的 `forked` 轮次/步骤结尾封闭切口、在**拥有它的宿主机上**组合源会话的预设、在那个宿主机的 Agent 注册表里创建子会话、再把它挂到源会话的工作区上。它只返回子会话的 id。
+fork 不是复制一份日志。DSH `session/fork`（`@deepseek-ai/dsh-api-session-controller`）读源会话前缀、用合成的 `forked` 轮次与步骤结尾封闭切口、在拥有日志的宿主机上组合源会话预设与工作区，创建子会话并只返回子 id。原装实现若在镜像上执行，会从本地重放切出 `buildForkSeed(source.events, boundary)`，得到一个有本地 seq、无远端对象、无远端预设且 cwd 是本机锚点的空子会话。
 
-这就是原装实现服务不了镜像的原因：它从**本地重放**里切出 `buildForkSeed(source.events, boundary)`——子会话会带着这台机器的 seq 号、背后没有远端会话、没有远端预设组合、工作目录还是这台机器的锚点。它看起来像一次成功的 fork，却永远跑不了轮次。所以 fork 走 `installMirroredSessionFork`（`packages/local-plugin/src/remote/namespaces.ts`）→ `forwardFork`（`packages/local-plugin/src/mirror/service.ts`）→ `POST /sessions/:id/fork`，分类表里 `session/fork` 是 `forward`。
+所以 `installMirroredSessionFork`（`remote/namespaces.ts`）替换活 `sessionController.fork` 并调 `forwardFork`（`packages/local-plugin/src/mirror/service.ts`）→ `POST /sessions/:id/fork`；分类表中 `session/fork` 为 `forward`（[session-adapters.md](session-adapters.md)）。
 
-**回复的是本地 id。** 宿主机答回远端子会话；`forwardFork` 调 `ensureRemoteSession(hostId, childId)`（`packages/local-plugin/src/mirror/service.ts`）并回答本地镜像的 id。客户端打开的是**那个** id，侧栏里出现的是源镜像工作区里的普通镜像行。如果直接回答远端 id，浏览器会拿到一个这台机器上无法解析的会话。万一子会话无法镜像——比如这边隐藏或已移除的工作区——fork 本身仍然发生了，所以失败会点名那个分支并说明它可以在远端 UI 里用（`error.mirrorForkFailed`）；它绝不编造一个本地 id。这里的原则是：**已经发生的事实不许被报告成没发生**，只能被报告成"在别处可用"。
+**回复的是本地 id。** 远端答回远端子会话 id 后，`forwardFork` 调 `ensureRemoteSession(hostId, childId)` 新建并挂载子镜像，返回本地 id。若子会话无法镜像（例如本机隐藏或已移除该工作区，或子镜像无法创建），已发生的远端 fork 不能报成没发生：`forwardFork` 抛 `LocalError('mirror/unsupported', …, ui: error.mirrorForkFailed)`，消息点名远端分支 id 与远端 DSH Web UI 仍可用，绝不编造本地 id。
 
 ### 边界翻译只有三种结果
 
-有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、标题 pin，以及草稿被物化时带进日志的那条 `model/selection`），所以两套编号不同，而且差异不是常量偏移。
+三个入口里，侧栏行菜单的 fork（`ForkSessionInjected`、`menu.fork`）与 `session.fork` 快捷键按宿主自己的“最近完成轮次”切；聊天轮次页脚的“从此处分支”会带一个本地 `turn/end` 的 seq。那个 seq 属于投影编号，宿主机切的是它自己的日志：镜像会过滤远端事件（`request/header` 换成本地锚点、注入上下文丢弃）、追加本地事件（提问锚点、标题 pin，以及草稿复用日志中的 `model/selection`），两套编号不是常量偏移。
 
-`#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）经运行时的 `remoteToLocalSeq` 翻译——那张表是权威——答案只有三种，不猜：
+`#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）查运行时的 `remoteToLocalSeq`，有 `replayWindow` 时只考虑窗口内条目。答案：
 
-- **精确**：请求的本地 seq 正好是远端事件落点，取其中最大者，于是一个点代表多个事件时把它们全包含进去。取最大而不是最小，是因为"从这里分支"的语义是"把这些都算进去"，少算会丢一条消息。
-- **最近可见**：该点在本地独有——提问锚点或标题 pin，正是聊天的"从此处分支"真正会产生的那种点。此时取请求点**下方**最大的远端 seq，含义是"这份投影最后展示过的远端事件"。宿主机支持这种切法：一个落在未闭合轮次内部的边界由 `buildForkSeed` 用合成的 `forked` 结尾封闭，这属于它的契约而不是降级。所以这一档是尽力而为但结果确定，不是近似。
-- **拒绝**：请求点处及其下方都没有映射，或者镜像没挂载、表读不到。把另一个编号空间里的数字转发过去可能落在无关事件上，也可能以一句误导的"event N does not exist"失败，所以 fork 被拒（`mirror/unsupported`），什么都不切。没有任何 UI 路径会走到这里——它存在是为了让"表读不到"有一个诚实的出口，而不是变成一个随机切口。
+- **`none`**：请求没有 `atSeq`，原样不传，让宿主机应用它自己的“最近完成轮次”规则。
+- **`seq`，精确**：请求的本地 seq 有映射时取**最大**远端 seq，覆盖落在同一点的所有远端事件；切到最大处才会包含用户看到的一切。
+- **`seq`，最近可见**：该点在本地独有（提问锚点或标题 pin）时取映射位置不高于请求点的**最大**远端 seq，即这份投影最后展示过的远端事件。宿主机支持用合成的 `forked` 结尾封闭落在未闭合轮次内部的边界，这是它的契约，不是近似。
+- **`refused`**：没有挂载的运行（运行时不存在或 `stopped`），或请求点及其下方没有窗口内映射，或窗口外请求无证明。错误为 `mirror/unsupported`（`error.mirrorUnsupported`），转发另一个编号空间的数字可能切在无关事件上或以误导的“event N does not exist”失败，所以不转发。
 
-**不带**边界的请求保持不带，宿主机于是套用它自己的"最近完成轮次"规则。
+**草稿委托给原装实现。** 草稿镜像没有远端会话，日志属于本机（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)），所以 `forwardFork` 对非镜像或 `remoteSessionId === ''` 返回 `undefined`，原装控制器处理。DSH 会因缺少完成轮次拒绝一个空草稿的 fork，这与空本地会话相同；关键是它不会为了一个会被拒的 fork 先创建远端会话。这是有意保留的限制。
 
-**草稿委托给原装实现。** 草稿镜像没有远端会话，它的日志确实是这台机器的（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)），所以 `forwardFork` 回答 `undefined`，原装控制器照常跑。实际上 DSH 会因为缺一个完成的轮次而拒绝那次 fork，这与一个空的本地会话得到的答案相同；关键在于不会为了被拒绝而先创建一个远端会话。这是一个有意保留、可以改进的限制：草稿本可以说"先发一条消息"，那只是文案改动，不是正确性改动。
-
-**降级怎么做。** 没有 `session.fork` 的 agent 按断连宿主机处理（`error.agentOutdated`，"重装 agent"），绝不委托：委托出来的正是这一节要消灭的那个空子会话。
-
-被拒的切口会以**两个**码之一到达，二者不可互换，因为浏览器按它们分支（`SessionForkError.rpcError.code`）：`session/migration-required` 唤起侧栏的"打开源会话完成迁移后再 fork"通知，**并把那个会话作为动作**；`session/fork-unavailable` 只在快捷键路径上报"缺一个完成的轮次"。Host Gateway 只为带结构化 `isDSHRemoteError` 标记的错误保留码，所以 `forwardFork` 把两者都按那个形状重新抛出（`forkRefusalFor`，`packages/local-plugin/src/mirror/refusals.ts`，与 `packages/local-plugin/src/remote/rename.ts` 处理被拒标题用的是同一机制），而不是重抛原始协议错误——后者会以 `gateway/internal` 到达并静默吞掉那个可操作的场景。聊天页脚自己的失败路径按 DSH 的设计保持静默（"fork 或子标题失败不改变源视图"），所以本地日志记下宿主机与原因。
+**缺 `session.fork` 的 agent 直接拒绝。** `forwardFork` 用 `outdatedAgent('fork')`（`mirror/unsupported`、`error.agentOutdated`）要求重装，不委托原装，因为委托会产生一个只能空跑的子会话。被宿主拒绝的切口经 `forkRefusalFor`（`packages/local-plugin/src/mirror/refusals.ts`）重构为带 `isDSHRemoteError` 的 RemoteError 并以原码重抛：`session/migration-required` 让侧栏提示先打开源会话完成迁移，带源会话动作；`session/fork-unavailable` 表示缺完成轮次；`session/not-found` 让陈旧镜像报告会话不在。Host Gateway 只为带该标记的错误保留码，裸协议错误会变成 `gateway/internal` 而吞掉可操作提示。`forwardFork` 对远端 `forkSession` 抛出的失败先记 warn，再按 `forkRefusalFor(error, …) ?? error` 抛出；聊天页脚自己的失败路径保持静默，本地日志记宿主与原因。
 
 ### 这三个动作各自由哪一层证明
 
-归档、重命名、fork 都遵守同一条规则（能转发就转发，不能就**让这次操作失败并说明原因**），而它们的验证也都在「机制」与「用户表面」两层上分开：
+归档、重命名、fork 遵守同一条规则：能转发就转发，不能就让这次操作失败并说明原因。验证按能证明事实的最高层区分：
 
-| 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
+| 动作 | 服务与单元层 | 无页面真主机 e2e | 真主机 + 真浏览器 |
 |---|---|---|---|
-| 归档 | `test/node/session-archive.test.ts`（远端先归档后删除影子、失败保留并通知、草稿只本地删除、能力门、远端归档/取消归档对同步的影响） | — | 验收场景清单以 `scripts/acceptance/scenarios/` 为准 |
-| 重命名 | `test/node/remote-rename.test.ts`（转发、原样转发、收敛、空标题拒绝、被拒时不动本地、草稿标题与交接、能力与断连拒绝等） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
-| fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
+| 归档 | `packages/local-plugin/test/node/session-archive.test.ts`：远端先归档后删除影子、失败保留并通知、草稿只本地删除、能力门、远端归档/取消归档对同步的影响 | — | 验收场景 `session-archive`、`session-archive-refused`、`session-unarchive`、`session-create`；清单以 `scripts/acceptance/scenarios/` 为准 |
+| 重命名 | `test/node/remote-rename.test.ts`：转发、原样转发、收敛、空标题拒绝、被拒时不动本地、草稿名称与交接、能力与断连拒绝 | — | `session-row-rename`：行菜单改名到达远端日志 |
+| fork | `test/node/remote-refusals.test.ts`：默认边界、本地边界翻译、不可镜像分支、缺能力拒绝、两个拒绝码过线；`mirror-subagent-start.test.ts` 等相关转发路径 | `packages/local-plugin/test-e2e/session-fork.e2e.ts`：默认边界、显式 `atSeq`、拒绝码过线 | `session-fork`：`Ctrl+Shift+F` 后远端新增且仅新增一个子会话 |
 
-fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。
-
-**重命名有一个至今只在单元层的半边**：`session-row-rename` 证明行菜单改名会到达远端日志，而「远端拒绝之后本地标题不动」这条只在 `remote-rename.test.ts` 里。要端到端证明它需要一个会拒绝的远端（例如同时被另一个客户端改名），目前没有稳定构造，所以它是**已知的覆盖缺口**，不是遗漏。
+fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**已知覆盖缺口**：重命名的“远端拒绝之后本地标题不动”只在 `remote-rename.test.ts` 有自动化证明，缺少可稳定构造拒绝响应（如另一个客户端同时改名）的真主机场景。
 
 ## 9. 相关页
 
-- 上行事件流、空洞的五态、挂在运行时内存里的序号映射与压缩卡片重建：[session-events.md](session-events.md#5-上行事件流与序号映射)
+- 上行事件流、空洞五态、只属挂载运行时的序号映射与压缩卡片重建：[session-events.md](session-events.md#5-上行事件流与序号映射)
 - Remote 命名空间分类、下行提示、审批桥与提问桥、斜杠菜单：[session-adapters.md](session-adapters.md)
 - 协议权威（端点、信封、错误表）：[protocol.md](protocol.md)
 - 锚点与工作区三态（镜像会话的 `cwd` 从哪来）：[workspaces.md](workspaces.md)
-- 想改某处行为先看哪里：[architecture.md](architecture.md#6-想改某处行为看哪里)
+- 改某处行为先看哪里：[architecture.md](architecture.md#6-想改某处行为看哪里)
