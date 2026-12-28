@@ -529,12 +529,6 @@ export interface PendingBlankSession {
   remoteSessionId?: string
   delegate?: RemoteMirrorAgent
   materializing?: Promise<RemoteMirrorAgent>
-  /** The one remote rename in flight, including its materialization. */
-  renaming?: Promise<{ title: string; seq: number }>
-  /** Declared synchronously when rename starts, before the first pre-flight await. */
-  renameIntent?: boolean
-  /** Materialization did not finish; the title may have been refused after it mounted. */
-  renamed?: boolean
   /**
    * The permission preset the user picked on the draft.
    *
@@ -579,24 +573,6 @@ export interface PromotionState {
   remoteSessionId?: string
   mirrorLocalId?: string
   readonly sentMessageIds: Set<string>
-  /** Completed selection/permission hand-off for a native draft. */
-  handedOver?: boolean
-  /** The one native rename in flight; prompts and concurrent renames share it. */
-  renamingDone?: Promise<{ title: string; seq: number }>
-  /** A first prompt has claimed the promotion and will release the native draft itself. */
-  promptClaimed?: boolean
-  /** The native draft's local id, kept to tell ownership while it is still a draft. */
-  readonly localDraftId?: string
-  /** Set before merge so two concurrent renames and a prompt share one materialization. */
-  preparing?: Promise<void>
-  /** Rename materialized the mirror; a first prompt may only reuse it. */
-  renamed?: boolean
-  /** Rename accepted and redirected the native draft to its mirror; never abandon on native disposal. */
-  finalized?: boolean
-  /** A remote-first rename is preparing this draft's remote Session. */
-  renaming?: boolean
-  /** The remote title accepted by the host for this draft's materialized mirror. */
-  acceptedTitle?: string
   /**
    * The draft was archived (or the plugin released it) while its first prompt
    * was still being promoted.

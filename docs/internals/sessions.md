@@ -156,7 +156,7 @@
 |---|---|---|
 | 提示 | 第一条提示触发 `#materializeBlankOnce` 创建远端会话，交接设置后转发；创建出远端会话后的重试按普通转发 | 直接转发 |
 | 归档 | 标记 `pending.abandoned` 并删除草稿（`no-remote-session`） | 先请求远端归档，成功后删除影子（§8） |
-| 重命名 | 先物化并挂载远端镜像，再只向远端改名；原草稿日志不写本地标题，首条提示复用同一远端 id（§8） | 只发远端（§8） |
+| 重命名 | DSH 原生不提供入口；不为此创建远端、不写草稿日志、不实现插件按钮（§8） | 已有远端 id 的镜像只发远端；待物化草稿不物化（§8） |
 | `/` 菜单 | 按预设 + 远端根目录寻址，不创建远端会话 | 按远端会话 id 寻址 |
 | 命令执行 | `remoteSessionForCommand` 先物化，因 `command/run` 要进远端日志 | 直接转发 |
 | fork | `forwardFork` 回答 `undefined`，由原装实现处理；DSH 因缺完成轮次而拒绝 | 翻译边界后转发 |
@@ -318,11 +318,11 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 顺序与归档一致：**远端先，失败两侧都不写。** 本地标题是重建时丢失的那份，先写会在一场拒绝后留下两本对不上的日志；远端失败时旧标题仍在两侧，用户看到一次拒绝并可重试。
 
-- 普通本地会话由原装方法处理；已归属镜像的插件空白草稿（即使 `remoteSessionId === '`）先物化远端，再调用远端 `renameRemoteFor`，不再走原装本地写入。
+- 普通本地会话和镜像工作区里的原生草稿由原装方法处理；原生命令路径不会为空白草稿改名，也不触发镜像的远端创建。
 - 已实体化镜像先 `assertForwardableTitle`：调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle(title, Number.MAX_SAFE_INTEGER)` 只判断是否为空；空或纯控制字符时以 `session/title-invalid` 在本机抛出，空标题不花远端往返。接受的标题原样交给 `renameRemoteFor`，规范化与宿主 `maxTitleBytes` 截断留给宿主机；该包是 `rename.ts` 的运行时依赖。
 - `renameRemoteFor` 先要求连接，再检查 `session.rename` 能力；缺能力以 `outdatedAgent('session rename')` 拒绝（`mirror/unsupported`、`error.agentOutdated`，提示重装），断连为 `host/not-connected`。两者分开，因为让用户重装一台只是掉线的机器是错误指引。随后 `#hosts.renameSession` 是唯一远端写入，返回已接受标题与本地日志当前 head 的 `seq` 作为乐观显示提示；不写本地事件。成功后的远端 `session/title` 重放更新投影（`mirror-lifecycle.test.ts` 证明重放后本地标题变化）。浏览器把 `rename` 拒绝作为原始 `error.message` 渲染；本机抛出的 `LocalError` 经 Host Gateway 到达时可能为 `gateway/internal` 加原始消息，而 `error.agentOutdated` 等 `ui` 键供本插件自己的通知表面使用。
-- **插件空白草稿先物化再改名。** 未挂载 delegate 的 `PendingBlankSession` 由 `#renameUnstartedBlank` 在一次 `#materializeBlankOperation` 里创建并挂载远端，再对同一远端 id 调用 `#renameKnownRemote`。成功返回远端接受标题、本地日志没有标题写入；拒绝报告远端错误，但保留已挂载 delegate 与已知 id 供下一次改名或首条提示复用。并发改名共用参与中的 `renaming` 并等它的结果，`materializeBlank` 的发送方也先等标题请求结束才继续，避免提示提前进入正在命名的会话。
-- **原生空白草稿走同一原则。** `renameNativeDraftFor` 先检查无 `turn/start`、非子会话、属于未移除的镜像工作区，再进入 `#renameNativeDraft`：`#prepareNativeDraft` 用 `promotion.preparing` 单飞创建和挂载镜像，成功后只用同一远端 id 改名并把原草稿移到该镜像。挂载或远端拒绝保留已知身份供重试；首条提示复用已挂载的委托并等待正在进行的标题，标题被拒不应吞掉消息。物化需要时 `#checkDraftCapabilities` 在创建前拒绝缺失的 `session.create`、改名的 `session.rename`、预设的 `session.command` 或审批的 `session.approval`，不改本地标题。
+- **插件空白草稿不提供改名。** DSH 空白行没有 Rename 入口，插件不新增按钮或对话框。对 `PendingBlankSession` 直接调用 `renameRemoteFor` 会以「不是远端镜像」拒绝；即使创建已在途、`remoteSessionId` 已出现，pending 草稿仍拒绝，不写草稿日志、不创建远端、不排队或等待标题。首条提示仍走既有物化单飞。
+- **原生空白草稿遵循 DSH。** `remote/rename.ts` 对未映射的本地会话交还原装 `sessionController.rename`，没有原生草稿的远端改名分支。原生草稿只由首条提示触发既有的 `#promoteNativeDraft`：创建并挂载镜像，交接模型选择、权限预设与审批策略，再转发提示并归档原草稿。创建前仍检查连接和 `session.create`，需要交接的设置缺失能力也先拒绝；`session.rename` 不再是发送首条提示的条件。
 
 ### fork：宿主机切自己的分支
 
@@ -354,10 +354,10 @@ fork 不是复制一份日志。DSH `session/fork`（`@deepseek-ai/dsh-api-sessi
 | 动作 | 服务与单元层 | 无页面真主机 e2e | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 | `packages/local-plugin/test/node/session-archive.test.ts`：远端先归档后删除影子、失败保留并通知、草稿只本地删除、能力门、远端归档/取消归档对同步的影响 | — | 验收场景 `session-archive`、`session-archive-refused`、`session-unarchive`、`session-create`；清单以 `scripts/acceptance/scenarios/` 为准 |
-| 重命名 | `test/node/remote-rename.test.ts`（已物化与插件空白草稿的远端先顺序、拒绝与重试、同远端复用）；`native-draft-title.test.ts`（原生草稿先创建与改名、首条提示复用）；`title-service-real.test.ts`（真实标题服务入口早退与写入保护） | — | `session-row-rename`（行菜单改名到达远端日志）；本分支的[隔离原件验收](../specs/2026-12-27-shadow-session-title-authority.md#验证与实施结果)覆盖插件空白草稿的控件与断连拒绝 |
+| 重命名 | `test/node/remote-rename.test.ts`（已物化镜像远端先顺序、拒绝、能力、空标题与重建，以及 pending 草稿拒绝且不创建/不写）；`test/node/title-service-real.test.ts`（真实标题服务入口早退与写入保护）；`test/node/mirror-forge-drafts.test.ts`（Forge 与首条提示的共享物化） | — | `session-row-rename`（已物化镜像的行菜单改名到达远端日志） |
 | fork | `test/node/remote-refusals.test.ts`：默认边界、本地边界翻译、不可镜像分支、缺能力拒绝、两个拒绝码过线；`mirror-subagent-start.test.ts` 等相关转发路径 | `packages/local-plugin/test-e2e/session-fork.e2e.ts`：默认边界、显式 `atSeq`、拒绝码过线 | `session-fork`：`Ctrl+Shift+F` 后远端新增且仅新增一个子会话 |
 
-fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**真实空白镜像的界面边界。** DSH 原生空白行不开放行菜单或双击改名；`client/mirrored-blank-title.ts` 对当前选中、宿主确认归属镜像的插件行提供本插件自己的 Rename 按钮与对话框，经 `sessions.using(...).binding.session.rename` 调用同一条远端先路径。已命名且已物化的当前行显示远端标题；未物化的插件空白草稿保留「新会话」文案但也可打开重命名入口，提交后才在原本地 id 上物化。隔离真实主机与 Chrome 已验证插件草稿的初始焦点、Esc 恢复、提交后标题与断连拒绝；已物化命名空白的重开显示、非当前隐藏、搜索可达性与原生草稿 UI 入口仍有实测缺口，证据范围与截图索引见规格页。
+fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**空白行的界面与重命名边界。** DSH 原生不提供空白草稿的 Rename 入口，插件也不覆盖这个限制：没有注入按钮、对话框或标题替换，`blank`、历史、搜索与复用语义保持 DSH 原生。已物化镜像的原生行菜单仍走远端先改名；插件空白草稿的直接改名请求只拒绝而不物化。边界与回归范围见[镜像会话标题的单一远端权威](../specs/2026-12-27-shadow-session-title-authority.md#验证与实施结果)。
 
 ## 9. 相关页
 

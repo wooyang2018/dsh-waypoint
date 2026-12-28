@@ -22,7 +22,6 @@ import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
 import { installMirrorGoalActivation, type RemoteGoalsCarrier } from './mirror-goal-activation.ts'
 import { installScheduleMerge, type RemoteScheduleCarrier } from './schedule-merge.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
-import { installMirroredBlankTitle } from './mirrored-blank-title.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { installPromotionPoll } from './promotion-poll.ts'
 import { installWorkspaceAddMenu } from './workspace-add.ts'
@@ -115,7 +114,6 @@ export function apply(ctx: Context): void {
     })
   })
   installSessionIdCopy(ctx, api, t)
-  ctx.effect(() => installMirroredBlankTitle(ctx, api, t), 'dsh-waypoint: mirrored blank title')
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')
   // No client-side workspace-files proxy: the Host's Typert Gateway resolves a
   // Remote method with `Reflect.get(receiver, method)` on every call, so the

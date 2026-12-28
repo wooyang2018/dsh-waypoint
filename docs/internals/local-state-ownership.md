@@ -227,7 +227,7 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 | 模型选择 | **只转发** | `installSelection` / `#forwardSelection` 发给宿主机；已物化镜像不写本地日志，草稿记 `PendingBlankSession.selection`，在首次提示前转发一次 |
 | 沙箱模式与权限预设 | **只转发** | `setPermissionPresetOnHost` 把主机的 `/permission <preset>` 命令转发过去，三项事件由远端回放；草稿记 `PendingBlankSession.permissionPreset` |
 | 审批策略 | **只转发** | `forwardApprovalPolicy` 写主机的策略路由；草稿记 `PendingBlankSession.approvalPolicy` |
-| 重命名 | **只远端** | 已物化镜像走 `renameRemoteFor`，插件空白草稿经 `#renameUnstartedBlank` 先物化远端并挂载，原生草稿经 `renameNativeDraftFor` → `#renameNativeDraft` 先物化再改名；三者都只在远端接受标题后由重放的 `session/title` 更新投影，失败两侧都不写本地来源标题 |
+| 重命名 | **只远端** | 仅已物化镜像走 `renameRemoteFor`，只在远端接受标题后由重放的 `session/title` 更新投影，失败两侧都不写本地来源标题；空白插件与非镜像草稿遵循 DSH 原生规则，不提供重命名，不写入标题 |
 | 归档 | **远端先** | `remote/archive.ts` → `archiveRemoteFor` 先请求远端归档，成功后才 `#deleteShadow`；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机 `updateQueue`；`createMirrorInbox` 的 mutator 全答否，读远端后刷新 |
 | Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`；`RemoteForgePanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
@@ -285,7 +285,7 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 
 **（一）草稿的旋钮记在 `PendingBlankSession`，不追加进草稿日志。** 权限预设、审批策略、模型选择在草稿上都没有远端对象可写，但物化会复用草稿的这份本地日志：`#ensureMirrorOnce` 对一个仍存活的草稿经 `#teardownStalled` 交给 `#reattachExisting`，后者只在现有 Session 上重放快照后缀，既有事件不移除。若把权限或模型事件追加进草稿日志，它们会留在成为镜像的日志里，并在挂载时被 `#transcriptBeyondRecord` 当成水位线以上、本机也无法解释的远端内容，把重放地板抬到快照游标，丢失其间的远端事件（§3.2 的 latch 风险、§4.5 的伪造风险都由此放大）。
 
-现行规则：`setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 把值记在 `PendingBlankSession.permissionPreset` / `approvalPolicy` 并返回 `'draft'`；`selectForBlank` 记 `selection`。`#materializeBlankOnce` 在远端会话创建成功后、第一条提示转发之前依次调用 `#applyDraftSelection`、`#applyDraftPermission`，两项都 await，失败如实报告；标题不走这条交接：改名先物化并挂载，再由远端接受标题，成功与拒绝都不改本地草稿日志。单选与空白物化只在次数上做一次，已转发同一选择时不重发。草稿要交接预设、审批或连接/创建能力缺失时，`#checkDraftCapabilities` 在创建远端会话之前以 `outdatedAgent` 拒绝，避免留下无可展示对话的远端会话。适配器仅在 `'not-mirror'` 时回落原装方法。
+现行规则：`setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 把值记在 `PendingBlankSession.permissionPreset` / `approvalPolicy` 并返回 `'draft'`；`selectForBlank` 记 `selection`。`#materializeBlankOnce` 在远端会话创建成功后、第一条提示转发之前依次调用 `#applyDraftSelection`、`#applyDraftPermission`，两项都 await，失败如实报告；标题不走这条交接：空白草稿不提供重命名，既不为标题写草稿日志，也不为改名创建远端会话；远端标题在正常对话后由重放得出。单选与空白物化只在次数上做一次，已转发同一选择时不重发。草稿要交接预设或审批及其连接/创建能力缺失时，在创建远端会话之前以 `outdatedAgent` 拒绝，避免留下无可展示对话的远端会话。适配器仅在 `'not-mirror'` 时回落原装方法。
 
 **（二）已连接才读宿主机 pending，否则回落已重放投影。** `pendingQueues(runtime)` 先问主机相位；不是 `connected` 就答 `undefined`，把读者交给 `queuedInput(runtime.session)` 的 `inbox` 投影。`runtime.pending` 是上一次主机答复，无时间戳可证明它现在仍准，已排空的队列不能继续当当前输入；断连时的重放是主机确实写进日志的事实。代价被接受：主机已接受但还没写进日志的条目在连接恢复前不可见。实现不保存 `runtime.pendingAt` 一类快照时间。
 

@@ -279,8 +279,6 @@ export interface ArchivePort {
   archiveSupport(hostId: string): ArchiveSupport
   /** Rename the remote Session behind one local mirror. */
   renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }>
-  /** Rename a native mirrored-workspace draft remotely, or answer undefined for an ordinary local Session. */
-  renameNativeDraftFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }> | undefined
 }
 
 /**

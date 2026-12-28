@@ -129,7 +129,7 @@
 
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
-- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前；失败由 `#handOverDraftStep` 具名上报。草稿标题不走这条转发：改名先物化远端会话并挂载同一个镜像，再由远端直接接受标题；原草稿日志不出现本地标题（[sessions.md](sessions.md#重命名只写远端读回重放)）。
+- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前；失败由 `#handOverDraftStep` 具名上报。标题不走这条转发：空白草稿不提供重命名，既不为标题写草稿日志，也不为改名创建远端会话（[sessions.md](sessions.md#重命名只写远端读回重放)）。
 - **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`；主机的规范化回执落地时更新它，若期间已有重放的 `model/selection` 则保留重放的事实，迟到的确认不能覆盖它。
 
 被拒的选择**不会**被记下来：主机明确没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed`（子会话的具体原因用 `error.subagentModelUnavailable` 或 `error.subagentModelSelectionUnavailable`）回到点它的那个人。`subagent/model-unconfirmed` 不同：它可能已经生效，不能恢复旧选择并假装仍然有效；`selectionFor` 返回无选择、清除 `pendingSelection`，界面选择器也清除旧模型并显示 `error.subagentModelUnconfirmed`。只有后来重放的主机事实或另一次确认选择能解除不确定；本地从不把它写成 `model/selection`。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
@@ -544,7 +544,7 @@ DSH 的本地 `sessionTitle` 服务是真实存在的进程内写者：它的自
 | 缺口 | 单元层（`test/node/`） | 这一层证明什么 | 用户可见的那一半 |
 |---|---|---|---|
 | 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **已覆盖**：`session-continuation` 在真主机、真 UI 里让第一轮以 `STREAM_CLOSED` 失败，真实点击输入框的 **继续生成** 后，远端日志出现空内容 `retry` 消息，脚本化模型端点收到带着原始提示的第二次主请求，`WP-CONTINUED-42` 显示在镜像转写里。它证明 DSH 0.3.0-rc.2 的续写链路，不证明真实大模型的语义连贯性 |
-| 二 标题 | `mirror-continuation.test.ts` 的 `replays a remote title as the only title writer, without pinning locally`；`title-service-real.test.ts` 在真实安装的 `SessionTitleService` 与 Session 上验证镜像入口早退、普通本地会话对照及写入边界；`native-draft-title.test.ts` 验证原生草稿改名先物化与首次提示复用 | 重放只保留远端标题（含 fallback 原来源）且本机不 pin；真实标题服务对镜像不写标题也不调用 provider，普通本地会话仍自动起标题；原生草稿在远端改名、原日志无标题并复用同一镜像 | 客户端当前空白镜像行的远端标题展示由客户端测试覆盖；真实主机的隔离验收结果另行记录，不用夹具结果替代 |
+| 二 标题 | `mirror-continuation.test.ts` 的 `replays a remote title as the only title writer, without pinning locally`；`title-service-real.test.ts` 在真实安装的 `SessionTitleService` 与 Session 上验证镜像入口早退、普通本地会话对照及写入边界 | 重放只保留远端标题（含 fallback 原来源）且本机不 pin；真实标题服务对镜像不写标题也不调用 provider，普通本地会话仍自动起标题 | 空白行遵循 DSH 原生文案与入口，不添加插件按钮或标题替换；由 DSH 原生行为与已物化改名回归约束 |
 | 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`、`mirror-selection.test.ts`、`mirror-forwarding.test.ts` 的子代理模型选择用例 | 选择经正确入口转发、采用规范化回执、本地不写、提示体不重复携带 provider/model；未确认清除旧展示且不上报虚假成功 | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；子代理选择器与未确认在真实界面的表现仍无场景，见 `acceptance.md` |
 | 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
 | 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |

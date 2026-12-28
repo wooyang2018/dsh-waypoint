@@ -21,8 +21,9 @@ import {
  * nothing about the reported bug, which is that the local projection changed and
  * the remote Session did not.
  *
- * The draft case goes through `startBlankSession`, because a draft has no remote
- * Session to rename until the first prompt materializes one.
+ * DSH does not offer Rename on a blank draft. The draft cases below prove that
+ * neither the public controller path nor the mirror service creates a remote or
+ * writes a title just because someone calls rename with a draft id.
  */
 
 /** Every `session/title` event a local Session's log holds, in order. */
@@ -148,7 +149,7 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('materializes a draft for rename first and leaves its local log without a title', async () => {
+  it('does not rename a plugin blank draft through DSH or the mirror service, and leaves no local title', async () => {
     const f = await mounted()
     try {
       const localWorkspaceId = f.service.localWorkspaceIds()[0]
@@ -156,16 +157,17 @@ describe('mirrored Session rename', () => {
       const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
       const blankSession = f.sessions.get(blank.localSessionId)
       assert.ok(blankSession !== undefined)
-      const accepted = await f.controller.rename({ sessionId: blank.localSessionId, title: '  Draft name  ' })
-
-      assert.equal(f.remoteCreates.length, 1)
-      const remoteId = f.prompts[0]?.sessionId ?? 'session-local-blank-1'
-      assert.deepEqual(f.renames, [{ hostId: 'host-test', sessionId: remoteId, title: '  Draft name  ' }])
-      assert.equal(accepted.title, 'Draft name', 'the title returned is the one the host accepted')
-      assert.equal(f.calls.length, 0, 'the local controller never writes a title')
-      assert.equal(f.pinnedTitles.length, 0, 'the local title service never pins a draft')
-      assert.deepEqual(titleEvents(blankSession), [], 'the draft local log has no local title')
-      assert.equal(f.service.mirrorFor(blank.localSessionId)?.remoteSessionId, remoteId)
+      await assert.rejects(f.controller.rename({ sessionId: blank.localSessionId, title: 'Draft name' }), /not a remote mirror/u)
+      await assert.rejects(f.service.renameRemoteFor(blank.localSessionId, 'Remote draft'), /not a remote mirror/u)
+      await assert.rejects(f.controller.rename({ sessionId: blank.localSessionId, title: ' \n\t ' }), (error: unknown) => {
+        assert.equal((error as { code?: unknown }).code, 'session/title-invalid')
+        return true
+      })
+      assert.equal(f.calls.length, 0, 'no local title writer runs for a pending mirror draft')
+      assert.deepEqual(titleEvents(blankSession), [], 'the pending draft never takes a title')
+      assert.deepEqual(f.remoteCreates, [], 'no remote Session was created for any route')
+      assert.deepEqual(f.renames, [], 'no remote title was sent')
+      assert.equal(f.service.mirrorFor(blank.localSessionId)?.remoteSessionId, '', 'draft remains unmaterialized')
     } finally {
       f.restore()
       await f.service.dispose()
@@ -173,7 +175,7 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('a refusal after draft materialization returns no local title and keeps the known remote for retry', async () => {
+  it('refuses to rename a pending draft even once createSession has an in-flight remote id', async () => {
     const f = await mounted()
     try {
       const localWorkspaceId = f.service.localWorkspaceIds()[0]
@@ -181,24 +183,27 @@ describe('mirrored Session rename', () => {
       const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
       const blankSession = f.sessions.get(blank.localSessionId)
       assert.ok(blankSession !== undefined)
-      f.setFailRename(new Error('remote refused the title'))
-      await assert.rejects(
-        f.controller.rename({ sessionId: blank.localSessionId, title: 'Draft name' }),
-        /remote refused the title/u,
-      )
+      const lazy = f.liveAgents.get(blank.localSessionId) as unknown as { send(message: unknown): void }
+      let release = (): void => {}
+      let entered = (): void => {}
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const inCreate = new Promise<void>(resolve => { entered = resolve })
+      f.gateCreateSession(gate, entered)
+      lazy.send({ id: 'first-message', role: 'user', content: [{ type: 'text', text: 'first prompt' }] })
+      await inCreate
       assert.equal(f.remoteCreates.length, 1)
-      assert.equal(f.calls.length, 0, 'no local fallback on a remote refusal')
-      assert.deepEqual(titleEvents(blankSession), [])
-      const remoteId = f.remoteCreates.length === 1 ? f.service.mirrorFor(blank.localSessionId)?.remoteSessionId : undefined
-      assert.ok(remoteId !== undefined && remoteId !== '')
-      f.setFailRename(undefined)
-      const accepted = await f.controller.rename({ sessionId: blank.localSessionId, title: 'Second try' })
-      assert.equal(accepted.title, 'Second try')
-      assert.equal(f.remoteCreates.length, 1, 'retry renames the known remote Session, never creates another')
-      assert.deepEqual(f.renames, [{ hostId: 'host-test', sessionId: remoteId, title: 'Second try' }],
-        'the retry forwards the new title to the same known remote Session')
-      assert.deepEqual(titleEvents(blankSession), [])
+      await assert.rejects(f.controller.rename({ sessionId: blank.localSessionId, title: 'Racing name' }), /not a remote mirror/u)
+      await assert.rejects(f.service.renameRemoteFor(blank.localSessionId, 'Racing name'), /not a remote mirror/u)
+      assert.deepEqual(f.renames, [], 'no title forwarded during draft materialization')
+      assert.equal(f.calls.length, 0, 'stock local rename is intercepted for a pending mirror draft')
+      release()
+      await until(() => f.prompts.length === 1, 'the first prompt materializes and sends normally')
+      assert.equal(f.remoteCreates.length, 1)
+      assert.equal(f.prompts[0]?.sessionId, f.service.mirrorFor(blank.localSessionId)?.remoteSessionId)
+      assert.deepEqual(f.renames, [])
+      assert.deepEqual(titleEvents(blankSession), [], 'the draft remains without a local title')
     } finally {
+      f.releaseCreateSession()
       f.restore()
       await f.service.dispose()
       await f.ctx.fiber.dispose()
@@ -332,34 +337,6 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('refuses before creating anything when the agent cannot rename a pending draft', async () => {
-    const f = await mounted()
-    try {
-      const localWorkspaceId = f.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId !== undefined)
-      const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
-      const blankSession = f.sessions.get(blank.localSessionId)
-      assert.ok(blankSession !== undefined)
-      f.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.rename'))
-      await assert.rejects(
-        f.controller.rename({ sessionId: blank.localSessionId, title: 'Draft name' }),
-        (error: unknown) => {
-          assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
-          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.agentOutdated')
-          return true
-        },
-      )
-      assert.deepEqual(f.remoteCreates, [], 'no remote Session was created')
-      assert.deepEqual(f.renames, [])
-      assert.deepEqual(titleEvents(blankSession), [], 'the draft does not take a local title')
-      assert.equal(f.calls.length, 0)
-    } finally {
-      f.restore()
-      await f.service.dispose()
-      await f.ctx.fiber.dispose()
-    }
-  })
-
   it('shows the remote title a rebuilt mirror seeds from', async () => {
     // Removal and re-add rebuild the projection from a snapshot, which is the
     // path the reported bug travelled: the local rename was not in the remote
@@ -394,85 +371,6 @@ describe('mirrored Session rename', () => {
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
-    }
-  })
-
-  it('reuses the remote Session and owner from rename when the first prompt is sent', async () => {
-    const f = await mounted()
-    try {
-      const localWorkspaceId = f.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId !== undefined)
-      const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
-      const lazy = f.liveAgents.get(blank.localSessionId) as unknown as {
-        send(message: unknown, target?: unknown, wakeup?: boolean): void
-      }
-      const accepted = await f.controller.rename({ sessionId: blank.localSessionId, title: '  Draft name  ' })
-      assert.equal(accepted.title, 'Draft name')
-      assert.equal(f.remoteCreates.length, 1)
-      const remoteId = f.service.mirrorFor(blank.localSessionId)?.remoteSessionId
-      assert.ok(remoteId !== undefined && remoteId !== '')
-      const blankSession = f.sessions.get(blank.localSessionId)
-      assert.ok(blankSession !== undefined)
-      assert.deepEqual(titleEvents(blankSession), [], 'rename writes the remote title, never the draft local log')
-      assert.equal(f.pinnedTitles.length, 0)
-
-      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'hello' }] }, undefined, true)
-      await until(() => f.prompts.length > 0, 'the first prompt to be forwarded')
-
-      // Same remote Session created during rename: the first prompt does not
-      // materialize a second one or hand over a local title again.
-      assert.equal(f.prompts[0]?.sessionId, remoteId)
-      assert.equal(f.remoteCreates.length, 1)
-      assert.deepEqual(f.renames, [{ hostId: 'host-test', sessionId: remoteId, title: '  Draft name  ' }])
-      assert.equal(f.order.filter(item => item.startsWith('rename:')).length, 1)
-      assert.equal(f.order.at(-1), `prompt:${remoteId}`)
-      assert.equal(f.calls.length, 0, 'no local title controller call')
-      assert.deepEqual(titleEvents(blankSession), [])
-      assert.ok(f.service.titleOwnedSession(blankSession as unknown as import('@deepseek-ai/dsh-session').Session), 'the mount is owned by the mirror before and after prompt')
-    } finally {
-      f.restore()
-      await f.service.dispose()
-      await f.ctx.fiber.dispose()
-    }
-  })
-
-  it('coalesces a rename and first prompt arriving during draft materialization', async () => {
-    const f = await mounted()
-    try {
-      const localWorkspaceId = f.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId !== undefined)
-      const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
-      const lazy = f.liveAgents.get(blank.localSessionId) as unknown as {
-        send(message: unknown, target?: unknown, wakeup?: boolean): void
-      }
-      let release = (): void => {}
-      const gate = new Promise<void>(resolve => { release = resolve })
-      let entered = false
-      f.gateCreateSession(gate, () => { entered = true })
-      const renamed = f.controller.rename({ sessionId: blank.localSessionId, title: 'Race title' })
-      await until(() => entered, 'rename to enter remote creation')
-      lazy.send({ id: 'message-race', role: 'user', content: [{ type: 'text', text: 'after rename' }] }, undefined, true)
-      await Promise.resolve()
-      assert.deepEqual(f.remoteCreates, [{ workspaceId: 'remote-workspace' }])
-      release()
-      const accepted = await renamed
-      assert.equal(accepted.title, 'Race title')
-      await until(() => f.prompts.length === 1, 'the first prompt through the same mirror')
-      const remoteId = f.service.mirrorFor(blank.localSessionId)?.remoteSessionId
-      assert.ok(remoteId !== undefined && remoteId !== '')
-      assert.equal(f.remoteCreates.length, 1, 'the prompt joined rename materialization rather than creating another remote')
-      assert.deepEqual(f.renames, [{ hostId: 'host-test', sessionId: remoteId, title: 'Race title' }])
-      assert.equal(f.prompts[0]?.sessionId, remoteId)
-      assert.ok(f.order.indexOf(`rename:${remoteId}`) < f.order.indexOf(`prompt:${remoteId}`), 'the title is written before prompt')
-      const local = f.sessions.get(blank.localSessionId)
-      assert.ok(local !== undefined)
-      assert.deepEqual(titleEvents(local), [], 'no local title write in the draft or mirror log')
-      assert.equal(f.calls.length, 0)
-    } finally {
-      f.releaseCreateSession()
-      f.restore()
-      await f.service.dispose()
-      await f.ctx.fiber.dispose()
     }
   })
 })

@@ -91,31 +91,13 @@ export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & 
     rename: async (request: RenameRequest): Promise<RenameValue> => {
       const localSessionId = String(request.sessionId)
       const target = mirrors.mirrorFor(localSessionId)
-      // A native draft of a mirrored workspace is not addressable through
-      // `mirrorFor`, which other adapters use for already-owned mirrors. It has
-      // its own remote-first branch; an unrelated local Session still goes to
-      // the stock method unchanged.
-      if (target === undefined) {
-        // A local Session only qualifies as a native draft when it has a
-        // canonical mirrored anchor and no remote association. An empty title
-        // is refused before even asking the ownership classifier, so ordinary
-        // Sessions keep exactly the stock method and its error.
-        if (normalizeSessionTitle(request.title, Number.MAX_SAFE_INTEGER) !== '') {
-          const title = assertForwardableTitle(request.title, localSessionId)
-          const native = mirrors.renameNativeDraftFor(localSessionId, title)
-          if (native !== undefined) return native
-        }
-        return originalRename(request)
-      }
-      // Nothing is written locally before this point. The title service refuses
-      // an unusable title itself, and letting that refusal happen over the wire
-      // would mean paying a round trip to learn what this machine already knows.
-      const title = assertForwardableTitle(request.title, localSessionId)
-      // Remote first, and the only write. For a pending draft the service
-      // creates and mounts its remote Session through the shared materialization
-      // promise before forwarding this title. A refusal leaves the local draft
-      // (or mounted mirror) under its old name.
-      return mirrors.renameRemoteFor(localSessionId, title)
+      // Ordinary Sessions and native drafts in mirrored workspaces keep DSH's own
+      // behavior: blank rows have no rename entry. A pending plugin draft is not a
+      // remote mirror; the service refuses direct title requests for it without
+      // writing locally or materializing a remote Session. A materialized mirror
+      // keeps remote-first behavior; validation never normalizes the title sent.
+      if (target === undefined) return originalRename(request)
+      return mirrors.renameRemoteFor(localSessionId, assertForwardableTitle(request.title, localSessionId))
     },
   }, name => {
     ctx.logger.warn('dsh-waypoint: sessionController.%s is not patchable; renames stay local', name)
