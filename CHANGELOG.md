@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Real browser acceptance covers continuable subagent continuation and Stop.** The
+  `subagent-continuation-ui` scenario stages a mirrored parent with one completed
+  turn and a real continuable child on the isolated host, opens that child from the
+  native Session panel activity list (the isolated profile now installs DSH's own
+  subagent UI plugin), sends a browser-authored
+  continuation, and clicks the native Stop control. Remote durable logs prove the
+  child received the marker and started a new turn while the parent did not receive
+  it and was not interrupted (a completed child-lifecycle notification turn is
+  allowed); the scripted model endpoint proves the held child request was cancelled.
 - **Workspaces and all their Sessions live in a top-level Settings card.** A single **Workspaces** card
   below Hosts groups workspaces by host; clicking a workspace row expands every Session it accounts
   for, with active Sessions normal and remote-archived ones gray and tagged **Archived**. Active rows
@@ -13,6 +22,10 @@
 
 ### Changed
 
+- **Acceptance host health probes negotiate protocol 2.** `host.wait-connected` and
+  `host.connect` now send the protocol version both ends accept and require a healthy
+  payload with `protocolVersion: 2`; the previous protocol-1 probe could keep polling
+  after the real host was already connected.
 - **Forwarded subagent activations are kept until they can be released.** The host no
   longer evicts a running DSH activation handle when its 256-receipt table is full:
   only terminal receipts are evicted, and when no terminal receipt is left a new start

@@ -27,7 +27,7 @@
 | 24 | ~~镜像子代理的模型选择被各入口统一拒绝~~ | — | **已关闭**：协议 `subagent.model-selection` 与专用子会话路由，经宿主 `subagents.selectModelByUser` 及持久化确认；四入口共享转发、采用规范化回执，未确认不清空为成功、不伪写本地。真实 native3 的仅宿主机支持/模型选择界面仍按下方缺口或覆盖率处理 | 路由/能力契约与四入口正例，`subagent/model-unconfirmed` 单测；证据见 `mirror-forwarding.test.ts` 与 `forwarded-control.test.ts` | — |
 | 25 | ~~真实主机上「256 个仍在运行的激活不被淘汰、满载时在创建前拒绝」尚未实测~~ | — | **已关闭**：独立 native3 实跑证明 256 个真实子代理的模型响应结束而真实工具执行仍在运行，回执全为 `running`；第 257 个在创建前因 `RECEIPT_LIMIT_REACHED` 拒绝，模型请求与 catalog 都不增加；释放最老的真实执行后新启动成功，最老终态回执被淘汰只留墓碑且不会释放其他运行句柄。探针覆盖的是明确的测试 profile 上界与父权限，不改插件和安装器默认值 | `packages/local-plugin/test-e2e/subagent-pressure.e2e.ts` 的满载、模型/catalog 不增、释放取消与墓碑断言；此前长模型连接方式不适用于该主机，不当作通过 | — |
 | 26 | ~~native3 的真实模型门控子代理分支尚未执行~~ | — | **已关闭**：无真实密钥默认经本机脚本端点与插件反向代理；提交 `e520e87` 的 native3 实跑通过：父会话完成一轮，fork 子会话含 `session/end-seed`，运行中停用专用 dispose 后 settled，取消传播到上游脚本响应。`SUBAGENT_START_E2E_MODEL=1`+`DEEPSEEK_API_KEY` 保留为可选真实供应商 smoke，未声称已跑 | 原生父轮次/fork seed/live dispose 实跑输出与 `subagent-start.e2e.ts` 断言 | — |
-| 27 | 镜像父会话里连续子代理的续写与中断仍无真实界面的自动验收 | 下文既有缺口「镜像会话里连续子会话的续写与中断（界面那一半）」；服务探针在 `test-e2e/subagent-start.e2e.ts`，UI 驱动没有对应 verb | **等用户决定**：是否投入新增 UI 驱动能力并编写真实场景，或者只保留人工验收并接受它不算机器覆盖。脚本模型已可经反向代理驱动真实子会话轮次，不再需要真实模型凭据；native3 上的服务探针通过不代表界面入口通过 | 若决定自动化：场景从真实侧栏打开连续子代理，发送一条消息并断言远端收件箱收到且子会话开始新轮次，再点停止断言只有子会话本轮结束、父会话未结束；若决定只做人工验收：按缺口清单由用户实际点验并记录结论，待办关闭时明确它仍是人工覆盖 | — |
+| 27 | ~~镜像父会话里连续子代理的续写与中断仍无真实界面的自动验收~~ | — | **已关闭**：真实 native3 的 `subagent-continuation-ui` 场景通过（109 项检查，0 失败）。公开主机 API 仅预置镜像父会话、一轮已完成父轮次与真实 continuable 子会话；真实浏览器从原生会话面板打开子会话并确认历史加载，输入并发送续写消息，远端持久日志证明子收到标记并开始新轮次、父未收到该标记；浏览器点原生 Stop 后只有子本轮以 `aborted` 结束，父轮次全部为 `completed`，脚本模型端点的挂起请求被取消（`active: 0`、`aborted: 1`）。父会话的已完成生命周期通知轮次允许存在，但父未被中断 | `scripts/acceptance/scenarios/subagent-continuation-ui.scenario.json` 与 native3 实跑 `verdict=pass`；`session.remote-proof`、`model.local-scripted-requests` 与真实 UI 截图 | — |
 
 ## 验收覆盖的缺口
 
@@ -70,6 +70,7 @@
 | 点转写里的远端 dev-server 链接 | 已覆盖 | `link-forward-click`：真实点击那个 `target="_blank"` 锚点，`ui.popup` 观测到本机 `127.x.y.z:<port>/deep/path` 的窗口与 `WP-LINK-OK` 正文，随后 `state.view` 确认端口已发布；同一链接再点一次，地址与转发数都不变。Web 载体用占位窗口投递 |
 | 在镜像会话里提交会话反馈 | 已覆盖 | `session-feedback-ui`：经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交，等 portal 里的成功 toast，再以 `session.snapshot.types` 从远端的持久日志读到 `feedback/record` |
 | 真实主机上的子代理 `fork` 与运行中关闭（脚本模型经反向代理，无真实密钥） | 已覆盖（独立 e2e，非每 PR 套件） | `packages/local-plugin/test-e2e/subagent-start.e2e.ts`：真实父轮次，fork seed，停止运行中子会话 settled，取消传至上游脚本端点；默认脚本模式不再跳过 |
+| 镜像父会话里连续子代理的续写与中断（真实浏览器） | **已覆盖** | `subagent-continuation-ui`：公开主机 API 预置镜像父会话、已完成父轮次与真实 continuable 子会话；真实浏览器从原生会话面板打开子会话并确认历史加载，输入并发送续写消息，远端持久日志证明子收到标记并开始新轮次、父未收到该标记；浏览器点原生 Stop 后只有子本轮以 `aborted` 结束，父轮次全部为 `completed`，脚本模型端点的挂起请求被取消（`active: 0`、`aborted: 1`）。父会话的已完成生命周期通知轮次允许存在，但父未被中断 |
 | 镜像会话里点输入框的**继续生成**让远端续上 | **已覆盖** | `session-continuation`：远端 loopback 上的脚本化模型端点（`model.start-scripted`）让第一轮以 `STREAM_CLOSED` 结束；场景在真 UI 里等 **继续生成** 按钮出现并真实点击，远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到第二次主请求且两次都带着原始提示（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里 |
 | 模型真的调用 `remote_*` 工具并收到真实结果 | 已覆盖 | `agent-tools-model-tools`：本地脚本化模型链式调用 8 个非主机写工具，8 条真实结果成功回传且工作区新建可见；`agent-tools-host-approval`：模型调用 5 个主机写工具，审批卡逐一出现、允许后执行并核对状态。两条都不花真实模型调用 |
 | 主机写工具的审批卡挡住模型调用 | 已覆盖 | `agent-tools-host-approval`：`remote_host_auto_provision`、`remote_host_add`、`remote_host_connect`、`remote_host_restart`、`remote_host_provision` 每个都在模型 `tool_use` 后停在 `[data-approval-key]`，点「允许一次」才执行；不点卡就不会有工具结果 |
@@ -136,24 +137,6 @@
 第 3 步是关键：引用 chip 说明 preload 的桥答了话（桌面分支）；上传卡片说明它没答（浏览器分支）。
 
 `AGENTS.md` 里有两句关于这件事的话仍然成立：agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
-
-#### 镜像会话里连续子会话的续写与中断（界面那一半）
-
-**用户看到的行为**：对镜像父会话下的连续子会话发一条消息并中断它，消息到达远端子会话的收件箱、中断落在远端子会话的当前轮次。
-
-**为什么自动化不了**：服务层那一半已由单元用例钉住（`packages/local-plugin/test/node/mirror-forwarding.test.ts`：请求字段、图片字节、`file` 拒绝、宿主结果联合、旧 agent 与断连，以及子代理门面的专用路由、请求 id 与失败通知；`remote-agent/test/subagent-control.test.ts`：路由、父子核对、结果透传）。真实 SSH 链路的 `subagent-start.e2e.ts` 已在 native3 的一次性 rc.5 profile 经脚本模型走完父轮次、`fork` 与停止运行中子会话；此前 2026-12-27 的 31 PASS 是跳过模型分支的 plumbing 结果，不可当作这两项通过。脚本链路仍不说明**看得见那一半**：该探针直接调用 `RemoteHostsService`，不经过浏览器输入框；子会话的续写入口只在打开一个连续子会话后才出现，而现有 UI 驱动没有「在子会话转写里输入并等待远端子会话的新轮次」这个 verb。反馈对话框本身已由 `session-feedback-ui` 经真实 UI 覆盖；这里只剩连续子会话的界面。待办 #27 记录是否投入新增 UI 驱动与场景的决定。
-
-试过并失败的路径：
-
-| 尝试 | 结果 |
-|---|---|
-| 直接调服务方法 `subagents.prompt` 并断言远端调用 | 那是单元层；`mirror-forwarding.test.ts` 已覆盖，仍不证明子会话输入框把请求送到了那个方法 |
-| 用脚本模型生成父轮次与子会话再断言远端新轮次 | 目前只做成服务端 e2e（`subagent-start.e2e.ts`）；本机真实浏览器场景尚未接通脚本 provider 与连续子会话入口（[#27](#待办)） |
-
-**人工验收怎么做**：
-
-1. 打开一个已实体化的镜像会话，在转写里打开一个**连续**子会话，向它发送一条消息；确认它收到并开始新的一轮。
-2. 在该子会话运行时点停止/中断；确认远端子会话的当前轮次结束，而父会话不受影响。
 
 ## 这张表和别处的关系
 

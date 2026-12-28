@@ -510,6 +510,11 @@ export async function startHost(options) {
   // broken", the same misdiagnosis the line above exists to prevent. A scenario
   // that waits for a card then fails on a timeout that says nothing about why.
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-approval@${dshVersion}`], home)
+  // The native subagent activity switcher is its own client UI plugin. Without
+  // it a mirrored parent renders no child entry even when the child mirror is
+  // mounted, so a real-browser continuation scenario would wait forever for a
+  // control this throwaway profile never installed.
+  runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-subagent@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
   /** @type {import('../local-scripted-model.mjs').LocalScriptedModel | undefined} */

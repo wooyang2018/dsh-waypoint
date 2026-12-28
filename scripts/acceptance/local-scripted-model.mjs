@@ -374,6 +374,18 @@ export async function startLocalScriptedModel() {
       sentCalls = Math.max(sentCalls, state.toolCalls + 1)
       state.toolCalls += 1
       state.completed += 1
+      if (script.hold) {
+        const key = model + ':' + String(heldSeq)
+        heldSeq += 1
+        state.held += 1
+        held.set(key, { key, model, script, response, toolCalls: state.toolCalls, toolResults: state.toolResults })
+        begin(response)
+        writeEvent(response, 'message_start', { message: { usage: { input_tokens: 12, output_tokens: 0 } } })
+        writeEvent(response, 'content_block_start', { index: 0, content_block: { type: 'tool_use', id: pendingCall.toolId, name: pendingCall.toolName, input: {} } })
+        writeEvent(response, 'content_block_stop', { index: 0 })
+        held.get(key)?.response.flushHeaders?.()
+        return
+      }
       toolUse(response, pendingCall)
       return
     }

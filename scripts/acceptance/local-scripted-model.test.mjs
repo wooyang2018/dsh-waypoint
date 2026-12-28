@@ -239,3 +239,36 @@ test('a held stream closes as aborted when its provider connection is cut or res
     await endpoint.close()
   }
 })
+
+test('an armored held tool call streams before release and interrupted transport becomes aborted, never completed', async () => {
+  const endpoint = await startLocalScriptedModel()
+  try {
+    endpoint.arm({
+      anchor: 'WP-HELD-TOOL', title: 'title', reply: 'default',
+      toolCalls: [{ toolId: 'toolu_paused_first', toolName: 'subagent', toolInput: { prompt: 'fixture' } }],
+      requests: [{
+        model: 'acceptance-scripted-alt', anchor: 'CONTINUE-MARKER',
+        script: { hold: true, reply: 'final', toolCalls: [] },
+      }],
+    })
+    const ordinary = await post(endpoint.port, '/v1/messages', request())
+    assert.match(ordinary.body, /"name":"subagent"/u)
+    assert.match(ordinary.body, /"type":"input_json_delta"/u)
+    const held = post(endpoint.port, '/v1/messages', {
+      ...request([{ role: 'user', content: [{ type: 'text', text: 'CONTINUE-MARKER' }] }]),
+      model: 'acceptance-scripted-alt',
+    })
+    while (endpoint.requests().active !== 1) await new Promise(resolve => setImmediate(resolve))
+    const facts = endpoint.requests()
+    assert.equal(facts.byModel['acceptance-scripted-alt']?.held, 1)
+    assert.equal(facts.byModel['acceptance-scripted']?.completed, 1)
+    assert.equal(endpoint.abort('acceptance-scripted'), 0, 'abort must not hit another model turn')
+    assert.equal(endpoint.abort('acceptance-scripted-alt'), 1)
+    await Promise.allSettled([held])
+    assert.equal(endpoint.requests().active, 0)
+    assert.equal(endpoint.requests().byModel['acceptance-scripted-alt']?.completed, 0)
+    assert.equal(endpoint.requests().byModel['acceptance-scripted-alt']?.aborted, 1)
+  } finally {
+    await endpoint.close()
+  }
+})
