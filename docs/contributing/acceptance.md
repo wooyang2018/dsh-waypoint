@@ -173,6 +173,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-approval-card` | `ui` | 脚本化模型端点（`requires.localScriptedModel`，经本地代理，不花真实调用、不需要 `--allow-model`）第一轮返回 `bash` 的 `tool_use`，命令带 `sandbox_permissions: danger-full-access`，在 `/tmp/waypoint-approval` 一次性远端 home 上运行；先 `agent.info` 断言 `session.approval` 在能力清单里，再设 `ask`、等 `approval/asked`、在 `[data-approval-key]` 卡片上点最后一个按钮允许，断言 `approval/asked` 与 `approval/decided`、`approvalOutcome: allowed-once`、`bashCalls/bashResults: 1`、`bashErrors: 0`、`toolResultErrors: 0`，镜像转写显示 `WP-APPROVAL-DONE`。DSH 0.3 的 workspace-write 不再对工作区内写文件询问，所以脚本化命令必须是越沙箱的那一种；`mirrorRemote: false` 下审批流改为在镜像挂载时附着（见 [session-adapters.md](../internals/session-adapters.md) §7） |
 | `session-model-refused-ui` | `ui` | 走人的那条路：先取远端目录并用 `host.model-source` 把主机切到本地代理（目录换成本地注入的 `acceptance-local` provider），在旧目录行仍可选时从真实选择器点旧 provider/model；远端拒绝后 portal 里出现本地化的「远端没有采用这次模型选择」与 `mirror/model-selection-failed`，远端日志没有新的 `model/selection`。它是 `ui.text` 的 `includePortals` 真实用例之一（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补。场景跑在自己的 `/tmp/waypoint-model-refused-home2` 一次性 home 上，需要本机 `DEEPSEEK_API_KEY` 与 `ACCEPTANCE_LOCAL_MODEL_KEY`，本地宿主 profile 由 `requires.localModelConfig` 注入目录；不发起模型调用 |
 | `session-feedback-ui` | `ui` | 在镜像会话里经输入框的 `/` 菜单打开 **反馈**，在真实对话框里选择分类、填写详情并提交；portal 里的成功 toast 出现后，`session.snapshot.types` 从**远端**持久日志读到 `feedback/record`，所以消息确实写在了宿主机而不是本地投影。这条不需要判定检查 |
+| `subagent-continuation-ui` | `ui` | 仅用公开主机 API 预置一个真实镜像父会话及其一轮已完成父轮次，再预置一个真实 continuable 子会话（预置不算被测）。真实浏览器从原生会话面板的子代理活动入口打开该子会话，确认历史已加载，输入并发送续写消息；远端持久日志证明子收到标记并开始新轮次、父未收到该标记。浏览器点当前子的原生停止按钮，断言只有子本轮以中断结束、父的轮次全部为已完成（允许子生命周期通知带来的已完成轮次），且脚本模型端点的挂起请求被取消 |
 | `session-continuation` | `ui` | 镜像会话里点输入框的 **继续生成** 让远端续上：本机脚本化模型端点（经本地代理）让第一轮以 `STREAM_CLOSED` 失败并留下可续状态，真 UI 等按钮出现并点击；远端日志出现空内容 `retry` 消息（`promptCount` 仍为 1、`continuationCount` 为 1），脚本化端点收到带着原始提示的第二次主请求（`mainWithAnchor: 2`），`WP-CONTINUED-42` 显示在镜像转写里。不花真实模型调用，也不需要 `--allow-model` |
 | `bash-omitted-description` | `ui` | rc.4 的 Bash 工具在执行时允许省略 `description`：同一个本机脚本化模型端点（经本地代理）第一轮返回不含 `description` 的 `tool_use`（命令 `printf WP-BASH-OMITTED-OK`），远端日志的 `tool/call` 参数确实缺该字段、`tool/result` 成功且不是参数校验错误，第二轮根据工具结果回复 `WP-BASH-OMITTED-DONE`，镜像转写真实渲染该回复并留截图。不花真实模型调用，也不需要 `--allow-model` |
 
@@ -398,6 +399,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 | `command-attachments.e2e.ts` | 字节经真实 loopback 跳、走已发布的命令运行时 |
 | `session-fork.e2e.ts` | 由主机自己的 DSH 在要求的边界切出的 fork，以及 DSH 的拒绝码活着过线 |
 | `subagent-start.e2e.ts` | 一个会话转发的子 agent 在主机上真的存在、落在正确的目录，且 `dispose()` 关掉一个**已完成**的子 agent 是合法的释放 |
+| `subagent-pressure.e2e.ts` | 单独在一次性 native3 上验证 256 个真实运行子代理保有回执、创建前容量拒绝、运行释放与终态淘汰墓碑（不是每 PR 套件） |
 | `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` |
 | `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
 
@@ -428,7 +430,7 @@ SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
 
 `packages/local-plugin/test-e2e/subagent-start.e2e.ts` 是「转发子 agent」这条路上唯一对着真实主机跑的一端。单元测试在每条边界的某一侧打桩，而这个特性的失败模式恰好住在那里：一个哪里都不存在的子 agent，或者一个在这里但目录错的子 agent。这次运行把真实零件装配起来——`RemoteHostsService.startRemoteSubagent` → `RemoteAgentClient.startSubagent` → `POST /sessions/:id/subagents` → `RemoteAgentService.startSubagent` → `ctx.subagents.startActivation` → 子 agent 被 `GET /sessions` 列出——然后再走一遍那次 start 创建的句柄：`observeSubagent` 与 `disposeSubagent`。
 
-只有真实主机答得出的三个问题都在下面问到：装上的 agent 是否宣传 `subagent.start` 与 `subagent.control`；那台主机的 profile 是否装配了调用方点名的后端（尤其是 `fork`）；以及关掉一个**已完成**的子 agent 是否就是 `dispose()` 承诺的那种合法释放——而一次会话取消恰恰不是。
+只有真实主机答得出的三个问题都在下面问到：装上的 agent 是否宣传 `subagent.start`、`subagent.control` 与 `subagent.receipt-lifecycle`；那台主机的 profile 是否装配了调用方点名的后端（尤其是 `fork`）；以及关掉一个**已完成**的子 agent 是否就是 `dispose()` 承诺的那种合法释放——而一次会话取消恰恰不是。
 
 纯管道不需要模型调用：一个 `spawn` 子 agent 在它第一步跑之前就被创建了，而「没有已完成轮的 `fork`」能把「后端缺失」（`subagent/unknown-provider`）与「后端拒绝」（别的任何东西）分开。需要完成过父轮的用例——一个真的 `fork` 子 agent、关掉一个**正在跑**的——以 `SUBAGENT_START_E2E_MODEL=1` 加 `DEEPSEEK_API_KEY` 为条件，也就是「目标上花掉几次模型调用可以接受」的声明。
 
@@ -439,6 +441,17 @@ node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-targ
 SUBAGENT_START_E2E_MODEL=1 DEEPSEEK_API_KEY=… node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
 ```
 
+### 运行中回执、创建前容量拒绝与墓碑，端到端
+
+`packages/local-plugin/test-e2e/subagent-pressure.e2e.ts` 验证真实主机上保有 256 个仍在运行的激活时回执不淘汰、再启动在创建前拒绝、释放最老的真实执行后可再启动，以及替换成功后的终态淘汰和墓碑。它不属于每 PR 套件，也绝不是 `pnpm test` 的一部分。
+
+探针从正常的 `RemoteHostsService.connect/provision` 装这个 checkout 构建的 agent；只在一次性的 `/tmp/waypoint-pressure-*` profile 里，以测试自有的 `ProbeProvisioner` overlay 将上界调到 260，不改安装器默认值或插件 256。每个真实子代理拿到短脚本 bash 调用，模型 HTTP 响应已经完成而子代理的真实 `sleep` 仍阻塞。native3 没有 workspace-write 沙盒，测试先在一次性父会话经 `POST /commands/execute` 执行原生 `/permission danger-full-access`，只影响这个无文件改动的隔离测试父会话；DSH 创建子代理时会把父会话的明确权限投影给子代理。它不是生产推荐预设，也不回答子代理的审批或物化权限。
+
+```sh
+node --import tsx packages/local-plugin/test-e2e/subagent-pressure.e2e.ts <ssh-target>
+```
+
+不需要真实模型密钥，脚本模型流只经本插件反向代理与临时请求计数。若该机 npm 默认镜像确实返回截断元数据，可带 `WP_PRESSURE_NPM_SOURCE=public` 仅对探针的一次插件安装换测试 npm 源和独立缓存。这个开关只经由测试自己的 SSH wrapper 替代本次编排里的 `npm` 调用，不写宿主用户的 npm 配置，不改变持久 DSH 的运行环境，也不会手装 DSH。安装仍由 `RemoteProvisioner` 走正常插件编排，不手装 DSH。成功输出包括满载专属拒绝 `RECEIPT_LIMIT_REACHED`、工具进程与 catalog 不增、释放使真实执行取消、重复释放墓碑不误伤别的运行句柄；结束时只清理该次探针的 PID、测试工具和执行根目录。
 ### 跨边界的命令附件，端到端
 
 `packages/local-plugin/test-e2e/command-attachments.e2e.ts` 是「带附件的命令」的验收运行。这个仓库里每个单元测试都在边界的某一侧打桩，而有趣的失败恰好藏在那里，所以这个脚本把两边都装配成真的，并让字节过一跳真实的 loopback HTTP：已发布的 `CommandRuntime`、已发布的 `FileUploads` 暂存表与 `LocalAttachmentStore`、真实的 `installRemoteCatalog` adapter、真实的 `RemoteAgentClient`，以及真实的 `POST /commands/execute` handler。

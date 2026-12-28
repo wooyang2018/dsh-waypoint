@@ -394,6 +394,9 @@ export const LOCAL_SCRIPTED_PROVIDER_ID = 'acceptance-scripted'
 /** Model id the driver adds for a local scripted-model run. */
 export const LOCAL_SCRIPTED_MODEL_ID = 'acceptance-scripted'
 
+/** A second valid model id used for child or post-switch scripted turns. */
+export const LOCAL_SCRIPTED_SECOND_MODEL_ID = 'acceptance-scripted-alt'
+
 /** Environment variable naming the placeholder key for the local scripted provider. */
 export const LOCAL_SCRIPTED_KEY_ENV = 'ACCEPTANCE_SCRIPTED_MODEL_KEY'
 
@@ -414,7 +417,7 @@ export function localScriptedProvider(port) {
       apiKeyEnv: LOCAL_SCRIPTED_KEY_ENV,
       api: 'anthropic-messages',
       baseURL: `http://127.0.0.1:${String(port)}`,
-      models: [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }],
+      models: [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }, { id: LOCAL_SCRIPTED_SECOND_MODEL_ID, name: 'Acceptance Scripted Alt' }],
     },
   }
 }
@@ -517,6 +520,11 @@ export async function startHost(options) {
     }
     runCli(launch, ['plugin', '--profile', 'web', 'add', `${bundle}@${dshVersion}`], home)
   }
+  // The native subagent activity switcher is its own client UI plugin. Without
+  // it a mirrored parent renders no child entry even when the child mirror is
+  // mounted, so a real-browser continuation scenario would wait forever for a
+  // control this throwaway profile never installed.
+  runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-subagent@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
   if ((options.officialBundles ?? []).length > 0) {

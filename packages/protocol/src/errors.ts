@@ -168,6 +168,16 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'subagent/invalid-time-zone',
   /**
+   * The child's model choice may have landed, but DSH could not confirm the
+   * child's durable log. Reload that child before retrying or assuming the old
+   * choice still applies.
+   */
+  'subagent/model-unconfirmed',
+  /** The child cannot select a model, or the selected model is unavailable. */
+  'subagent/model-unavailable',
+  /** The child is closing or its persistence cannot accept a pick now. */
+  'subagent/model-selection-unavailable',
+  /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
    */
@@ -287,6 +297,8 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
       return 403
     case 'request/invalid':
     case 'session/model-unavailable':
+    case 'subagent/model-unavailable':
+    case 'subagent/model-selection-unavailable':
     case 'session/title-invalid':
     case 'working-directory/invalid':
     case 'git/rejected':
@@ -323,6 +335,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/refused':
     case 'subagent/not-resumable':
     case 'subagent/delivery-unavailable':
+    case 'subagent/model-unconfirmed':
     case 'changes/unavailable':
     case 'terminal/unavailable':
     case 'terminal/limit-reached':

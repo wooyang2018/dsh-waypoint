@@ -110,6 +110,12 @@ export const UI_TEXT_KEYS = [
   'error.mirrorTimelineDraft',
   'error.mirrorOpenInAppRemotePath',
   'error.mirrorForkFailed',
+  'error.subagentReleaseUnconfirmed',
+  'error.subagentModelUnconfirmed',
+  'error.subagentModelUnavailable',
+  'error.subagentModelSelectionUnavailable',
+  'error.mirrorSubagentInterruptFailed',
+  'error.mirrorSubagentContinuationEmpty',
   'error.agentVersionMismatch',
   'error.agentStartTimeout',
   'error.agentInstallFailed',
@@ -176,6 +182,10 @@ export const ERROR_CODE_KEYS = {
   // The local installation has no attachment store, so the fallback still names
   // the attachment service rather than "unsupported operation".
   'mirror/attachments-unavailable': 'error.mirrorAttachmentServiceUnavailable',
+  'subagent/release-unconfirmed': 'error.subagentReleaseUnconfirmed',
+  'subagent/model-unconfirmed': 'error.subagentModelUnconfirmed',
+  'subagent/model-unavailable': 'error.subagentModelUnavailable',
+  'subagent/model-selection-unavailable': 'error.subagentModelSelectionUnavailable',
   'directory/unreadable': 'error.directoryUnreadable',
   'workspace/not-a-directory': 'error.workspaceNotADirectory',
   'workspace/directory-unwritable': 'error.workspaceDirectoryUnwritable',

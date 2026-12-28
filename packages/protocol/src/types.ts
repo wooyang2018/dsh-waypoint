@@ -86,6 +86,16 @@ export type AgentCapability =
    */
   | 'subagent.control'
   /**
+   * The agent keeps forwarded activations without evicting a running one.
+   *
+   * A host with only `subagent.control` keeps a bounded handle table with
+   * oldest-first eviction, including handles whose run has not settled. Such a
+   * host cannot promise that a handle it returned is still releaseable later, so
+   * a client that starts forwarded subagents requires this capability and
+   * reports an older agent as outdated instead of inheriting silent loss.
+   */
+  | 'subagent.receipt-lifecycle'
+  /**
    * The agent's `POST /sessions/:id/subagents` admits `file` prompt parts.
    *
    * Its own name rather than part of `subagent.start`, because the two answer
@@ -130,6 +140,12 @@ export type AgentCapability =
    * `subagents` service can interrupt a child.
    */
   | 'subagent.interrupt'
+  /**
+   * The agent serves `POST /sessions/:id/subagents/:childId/model`, recording a
+   * user-selected model on the durable child. Advertised separately because a
+   * runtime can prompt a child without exposing the user-authority model pick.
+   */
+  | 'subagent.model-selection'
   /**
    * The agent serves `/sessions/:id/message-feedback`, writing per-message
    * feedback into the remote Session log.
@@ -1106,6 +1122,18 @@ export interface SubagentPromptReceipt {
 /** Uniform acknowledgement that one interrupt request was admitted. */
 export interface SubagentInterruptReceipt {
   readonly accepted: true
+}
+
+/** A host-normalized model choice confirmed by the owning process. */
+export interface SelectedModel {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/** Receipt for a model pick, carrying the host's normalized choice. */
+export interface SelectedModelResult {
+  readonly selected: SelectedModel
 }
 
 /** Feedback category ids; durable log vocabulary shared with DSH. */

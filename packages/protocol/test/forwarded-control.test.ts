@@ -20,14 +20,17 @@ import {
   isRemoteSessionFeedbackResult,
   isSubagentInterruptReceipt,
   isSubagentPromptReceipt,
+  isSelectedModelResult,
   matchAgentRoute,
   sessionFeedbackPath,
   sessionMessageFeedbackDeletePath,
   sessionMessageFeedbackPath,
   sessionSubagentInterruptPath,
+  sessionSubagentModelPath,
   sessionSubagentPromptPath,
+  sessionModelPath,
 } from '../src/index.ts'
-import { httpStatusForCode } from '../src/errors.ts'
+import { httpStatusForCode, isRetryableCode } from '../src/errors.ts'
 
 /** One per-message feedback item, as the host answers. */
 const item = {
@@ -50,7 +53,13 @@ describe('forwarded control routes', () => {
       sessionId: 'session-1',
       childId: 'child-1',
     })
+    assert.deepEqual(matchAgentRoute(sessionSubagentModelPath('session-1', 'child-1')), {
+      kind: 'session-subagent-model',
+      sessionId: 'session-1',
+      childId: 'child-1',
+    })
     assert.equal(matchAgentRoute(`${sessionSubagentPromptPath('session-1', 'child-1')}/extra`), undefined)
+    assert.equal(matchAgentRoute(`${sessionSubagentModelPath('session-1', 'child-1')}/extra`), undefined)
   })
 
   it('matches the three feedback routes', () => {
@@ -81,6 +90,11 @@ describe('forwarded control error statuses', () => {
     assert.equal(httpStatusForCode('subagent/unauthorized'), 403)
     assert.equal(httpStatusForCode('subagent/attachment-invalid'), 400)
     assert.equal(httpStatusForCode('subagent/invalid-time-zone'), 400)
+    assert.equal(httpStatusForCode('subagent/model-unconfirmed'), 409)
+    assert.equal(httpStatusForCode('subagent/model-unavailable'), 400)
+    assert.equal(httpStatusForCode('subagent/model-selection-unavailable'), 400)
+    assert.equal(isRetryableCode('subagent/model-unconfirmed'), false)
+    assert.equal(isRetryableCode('subagent/model-selection-unavailable'), false)
   })
 })
 
@@ -90,6 +104,16 @@ describe('forwarded control guards', () => {
     assert.equal(isSubagentPromptReceipt({ messageId: '' }), false)
     assert.equal(isSubagentPromptReceipt({}), false)
     assert.equal(isSubagentPromptReceipt('m1'), false)
+  })
+
+  it('accepts only a non-empty normalized model choice as a selection receipt', () => {
+    assert.equal(isSelectedModelResult({ selected: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } }), true)
+    for (const wrong of [
+      null, {}, [], { selected: null }, { selected: { provider: '', model: 'm1' } },
+      { selected: { provider: 'p1', model: '' } }, { selected: { provider: 'p1' } },
+      { selected: { provider: 'p1', model: 'm1', reasoningEffort: '' } },
+      { selected: { provider: 'p1', model: 'm1', reasoningEffort: 7 } }, { selected: { provider: 7, model: 'm1' } },
+    ]) assert.equal(isSelectedModelResult(wrong), false, JSON.stringify(wrong))
   })
 
   it('accepts only accepted:true for an interrupt', () => {
@@ -161,10 +185,12 @@ describe('forwarded control client', () => {
       req.on('end', () => {
         const body = chunks.length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString('utf8'))
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-        seen.push({ path: url.pathname, body })
+        seen.push({ path: url.pathname, body, ...req.headers['x-test-signal'] === '1' ? { signal: req.signal } : {} })
         const answers: Record<string, unknown> = {
           [sessionSubagentPromptPath('s1', 'c1')]: { messageId: 'm1' },
           [sessionSubagentInterruptPath('s1', 'c1')]: { accepted: true },
+          [sessionSubagentModelPath('s1', 'c1')]: { selected: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } },
+          [sessionModelPath('s1')]: { selected: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } },
           [sessionMessageFeedbackPath('s1')]: { ok: true, value: item },
           [sessionMessageFeedbackDeletePath('s1')]: { ok: true, value: { absent: true } },
           [sessionFeedbackPath('s1')]: { ok: true, value: { recorded: true } },
@@ -205,6 +231,34 @@ describe('forwarded control client', () => {
     const receipt = await client().promptSubagent('s1', 'c1', request, controller.signal)
     assert.deepEqual(receipt, { messageId: 'm1' })
     assert.deepEqual(seen.at(-1), { path: sessionSubagentPromptPath('s1', 'c1'), body: request })
+  })
+
+  it('applies a child model pick whole and returns the host-normalized selection', async () => {
+    const controller = new AbortController()
+    const request = { provider: 'p1', model: 'm1', reasoningEffort: 'high' }
+    const receipt = await client().selectSubagentModel('s1', 'c1', request, controller.signal)
+    assert.deepEqual(receipt, { selected: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } })
+    assert.equal(seen.at(-1)?.path, sessionSubagentModelPath('s1', 'c1'))
+    assert.deepEqual(seen.at(-1)?.body, request)
+    assert.deepEqual(await client().selectModel('s1', request), receipt)
+    assert.equal(seen.at(-1)?.path, sessionModelPath('s1'))
+  })
+
+  it('rejects a child-model success without a normalized selection', async () => {
+    const probe = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, data: { selected: { provider: '', model: 'm1' } },
+        protocolVersion: PROTOCOL_VERSION, serverTime: new Date().toISOString() }))
+    })
+    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve))
+    try {
+      await assert.rejects(new RemoteAgentClient({ baseUrl: `http://127.0.0.1:${(probe.address() as AddressInfo).port}`, token })
+        .selectSubagentModel('s1', 'c1', { provider: 'p1', model: 'm1' }), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'request/invalid')
+        return true
+      })
+    } finally { await new Promise<void>(resolve => probe.close(() => resolve())) }
   })
 
   it('interrupts a subagent with an empty body', async () => {

@@ -20,6 +20,7 @@ import {
   sessionSubagentDisposePath,
   sessionSubagentPromptPath,
   sessionSubagentInterruptPath,
+  sessionSubagentModelPath,
   sessionMessageFeedbackPath,
   sessionMessageFeedbackDeletePath,
   sessionFeedbackPath,
@@ -125,6 +126,7 @@ import type {
   StartSubagentRequest,
   StartSubagentResult,
   SubagentInterruptReceipt,
+  SelectedModelResult,
   SubagentObservation,
   SubagentPromptReceipt,
   SubagentPromptRequest,
@@ -229,6 +231,7 @@ import {
   isSubagentObservation,
   isSubagentPromptReceipt,
   isSubagentInterruptReceipt,
+  isSelectedModelResult,
   isRemoteMessageFeedbackPutResult,
   isRemoteMessageFeedbackDeleteResult,
   isRemoteSessionFeedbackResult,
@@ -519,11 +522,20 @@ export class RemoteAgentClient {
   }
 
   /** Select the model and reasoning effort for one remote session. */
-  async selectModel(sessionId: string, request: SelectModelRequest): Promise<void> {
-    await this.#request(sessionModelPath(sessionId), isAcceptedResult, {
+  async selectModel(sessionId: string, request: SelectModelRequest, signal?: AbortSignal): Promise<SelectedModelResult> {
+    const result = await this.#request(sessionModelPath(sessionId), (value): value is SelectedModelResult | AcceptedResult =>
+      isSelectedModelResult(value) || isAcceptedResult(value), {
       method: 'POST',
       body: request,
+      ...signal === undefined ? {} : { signal },
     })
+    // An older host answered only `{accepted:true}` after it persisted the
+    // requested choice. Keep that release interoperable; a current host's
+    // receipt carries the normalized choice and is returned unchanged.
+    return isSelectedModelResult(result)
+      ? result
+      : { selected: { provider: request.provider, model: request.model,
+          ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort } } }
   }
 
   /**
@@ -656,8 +668,10 @@ export class RemoteAgentClient {
    * Close one forwarded child's activation on the host.
    *
    * This is `activation.dispose()` on the process that owns it — release the run
-   * and its slot — not a cancel of the child Session's current turn. Idempotent:
-   * closing an activation that already finished releases nothing and succeeds.
+   * and its slot — not a cancel of the child Session's current turn. Idempotent
+   * for a finished activation whose handle the host still remembers or has
+   * proven terminal. A host that holds no handle and no terminal proof answers
+   * `subagent/unknown-child`: the release cannot be confirmed.
    *
    * @param sessionId - remote Session that owns the child.
    * @param childId - the child Session id the start answered with.
@@ -706,6 +720,32 @@ export class RemoteAgentClient {
     return this.#request(sessionSubagentInterruptPath(sessionId, childId), isSubagentInterruptReceipt, {
       method: 'POST',
       body: {},
+    })
+  }
+
+  /**
+   * Apply a user-selected model to a durable child on the host that owns it.
+   *
+   * The returned choice is the host's normalized value after DSH confirmed the
+   * child's persistence barrier; callers display that value rather than echoing
+   * their request. `subagent/model-unconfirmed` is never a safe retry signal.
+   *
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id.
+   * @param request - provider, model, and optional reasoning effort.
+   * @param signal - caller cancellation for this selection call.
+   * @returns the normalized model choice the host recorded.
+   */
+  selectSubagentModel(
+    sessionId: string,
+    childId: string,
+    request: SelectModelRequest,
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult> {
+    return this.#request(sessionSubagentModelPath(sessionId, childId), isSelectedModelResult, {
+      method: 'POST',
+      body: request,
+      ...signal === undefined ? {} : { signal },
     })
   }
 

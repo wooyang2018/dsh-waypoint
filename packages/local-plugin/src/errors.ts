@@ -80,6 +80,16 @@ export type LocalErrorCode =
    * about one that never could.
    */
   | 'subagent/receipt-lost'
+  /**
+   * A forwarded activation's handle is gone and the host could not prove it had
+   * already ended. Repeating `dispose` is not a confirmed release: the child may
+   * still be running on the host, and only the host can tell.
+   */
+  | 'subagent/release-unconfirmed'
+  /** The child model pick may have applied, but DSH could not confirm its durable outcome. */
+  | 'subagent/model-unconfirmed'
+  | 'subagent/model-unavailable'
+  | 'subagent/model-selection-unavailable'
   | 'directory/unreadable'
   | 'workspace-file/not-found'
   | 'workspace-file/not-regular-file'

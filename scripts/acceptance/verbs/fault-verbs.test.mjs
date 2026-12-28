@@ -18,7 +18,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { restartRemoteScript } from './fault-verbs.mjs'
+import { remoteHealthScript, restartRemoteScript } from './fault-verbs.mjs'
+
+test('the live health probe negotiates the protocol this client and agent speak', () => {
+  const script = remoteHealthScript('/tmp/waypoint-health-home')
+  assert.match(script, /request\.add_header\("x-dsh-waypoint-protocol", "2"\)/u)
+  assert.doesNotMatch(script, /request\.add_header\("x-dsh-waypoint-protocol", "1"\)/u)
+  assert.match(script, /body\.get\("ok"\) is True and body\.get\("protocolVersion"\) == 2/u)
+  assert.match(script, /AJ="\/tmp\/waypoint-health-home\/waypoint-agent\/agent\.json"/u)
+})
 
 test('the duplicate scan compares against the home this script actually sets', () => {
   const script = restartRemoteScript(undefined)

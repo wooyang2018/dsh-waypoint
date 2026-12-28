@@ -170,7 +170,7 @@
 
 `service.ts` 里最长的决策方法（如 `#mountRuntime`、`#sendPrompt`、`#poll`、`#syncHost`）长在做一串决策，而不是抓住很多状态。它们主要调用兄弟方法与少量运行时字段，所以把每一步命名比把代码搬到别的文件更合适：搬走会需要同一串兄弟方法与共享的运行时状态。
 
-文件中的具名步骤包括 `#settleColdRemote`（一次冷远端轮询意味着什么）、`#enterAgentScope`（注册 façade 与回收陈旧注册）、`#mirrorSubagentDag`（把子代理按父挂载到不动点）。模型选择只走 `installSelection` 一条路，提示不携带选择，「远端不认这个选型」直接变成报给用户的失败（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)）。
+文件中的具名步骤包括 `#settleColdRemote`（一次冷远端轮询意味着什么）、`#enterAgentScope`（注册 façade 与回收陈旧注册）、`#mirrorSubagentDag`（按远端父链自顶向下，一次拓扑收敛全部子代理）。模型选择只走 `installSelection` 一条路，提示不携带选择，「远端不认这个选型」直接变成报给用户的失败（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)）。
 
 ### 8.2 导航：七段横幅
 

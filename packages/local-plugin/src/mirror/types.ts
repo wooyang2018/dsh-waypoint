@@ -322,6 +322,18 @@ export interface MirrorRuntime {
    * runtime. Losing it costs one round trip, never a wrong transcript.
    */
   pendingSelection?: MirrorModelSelection
+  /**
+   * Set when the host said a model pick may have applied but could not confirm
+   * its durable outcome. The previous replayed model is not known to be current
+   * any more, so reads report no choice until a replay or a later confirmed pick
+   * replaces this state. It is never a log fact and never claims the old model
+   * is still in effect.
+   */
+  selectionUnconfirmed?: boolean
+  /** Monotonic attempt number; only the newest forward may settle pending state. */
+  selectionGeneration?: number
+  /** Bumped by a replayed model event, so a late acknowledgement cannot override replay. */
+  selectionEpoch?: number
 
   // --- Card de-duplication across the local and remote answer paths. ---
   /**

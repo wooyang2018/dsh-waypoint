@@ -253,6 +253,7 @@ describe('installed merge commit path', () => {
       },
     }
     const sent: { provider: string; model: string }[] = []
+    let receipt: { selected: { provider: string; model: string; reasoningEffort?: string } } | undefined
     const api = {
       sessionMirror: async () => ({ hostId: 'h1', hostLabel: 'native1', remoteSessionId: 'r1' }),
       modelCatalog: async () => {
@@ -268,10 +269,10 @@ describe('installed merge commit path', () => {
           })
         }
         sent.push({ provider: input.provider, model: input.model })
-        return { accepted: true as const }
+        return receipt ?? { selected: { provider: input.provider, model: input.model } }
       },
     }
-    return { ctx, api, store, committed, sent, resolver }
+    return { ctx, api, store, committed, sent, resolver, setReceipt(value: typeof receipt) { receipt = value } }
   }
 
   /**
@@ -345,6 +346,43 @@ describe('installed merge commit path', () => {
     }, 'the directory must record the pick so the trigger can render it')
     assert.equal(h.committed.length, 0,
       'a remote pick must not reach the Host selectModel, which cannot resolve it')
+  })
+
+  it('displays the host-normalized choice instead of echoing the requested effort', async () => {
+    const h = harness()
+    h.setReceipt({ selected: { provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: 'low' } })
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
+    const wrapped = h.resolver.directoryFor() as unknown as {
+      select: (selection: { provider: string; model: string; reasoningEffort?: string }) => Promise<{ ok: boolean }>
+    }
+    await settle(() => offersRemote(h), 'the remote group is published')
+    const result = await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: 'high' })
+    assert.equal(result.ok, true)
+    assert.deepEqual(h.store.getSnapshot().current, {
+      provider: 'remote:deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: 'low',
+    }, 'the selector shows the host normalized receipt, not its own request')
+  })
+
+  it('clears the old model on an unconfirmed child pick and reports its dedicated sentence', async () => {
+    const h = harness()
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
+    const wrapped = h.resolver.directoryFor() as unknown as {
+      select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean; error?: { message: string } }>
+    }
+    await settle(() => offersRemote(h), 'the remote group is published')
+    await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro' })
+    assert.equal(h.store.getSnapshot().current?.model, 'deepseek-v4-pro')
+    h.setReceipt(undefined)
+    // Refusal switch is the Host API's dedicated error shape.
+    h.api.setSessionModel = async () => {
+      throw new RemoteUiError('subagent/model-unconfirmed', 'may have landed', {}, { key: 'error.subagentModelUnconfirmed' })
+    }
+    const refused = await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-flash' })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error?.message, 'error.subagentModelUnconfirmed',
+      'the picker does not claim the choice failed cleanly or use the generic refusal sentence')
+    assert.equal(h.store.getSnapshot().current, null,
+      'a choice that may have landed must not leave the old model shown as current')
   })
 
   it('keeps offering the remote group after a local pick replaces the snapshot', async () => {
@@ -657,7 +695,9 @@ describe('the directory object handed back to the picker', () => {
     const api = {
       sessionMirror: async () => ({ hostId: 'h1', hostLabel: 'native1', remoteSessionId: 'r1' }),
       modelCatalog: async () => catalog(),
-      setSessionModel: async () => ({ accepted: true as const }),
+      setSessionModel: async (input: { provider: string; model: string }) => ({
+        selected: { provider: input.provider, model: input.model },
+      }),
     }
     installModelCatalogMerge(ctx as never, api as never, t)
 

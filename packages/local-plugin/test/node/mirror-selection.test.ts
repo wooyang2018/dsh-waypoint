@@ -50,7 +50,7 @@ describe('installing a model selection', () => {
       const localWorkspaceId = test.service.localWorkspaceIds()[0]
       assert.ok(localWorkspaceId !== undefined)
       const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
-      assert.equal(await test.service.installSelection(blank.localSessionId, SELECTION), true)
+      assert.deepEqual(await test.service.installSelection(blank.localSessionId, SELECTION), { selected: SELECTION })
       assert.deepEqual(test.selections, [], 'a draft has no remote Session to change')
       const lazy = test.liveAgents.get(blank.localSessionId) as unknown as { session: unknown }
       assert.ok(lazy !== undefined)
@@ -63,7 +63,7 @@ describe('installing a model selection', () => {
 
   it('forwards exactly one pick on a materialized mirror, with no local copy', async () => {
     await withMounted(async test => {
-      assert.equal(await test.service.installSelection(test.record.localSessionId, SELECTION), true)
+      assert.deepEqual(await test.service.installSelection(test.record.localSessionId, SELECTION), { selected: SELECTION })
       // The remote hears it once, and it hears it as a pick rather than as a
       // field on the next prompt: `model/selection` is the host's event to write.
       assert.deepEqual(test.selections, [{
@@ -80,6 +80,14 @@ describe('installing a model selection', () => {
         provider: SELECTION.provider,
         model: SELECTION.model,
       })
+    })
+  })
+
+  it('shows the host-normalized choice rather than echoing the request', async () => {
+    await withMounted(async test => {
+      test.setSelectModelAnswer(() => ({ selected: { provider: 'canonical', model: 'small' } }))
+      assert.deepEqual(await test.service.installSelection(test.record.localSessionId, { provider: 'chosen', model: 'large', reasoningEffort: 'high' }), { selected: { provider: 'canonical', model: 'small' } })
+      assert.deepEqual(test.service.forwardedSelection(test.record.localSessionId), { provider: 'canonical', model: 'small' })
     })
   })
 

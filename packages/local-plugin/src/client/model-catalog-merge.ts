@@ -36,7 +36,7 @@ import { RemoteUiError, type HostsApi } from './api.ts'
 import { formatUiText, localizedError } from './errors.ts'
 import type { Translate } from './locale.ts'
 import type { MirrorTarget } from '../host-api/contract.ts'
-import type { ModelCatalogResult, RemoteModel } from '@dsh-waypoint/protocol'
+import type { ModelCatalogResult, RemoteModel, SelectedModelResult } from '@dsh-waypoint/protocol'
 
 /** Prefix that keeps remote provider ids out of the Host's provider namespace. */
 export const REMOTE_PROVIDER_PREFIX = 'remote:'
@@ -439,6 +439,8 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
           catalogError = failure
         }
         const groups = catalog === null ? [] : remoteGroups(catalog)
+        const unconfirmed = target.selectionUnconfirmed === true
+        if (unconfirmed) remoteCurrent.delete(id)
         const remembered = remoteCurrent.get(id) ?? null
         // Remember which host this Session's rows came from, so a pick can be
         // installed through the right mirror.
@@ -460,7 +462,7 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
         // Candidates, most specific first. Each is named so the comment above can
         // be read against one line instead of seven `??` operators; `null` means
         // "this source has no opinion", which is also how the chain skipped it.
-        const candidates = [
+        const candidates = unconfirmed ? [] : [
           pickStillOffered(remembered, groups),
           catalog === null ? remembered : null,
           pickStillOffered(next.current, groups),
@@ -480,7 +482,9 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
         // provider>` beside `groups: []` and `routable: false`, and every consumer
         // compares the advertised default against the groups. A *remembered* remote
         // pick is the exception above, and it arrives through `intended`.
-        const withChoice = intended !== null && intended !== next.current
+        const withChoice = unconfirmed
+          ? { ...next, current: null }
+          : intended !== null && intended !== next.current
           ? { ...next, current: intended }
           : intended === null && next.groups.length === 0 && next.current !== null
             ? { ...next, current: null }
@@ -496,7 +500,9 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
         const settled: DirectoryState = {
           ...withChoice,
           routable: routableOf(withChoice.current, withChoice.groups),
-          error: catalog === null
+          error: unconfirmed
+            ? t('error.subagentModelUnconfirmed')
+            : catalog === null
             ? localizedError(t, catalogError, t('error.agentUnavailable'))
             : withChoice.error,
         }
@@ -509,6 +515,7 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
           sameGroups(settled.groups, current.groups)
           && settled.current === current.current
           && settled.routable === current.routable
+          && settled.error === current.error
         ) return
         directory.store.set(settled)
       })()
@@ -563,8 +570,13 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
             // pick here would install a selection the remote cannot route.
             return { ok: false }
           }
+          // A merge that started before this pick must not publish the old
+          // projection after the pick settles. The receipt and the uncertainty
+          // below are newer facts than any catalog read already in flight.
+          mergeGeneration.set(id, (mergeGeneration.get(id) ?? 0) + 1)
+          let receipt: SelectedModelResult
           try {
-            await api.setSessionModel({
+            receipt = await api.setSessionModel({
               localSessionId: id,
               // The remote resolves `provider/model` against its own catalog, so it
               // must receive the id its catalog reported, not the local alias.
@@ -581,6 +593,11 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
             const text = error instanceof RemoteUiError && error.ui !== undefined
               ? formatUiText(t, error.ui)
               : t('error.modelSelectionFailed')
+            if (error instanceof RemoteUiError && error.code === 'subagent/model-unconfirmed') {
+              remoteCurrent.delete(id)
+              const snapshot = directory.store.getSnapshot()
+              directory.store.set({ ...snapshot, current: null, routable: null, error: text })
+            }
             return {
               ok: false,
               error: { code: 'mirror/model-selection-failed', message: text },
@@ -590,12 +607,18 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
           // selector derives its trigger label by matching `current` against the
           // offered rows, so forwarding the choice without recording it leaves the
           // trigger reading "select a model" after a successful pick.
+          // The host normalizes the choice (for example, dropping an effort the
+          // model does not offer). Display that answer, never an echo of the
+          // unnormalized request. The same receipt contract serves top-level and
+          // mirrored-child picks.
           const decided: NonNullable<DirectoryState['current']> = {
-            provider: selection.provider,
-            model: selection.model,
-            ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+            provider: remoteProviderId(receipt.selected.provider),
+            model: receipt.selected.model,
+            ...receipt.selected.reasoningEffort === undefined ? {} : { reasoningEffort: receipt.selected.reasoningEffort },
           }
-          remoteCurrent.set(id, decided)
+          if (receipt.selected.reasoningEffort === undefined) {
+            remoteCurrent.set(id, { provider: decided.provider, model: decided.model })
+          } else remoteCurrent.set(id, decided)
           const snapshot = directory.store.getSnapshot()
           // A pick always names a listed row, so the flag is `true` by
           // construction — recomputed against the snapshot anyway, so the pair
@@ -604,6 +627,7 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
             ...snapshot,
             current: decided,
             routable: routableOf(decided, snapshot.groups),
+            error: null,
           })
           // Success means the host has already recorded the choice: the pick was
           // forwarded by the same operation that stored it, not deferred to a

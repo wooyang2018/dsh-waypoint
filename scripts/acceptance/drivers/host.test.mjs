@@ -58,5 +58,5 @@ test('the local scripted provider points at loopback and names a placeholder key
   assert.equal(profile.api, 'anthropic-messages')
   assert.equal(profile.apiKeyEnv, LOCAL_SCRIPTED_KEY_ENV)
   assert.equal(profile.baseURL, 'http://127.0.0.1:28123')
-  assert.deepEqual(profile.models, [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }])
+  assert.deepEqual(profile.models, [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }, { id: 'acceptance-scripted-alt', name: 'Acceptance Scripted Alt' }])
 })

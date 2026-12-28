@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
+import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot, REMOTE_EVENT_TIME, type Summary } from '../support/mirror-fixture.ts'
 
 async function mounted(children = false) {
   const test = harness()
@@ -265,6 +265,121 @@ describe('mirror lookup', () => {
 
 
 describe('mirror subagent sessions', () => {
+  it('classifies by origin only and ignores a workspace attributed to a child', async () => {
+    const test = harness()
+    // Upstream bootstrap can leave a child in workspace.sessionIds. That must
+    // not make it a top-level mirror, and its anchor still comes from the parent.
+    test.setRemote([
+      parent,
+      { ...child, workspaceId: 'remote-workspace' },
+      { ...grandchild, workspaceId: 'remote-workspace' },
+    ])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', descriptorSnapshot())
+    test.setSnapshot('child-1-1', descriptorSnapshot())
+    try {
+      await test.service.sync()
+      const records = Object.values((await test.state()).sessions)
+      assert.equal(records.length, 3)
+      const parentRecord = records.find(record => record.remoteSessionId === 'session-parent')
+      const childRecord = records.find(record => record.remoteSessionId === 'child-1')
+      const grandchildRecord = records.find(record => record.remoteSessionId === 'child-1-1')
+      assert.ok(parentRecord !== undefined)
+      assert.ok(childRecord !== undefined)
+      assert.ok(grandchildRecord !== undefined)
+      assert.equal(childRecord.parentSessionId, parentRecord.localSessionId)
+      assert.equal(grandchildRecord.parentSessionId, childRecord.localSessionId)
+      assert.equal(test.sessions.get('child-1')?.header.origin, 'subagent')
+      assert.equal(test.sessions.get('child-1-1')?.header.parentSession, 'child-1')
+      assert.equal(test.attached.includes('child-1'), false)
+      assert.equal(test.attached.includes('child-1-1'), false)
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('converges a deep chain in one pass regardless of summary order', async () => {
+    const test = harness()
+    const depth = 12
+    const chain: Summary[] = []
+    for (let index = 0; index < depth; index += 1) {
+      chain.push({
+        sessionId: `depth-${index}`,
+        workspaceId: index === 0 ? 'remote-workspace' : null,
+        cwd: '/srv/project',
+        createdAt: `2026-10-25T10:00:${String(index).padStart(2, '0')}.000Z`,
+        live: true,
+        eventCount: 3,
+        ...index === 0 ? {} : { origin: 'subagent' as const, parentSession: `depth-${index - 1}` },
+      })
+    }
+    test.setRemote([...chain].reverse())
+    test.setSnapshot('depth-0', parentSnapshot(['depth-1']))
+    for (let index = 1; index < depth; index += 1) test.setSnapshot(`depth-${index}`, descriptorSnapshot())
+    try {
+      await test.service.sync()
+      const records = Object.values((await test.state()).sessions)
+      assert.equal(records.length, depth)
+      for (let index = 1; index < depth; index += 1) {
+        const parent = records.find(record => record.remoteSessionId === `depth-${index - 1}`)
+        assert.ok(parent !== undefined)
+        const local = test.sessions.get(`depth-${index}`)
+        assert.equal(local?.header.origin, 'subagent')
+        assert.equal(local?.header.parentSession, parent.localSessionId)
+      }
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('warns and leaves parent cycles and missing parents unmirrored without looping', async () => {
+    const test = harness()
+    test.setRemote([
+      parent,
+      { ...child, sessionId: 'cycle-a', parentSession: 'cycle-b' },
+      { ...child, sessionId: 'cycle-b', parentSession: 'cycle-a' },
+      { ...child, sessionId: 'orphan', parentSession: 'never-reported' },
+    ])
+    try {
+      await test.service.sync()
+      assert.equal(test.sessions.has('cycle-a'), false)
+      assert.equal(test.sessions.has('cycle-b'), false)
+      assert.equal(test.sessions.has('orphan'), false)
+      assert.ok(test.warnings.some(line => line.includes('cycle-a') && line.includes('cycle')))
+      assert.ok(test.warnings.some(line => line.includes('orphan') && line.includes('never-reported')))
+      // A malformed origin:subagent without a parent is warned, not attached anywhere.
+      test.setRemote([parent, { ...child, sessionId: 'no-parent', parentSession: undefined } as Summary])
+      await test.service.sync()
+      assert.equal(test.sessions.has('no-parent'), false)
+      assert.ok(test.warnings.some(line => line.includes('no-parent') && line.includes('no parent Session')))
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('prunes a subagent whose parent record is gone even when the remote still lists it', async () => {
+    const test = harness()
+    test.setRemote([parent, child])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', descriptorSnapshot())
+    try {
+      await test.service.sync()
+      assert.ok(test.sessions.has('child-1'))
+      // Remove only the parent from the remote catalog: the child is still listed
+      // (and still names the parent), but nothing anchors it locally.
+      test.setRemote([child])
+      await test.service.sync()
+      assert.equal(test.sessions.has('child-1'), false, 'orphaned child is pruned')
+      assert.equal(test.sessions.has('session-parent'), false, 'parent shadow is pruned as no longer reported')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
   it('mirrors remote subagent children under their local parent, including nested children', async () => {
     const test = harness()
     test.setRemote([parent, child, grandchild])
@@ -324,6 +439,93 @@ describe('mirror subagent sessions', () => {
       assert.equal(test.sessions.has('child-1'), false)
       // The parent mirror itself is never pruned by the subagent cleanup.
       assert.ok(records.some(record => record.remoteSessionId === 'session-parent'))
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('mirrors a workspace-attributed child on demand under its parent, ignoring workspace membership', async () => {
+    const test = harness()
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setRemote([parent])
+    test.setSnapshot('child-1', descriptorSnapshot())
+    try {
+      await test.service.sync()
+      const parentRecord = test.service.mirrorRecords().find(record => record.remoteSessionId === 'session-parent')
+      assert.ok(parentRecord !== undefined)
+      test.setRemote([parent, { ...child, workspaceId: 'remote-workspace' }])
+      const childLocal = await test.service.ensureRemoteSession('host-test', 'child-1')
+      assert.equal(childLocal, 'child-1')
+      const childRecord = test.service.mirrorRecords().find(record => record.remoteSessionId === 'child-1')
+      assert.ok(childRecord !== undefined)
+      assert.equal(childRecord.parentSessionId, parentRecord.localSessionId)
+      assert.equal(childRecord.anchor, parentRecord.anchor)
+      assert.equal(test.sessions.get('child-1')?.header.origin, 'subagent')
+      assert.equal(test.sessions.get('child-1')?.header.parentSession, parentRecord.localSessionId)
+      assert.equal(test.attached.includes('child-1'), false, 'never attached to a workspace row')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('replaces a shadow whose live header disagrees with its subagent record', async () => {
+    const test = harness()
+    test.setRemote([parent, child])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', descriptorSnapshot())
+    try {
+      await test.service.sync()
+      const original = test.sessions.get('child-1')
+      assert.ok(original !== undefined)
+      original.header.parentSession = 'some-unrelated-local-session'
+      await test.service.sync()
+      const repaired = test.sessions.get('child-1')
+      assert.ok(repaired !== undefined)
+      assert.notEqual(repaired, original, 'the mismatched shadow was deleted and seeded fresh')
+      assert.equal(repaired.header.origin, 'subagent')
+      const parentRecord = test.service.mirrorRecords().find(record => record.remoteSessionId === 'session-parent')
+      assert.equal(repaired.header.parentSession, parentRecord?.localSessionId)
+      // A third pass keeps the repaired session rather than rebuilding again.
+      await test.service.sync()
+      assert.equal(test.sessions.get('child-1'), repaired)
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('rebuilds a former top-level shadow as a subagent under its reported parent', async () => {
+    const test = harness()
+    const misplaced: Summary = { ...child, origin: undefined, parentSession: undefined, workspaceId: 'remote-workspace' }
+    test.setRemote([parent, misplaced])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', parentSnapshot([]))
+    try {
+      await test.service.sync()
+      const records = test.service.mirrorRecords()
+      const parentBefore = records.find(record => record.remoteSessionId === 'session-parent')
+      const formerTopLevel = records.find(record => record.remoteSessionId === 'child-1')
+      assert.ok(parentBefore !== undefined)
+      assert.ok(formerTopLevel !== undefined)
+      assert.equal(formerTopLevel.parentSessionId, undefined, 'built on demand or before the parent was reported')
+      assert.ok(test.sessions.get(formerTopLevel.localSessionId) !== undefined)
+      assert.equal(test.sessions.get(formerTopLevel.localSessionId)?.header.origin, undefined)
+
+      test.setRemote([parent, child])
+      test.setSnapshot('child-1', descriptorSnapshot())
+      await test.service.sync()
+      assert.equal(test.sessions.has(formerTopLevel.localSessionId), false, 'the old top-level shadow is removed')
+      const rebuilt = test.service.mirrorRecords().find(record => record.remoteSessionId === 'child-1')
+      assert.ok(rebuilt !== undefined)
+      assert.equal(rebuilt.parentSessionId, parentBefore.localSessionId)
+      assert.equal(rebuilt.localSessionId, 'child-1')
+      const session = test.sessions.get('child-1')
+      assert.ok(session !== undefined)
+      assert.equal(session.header.origin, 'subagent')
+      assert.equal(session.header.parentSession, parentBefore.localSessionId)
+      assert.equal(test.service.mirrorRecords().length, 2, 'the parent and its rebuilt child only')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

@@ -30,6 +30,7 @@ import type {
   SubagentObservation,
   SubagentPromptReceipt,
   SubagentPromptRequest,
+  SelectedModelResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
@@ -48,6 +49,7 @@ interface FixtureAgent {
   /** The registered Agent is a real one, so a test may drive it the way the Host does. */
   send(message: unknown, target?: unknown, wakeup?: boolean): void
   cancel(): void
+  steer(message: unknown): void
   running: boolean
 }
 
@@ -102,7 +104,7 @@ interface FakeSession {
 }
 
 /** One remote Session as the fake host lists it: the Host's own summary record. */
-type Summary = RemoteSessionSummary
+export type Summary = RemoteSessionSummary
 
 /**
  * What a case supplies for one snapshot, minus what the Host computes.
@@ -264,7 +266,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // Both stream bridges require their advertised capability; a fixture that
   // answered `false` would refuse every sync pass this suite depends on.
   'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
-  'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
+  'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control', 'subagent.receipt-lifecycle', 'subagent.model-selection',
   // The start route admits a forwarded file's bytes. A fixture without it would
   // make every start carrying a file answer "the host predates this route"
   // instead of reaching the fake admission — and a case that subtracts exactly
@@ -592,6 +594,10 @@ export function harness(
   const attachmentReads: Array<{ kind: string; ref: Record<string, unknown> }> = []
   /** Refuse every `selectModel` with this failure until it is cleared. */
   let failSelectModel: Error | undefined
+  let failSubagentSelectModel: Error | undefined
+  let selectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined
+  let subagentSelectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined
+  const subagentSelections: Array<{ hostId: string; sessionId: string; childId: string; selection: { provider: string; model: string; reasoningEffort?: string }; signal?: AbortSignal }> = []
   /** Catalog the fixture advertises; undefined serves a single-provider default. */
   let catalog: {
     default: { provider: string; model: string }
@@ -699,6 +705,10 @@ export function harness(
   let sessionFeedbackAnswer: RemoteSessionFeedbackResult | undefined
   /** When set, a forwarded subagent start fails with this error instead of a child. */
   let failSubagentStart: Error | undefined
+  let subagentStartGate: Promise<void> | undefined
+  let subagentStartEntered: (() => void) | undefined
+  /** Optional gate on one Session's snapshot, for cancellation during mirror creation. */
+  let snapshotGate: { sessionId: string; gate: Promise<void>; entered: () => void } | undefined
   /** When set, cancelling a remote Session fails, as DSH refuses an idle one. */
   let cancelFailure: Error | undefined
   /** Answer a start with a child the fake catalog never lists, as a lost listing would. */
@@ -1071,6 +1081,10 @@ export function harness(
       includePending = false,
     ): Promise<SessionSnapshot> => {
       if (failSnapshot !== undefined) throw failSnapshot
+      if (snapshotGate !== undefined && snapshotGate.sessionId === sessionId) {
+        snapshotGate.entered()
+        await snapshotGate.gate
+      }
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)
       snapshotCalls.push({ sessionId, limit, from })
@@ -1283,12 +1297,20 @@ export function harness(
       cancelled.push(sessionId)
       return { accepted: true }
     },
-    async selectModel(_host: string, sessionId: string, selection: unknown) {
+    async selectModel(_host: string, sessionId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
       if (failSelectModel !== undefined) throw failSelectModel
+      await Promise.resolve(); if (signal?.aborted === true) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
       selections.push(selection)
       // Interleaved with `prompt:` entries so a case can prove a draft's pick
       // reaches the host *before* the prompt that first uses it.
       order.push(`selection:${sessionId}`)
+      return selectModelAnswer?.(selection) ?? { selected: { ...selection } }
+    },
+    async selectRemoteSubagentModel(hostId: string, sessionId: string, childId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
+      subagentSelections.push({ hostId, sessionId, childId, selection, ...signal === undefined ? {} : { signal } })
+      await Promise.resolve(); if (signal?.aborted === true) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      if (failSubagentSelectModel !== undefined) throw failSubagentSelectModel
+      return subagentSelectModelAnswer?.(selection) ?? { selected: { ...selection } }
     },
     /** One generation continuation forwarded to the fake host. */
     async promptContinuation(hostId: string, sessionId: string, requestId?: string): Promise<AcceptedResult> {
@@ -1389,6 +1411,8 @@ export function harness(
      */
     async startRemoteSubagent(hostId: string, sessionId: string, request: StartSubagentRequest) {
       subagentStarts.push({ hostId, sessionId, request })
+      subagentStartEntered?.()
+      if (subagentStartGate !== undefined) await subagentStartGate
       if (failSubagentStart !== undefined) throw failSubagentStart
       if (startSubagentUnlisted) return { childId: 'session-subagent-unlisted', name: 'agent-1' }
       const childId = `session-subagent-${subagentStarts.length}`
@@ -1661,6 +1685,13 @@ export function harness(
   let failSessionGuard = false
   const sessionFactory = {
     async create(id: SessionId, meta: SessionHeaderMeta, seed?: readonly SessionEvent[]) {
+      // Make the returned append non-writable so title protection fails closed.
+      const guardCreation = (session: FakeSession): FakeSession => {
+        if (failSessionGuard) {
+          Object.defineProperty(session, 'append', { value: session.append, writable: false, configurable: false })
+        }
+        return session
+      }
       // The mirror hands a real `SessionEvent[]` (the folded remote log); this store
       // seeds from the wire shape instead. Both name the same fields, so the boundary
       // is where the two vocabularies meet and the cast is confined to this one line
@@ -1670,10 +1701,16 @@ export function harness(
         meta: meta as unknown as Record<string, unknown>,
         ...seed === undefined ? {} : { seed: seed as unknown as Snapshot['events'] },
       })
-      if (failSessionGuard) {
-        Object.defineProperty(created, 'append', { value: created.append, writable: false, configurable: false })
+      return {
+        session: guardCreation(created),
+        detach: () => {
+          sessions.delete(id)
+          // DSH's store removes the detached entry, so a same-id replacement
+          // is a fresh publication and can be announced again.
+          const published = announced.indexOf(id)
+          if (published >= 0) announced.splice(published, 1)
+        },
       }
-      return { session: created, detach: () => { sessions.delete(id) } }
     },
   }
 
@@ -1759,6 +1796,15 @@ export function harness(
     setFailSubagentObserve(value: Error | undefined) { failSubagentObserve = value },
     setFailSubagentDispose(value: Error | undefined) { failSubagentDispose = value },
     setSubagentUnknown(value: boolean) { subagentUnknown = value },
+    /** Answer one forwarded start only after the test releases this gate; `entered` fires once the host is inside it. */
+    setSubagentStartGate(gate: Promise<void> | undefined, entered?: () => void) {
+      subagentStartGate = gate
+      subagentStartEntered = entered
+    },
+    /** Hold one Session's snapshot open, with a callback once the mirror asks for it. */
+    setSnapshotGate(sessionId: string, gate: Promise<void>, entered: () => void) {
+      snapshotGate = { sessionId, gate, entered }
+    },
     setStartSubagentUnlisted(value: boolean) { startSubagentUnlisted = value },
     renames,
     order,
@@ -1772,6 +1818,8 @@ export function harness(
     releaseRename() { renameGate = undefined; renameEntered = undefined },
     setRenameResult(value: ((title: string) => string) | undefined) { renameResult = value },
     setRemote(next: Summary[]) { remote = next },
+    /** Current fake remote summaries, including children a forwarded start added. */
+    remoteSummaries(): readonly Summary[] { return remote },
     setFailPrompt(value: boolean) { failPrompt = value },
     /** Seed what the fake host reports as pending, or clear it with `undefined`. */
     setPending(sessionId: string, value: RemoteSessionPending | undefined) {
@@ -1786,6 +1834,10 @@ export function harness(
     setSnapshotFailure(value: Error | undefined) { failSnapshot = value },
     /** Refuse `selectModel` with this failure until it is cleared. */
     setFailSelectModel(value: Error | undefined) { failSelectModel = value },
+    setSelectModelAnswer(value: typeof selectModelAnswer) { selectModelAnswer = value },
+    setFailSubagentSelectModel(value: Error | undefined) { failSubagentSelectModel = value },
+    subagentSelections,
+    setSubagentSelectModelAnswer(value: ((selection: { provider: string; model: string; reasoningEffort?: string }) => SelectedModelResult) | undefined) { subagentSelectModelAnswer = value },
     setCatalog(value: typeof catalog) { catalog = value; catalogCalls = 0 },
     /** Report an empty catalog so the prompt path cannot pre-check. */
     disableCatalog() { catalogDisabled = true; catalog = undefined },

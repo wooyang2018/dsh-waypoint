@@ -244,6 +244,35 @@ export function stopRemoteGracefullyScript(remoteHome, args = {}) {
 }
 
 /**
+ * Build the remote shell/Python probe that asks the host's own agent `/health`
+ * using the protocol version this client and agent both accept.
+ *
+ * @param {string | undefined} remoteHome Absolute throwaway home, or undefined for the default.
+ * @returns {string} Shell script for `bash -s` on the remote host.
+ */
+export function remoteHealthScript(remoteHome) {
+  return [
+    'set +e',
+    'AJ="' + remoteHomeExpression(remoteHome) + '/waypoint-agent/agent.json"',
+    'if [ ! -f "$AJ" ]; then echo "ok=missing"; exit 0; fi',
+    'python3 - "$AJ" <<"PY"',
+    'import json, sys, urllib.request',
+    'try:',
+    '    state = json.load(open(sys.argv[1]))',
+    '    port, token = state["port"], state["token"]',
+    '    request = urllib.request.Request("http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/health" % port)',
+    '    request.add_header("authorization", "Bearer " + token)',
+    '    request.add_header("x-dsh-waypoint-protocol", "2")',
+    '    with urllib.request.urlopen(request, timeout=10) as answer:',
+    '        body = json.loads(answer.read().decode())',
+    '    print("ok=1" if body.get("ok") is True and body.get("protocolVersion") == 2 else "ok=wrong-shape")',
+    'except Exception as error:',
+    '    print("ok=%s" % type(error).__name__)',
+    'PY',
+  ].join('\n')
+}
+
+/**
  * Whether the host's own agent answers `GET /health` right now.
  *
  * The check is deliberately made **on the host**, not through the plugin: the
@@ -256,50 +285,14 @@ export function stopRemoteGracefullyScript(remoteHome, args = {}) {
  * @returns {Promise<boolean>} true when the agent answered a healthy payload.
  */
 async function remoteAgentAnswers(context) {
-  const script = [
-    'set +e',
-    // A run that declared no `remoteDshHome` still has one: the deployment's own
-    // default. Skipping the check in that case made every scenario without an
-    // explicit home compare nothing — which is exactly the shape of the false pass
-    // this helper exists to stop.
-    `AJ="${remoteHomeExpression(context.remoteHome)}/waypoint-agent/agent.json"`,
-    'if [ ! -f "$AJ" ]; then echo "no=missing"; exit 0; fi',
-    'python3 - "$AJ" <<"PY"',
-    'import json, sys, urllib.request',
-    'try:',
-    '    state = json.load(open(sys.argv[1]))',
-    'except Exception:',
-    '    print("no=unreadable")',
-    '    raise SystemExit(0)',
-    'port, token = state.get("port"), state.get("token")',
-    'if not isinstance(port, int) or not isinstance(token, str):',
-    '    print("no=missing-port")',
-    '    raise SystemExit(0)',
-    // A short timeout: this runs inside a poll loop, and a hung request would
-    // spend the whole budget on one sample.
-    'request = urllib.request.Request("http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/health" % port)',
-    'request.add_header("authorization", "Bearer " + token)',
-    // The route sits behind protocol negotiation, so a request without this header
-    // is refused 409 whatever the agent's health is. Leaving it out made every
-    // sample look like a dead host — the probe was reporting its own omission.
-    'request.add_header("x-dsh-waypoint-protocol", "1")',
-    'try:',
-    '    with urllib.request.urlopen(request, timeout=5) as answer:',
-    '        body = json.loads(answer.read().decode())',
-    '    print("ok=1" if body.get("ok") is True else "no=unhealthy")',
-    'except Exception as error:',
-    '    print("no=%s" % error)',
-    'PY',
-  ].join('\n')
+  const script = remoteHealthScript(context.remoteHome)
   try {
-    const output = await sshRun(context.destination, script, { timeoutMs: 30_000 })
-    return field(output, 'ok') === '1'
-  } catch {
-    // An SSH failure is "not answering", which is what the caller is polling for.
-    return false
-  }
+    const output = await sshRun(context.destination, script, { timeoutMs: 35_000 })
+    const ok = field(output, 'ok') === '1'
+    if (!ok) exact(context.checks, context.step + '.core.live-probe', 'the remote agent health answered this client protocol', false, field(output, 'ok'))
+    return ok
+  } catch { return false }
 }
-
 /**
  * Poll until the plugin says the host is reachable, and report how it got there.
  *

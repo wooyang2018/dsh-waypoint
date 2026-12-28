@@ -113,6 +113,66 @@ function toolCallsFrom(args, scratch) {
   return calls
 }
 
+/** Structural request rules for one scripted model arm. @param {unknown} raw @param {Record<string, unknown>} scratch */
+function requestRulesFrom(raw, scratch) {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) throw new Error('model.start-local-scripted requests must be a list')
+  return raw.map((item, index) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`requests[${String(index)}] must be an object`)
+    }
+    const rule = /** @type {Record<string, unknown>} */ (item)
+    if (rule.script === null || typeof rule.script !== 'object' || Array.isArray(rule.script)) {
+      throw new Error(`requests[${String(index)}].script must be an object`)
+    }
+    /** @type {Record<string, unknown>} */
+    const script = { ...rule.script }
+    if (Array.isArray(script.toolCalls)) script.toolCalls = toolCallsFrom({ toolCalls: script.toolCalls }, scratch)
+    if (script.models !== undefined) {
+      if (script.models === null || typeof script.models !== 'object' || Array.isArray(script.models)) {
+        throw new Error(`requests[${String(index)}].script.models must be an object`)
+      }
+      script.models = Object.fromEntries(Object.entries(script.models).map(([model, layer]) => {
+        if (layer === null || typeof layer !== 'object' || Array.isArray(layer)) {
+          throw new Error(`requests[${String(index)}].script.models.${model} must be an object`)
+        }
+        const normalized = { ...layer }
+        if (Array.isArray(normalized.toolCalls)) normalized.toolCalls = toolCallsFrom({ toolCalls: normalized.toolCalls }, scratch)
+        return [model, normalized]
+      }))
+    }
+    /** @type {string | undefined} */ let model
+    /** @type {string | undefined} */ let anchor
+    /** @type {number | undefined} */ let ordinal
+    /** @type {boolean | undefined} */ let afterToolResult
+    if (rule.model !== undefined) {
+      if (typeof rule.model !== 'string') throw new Error(`requests[${String(index)}].model must be a string`)
+      model = rule.model
+    }
+    if (rule.anchor !== undefined) {
+      if (typeof rule.anchor !== 'string') throw new Error(`requests[${String(index)}].anchor must be a string`)
+      anchor = rule.anchor
+    }
+    if (rule.request !== undefined) {
+      if (typeof rule.request !== 'number' || !Number.isInteger(rule.request) || rule.request < 1) {
+        throw new Error(`requests[${String(index)}].request must be a positive integer`)
+      }
+      ordinal = rule.request
+    }
+    if (rule.afterToolResult !== undefined) {
+      if (typeof rule.afterToolResult !== 'boolean') throw new Error(`requests[${String(index)}].afterToolResult must be a boolean`)
+      afterToolResult = rule.afterToolResult
+    }
+    return {
+      ...model === undefined ? {} : { model },
+      ...anchor === undefined ? {} : { anchor },
+      ...ordinal === undefined ? {} : { request: ordinal },
+      ...afterToolResult === undefined ? {} : { afterToolResult },
+      script,
+    }
+  })
+}
+
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const LOCAL_MODEL_VERBS = {
   /**
@@ -130,6 +190,9 @@ export const LOCAL_MODEL_VERBS = {
       toolCalls: toolCallsFrom(context.args, context.scratch),
       partial: String(context.args.partial ?? ''),
       warmup: context.args.warmup === true,
+      hold: context.args.hold === true,
+      models: argsModels(context.args.models, context.scratch),
+      requests: requestRulesFrom(context.args.requests, context.scratch),
     }
     endpoint.arm(config)
     const port = endpoint.port
@@ -164,4 +227,38 @@ export const LOCAL_MODEL_VERBS = {
     )
     return facts
   },
+
+  /** Finish held scripted model responses without cutting them as a cancellation. */
+  'model.local-scripted-release': async context => {
+    const endpoint = requireLocalModel(context)
+    const released = await endpoint.release()
+    exact(context.checks, `${context.step}.core.released`, 'the held scripted model responses were finished normally', released >= 0, `${String(released)} response(s)`)
+    return { released }
+  },
+
+  /** Close held model responses as a cancelled transport, never as a normal finish. */
+  'model.local-scripted-abort': async context => {
+    const endpoint = requireLocalModel(context)
+    const aborted = endpoint.abort(typeof context.args.model === 'string' ? context.args.model : undefined)
+    exact(context.checks, `${context.step}.core.aborted`, 'the held scripted model responses were closed without finishing', aborted >= 0, `${String(aborted)} response(s)`)
+    return { aborted }
+  },
+
+}
+
+/**
+ * Per-model script layers for the test provider. These use the same structural
+ * request rules and tool inputs as the sibling scripted fixture.
+ * @param {unknown} raw
+ * @param {Record<string, unknown>} scratch
+ */
+function argsModels(raw, scratch) {
+  if (raw === undefined) return {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('model.start-local-scripted models must be an object')
+  return Object.fromEntries(Object.entries(raw).map(([model, layer]) => {
+    if (layer === null || typeof layer !== 'object' || Array.isArray(layer)) throw new Error(`models.${model} must be an object`)
+    const copy = { ...layer }
+    if (Array.isArray(copy.toolCalls)) copy.toolCalls = toolCallsFrom({ toolCalls: copy.toolCalls }, scratch)
+    return [model, copy]
+  }))
 }

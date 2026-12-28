@@ -37,6 +37,15 @@ import { createServer } from 'node:http'
  * @property {readonly ScriptedToolCall[]} toolCalls Ordered tool calls; empty means reply immediately.
  * @property {string} [partial] When non-empty, the first main request streams this text and then closes without a finish event.
  * @property {boolean} [warmup] When true, the first main request receives a plain completion before any tool call.
+ * @property {boolean} [hold] Open the SSE stream without finishing it until release or abort.
+ * @property {Record<string, Partial<ScriptedConfig>>} [models] Per-model scripts layered over this arm.
+ * @property {readonly ScriptedRequestRule[]} [requests] Per-request scripts selected after model configuration.
+ */
+
+/**
+ * Select a script by public request facts, never by storing the prompt itself.
+ * The endpoint only evaluates these matchers while a request is being served.
+ * @typedef {{ model?: string, anchor?: string, request?: number, afterToolResult?: boolean, script: Partial<ScriptedConfig> }} ScriptedRequestRule
  */
 
 /** @returns {ScriptedConfig} */
@@ -48,6 +57,9 @@ function emptyConfig() {
     toolCalls: [],
     partial: '',
     warmup: false,
+    hold: false,
+    models: {},
+    requests: [],
   }
 }
 
@@ -77,7 +89,7 @@ function textOfContent(content) {
  * Every tool_result block in the message history of one request body.
  *
  * @param {unknown} body
- * @returns {{ toolUseId: string, isError: boolean, text: string }[]}
+ * @returns {{ toolUseId?: string, isError: boolean, text: string }[]}
  */
 function toolResultsOf(body) {
   if (body === null || typeof body !== 'object') return []
@@ -225,8 +237,34 @@ function toolUse(response, call) {
  * @typedef {object} LocalScriptedModel
  * @property {number} port Loopback port the endpoint is bound to.
  * @property {(config: ScriptedConfig) => void} arm Replace the script and clear the facts.
- * @property {() => Record<string, unknown>} requests Return the structured request facts.
+ * @property {() => LocalScriptedFacts} requests Return the structured request facts.
+ * @property {() => Promise<number>} release Finish held streams with the final scripted reply.
+ * @property {(model?: string) => number} abort Close held streams without completing their reply.
  * @property {() => Promise<void>} close Stop listening and release the port.
+ */
+
+/**
+ * Structural facts retained by the scripted endpoint. Model totals include title calls; active counts only held main turns.
+ * @typedef {object} LocalScriptedFacts
+ * @property {number} mainRequests
+ * @property {number} titleRequests
+ * @property {number} unknownRequests
+ * @property {number} mainWithAnchor
+ * @property {string} remoteTools
+ * @property {number} remoteToolCount
+ * @property {number} toolCalls
+ * @property {number} toolResults
+ * @property {number} toolResultRequests
+ * @property {number} toolResultErrors
+ * @property {number} resultsMatchingExpected
+ * @property {number} expectedResultCount
+ * @property {string} failedTools
+ * @property {Record<string, { requests: number, titles: number, toolCalls: number, toolResults: number, completed: number, aborted: number, held: number, tools: string }>} byModel
+ * @property {Record<string, string>} toolNamesByModel
+ * @property {Record<string, number>} toolResultsByModel
+ * @property {Record<string, number>} toolCallsByModel
+ * @property {{ key: string, model: string, toolCalls: number, toolResults: number }[]} heldStreams
+ * @property {number} active
  */
 
 /**
@@ -248,47 +286,121 @@ export async function startLocalScriptedModel() {
   /** @type {string[]} */
   let latestRemoteTools = []
   let sentCalls = 0
-
-  /**
-   * @param {Record<string, unknown>} body
-   * @param {import('node:http').ServerResponse} response
-   * @returns {void}
-   */
-  const handleMain = (body, response) => {
-    mainRequests += 1
-    const serialized = JSON.stringify(body)
-    if (config.anchor !== '' && serialized.includes(config.anchor)) mainWithAnchor += 1
-    latestRemoteTools = remoteToolNames(body)
-    const incoming = toolResultsOf(body)
-    for (const result of incoming) {
-      if (seenResultIds.has(result.toolUseId)) continue
-      const call = config.toolCalls.find(candidate => candidate.toolId === result.toolUseId)
-      if (call === undefined) continue
-      seenResultIds.add(result.toolUseId)
-      const hasExpectation = typeof call.resultMustContain === 'string' && call.resultMustContain !== ''
-      resultFacts.push({
-        toolId: call.toolId,
-        toolName: call.toolName,
-        isError: result.isError,
-        matchesExpected: !hasExpectation || result.text.includes(call.resultMustContain ?? ''),
-        hasExpectation,
-      })
+  /** @param {Partial<ScriptedConfig>} next @returns {ScriptedConfig} */
+  const scriptFrom = next => ({
+    anchor: String(next.anchor ?? ''),
+    title: String(next.title ?? 'WP Local Scripted'),
+    reply: String(next.reply ?? 'WP-LOCAL-SCRIPTED-DONE'),
+    toolCalls: (next.toolCalls ?? []).map(call => ({
+      toolId: String(call.toolId),
+      toolName: String(call.toolName),
+      toolInput: call.toolInput !== null && typeof call.toolInput === 'object' && !Array.isArray(call.toolInput)
+        ? call.toolInput : {},
+      ...typeof call.resultMustContain === 'string' && call.resultMustContain !== ''
+        ? { resultMustContain: call.resultMustContain } : {},
+    })),
+    partial: typeof next.partial === 'string' ? next.partial : '',
+    warmup: next.warmup === true,
+    hold: next.hold === true,
+    models: next.models ?? {},
+    requests: next.requests ?? [],
+  })
+  /** @type {Record<string, { requests: number, titles: number, toolCalls: number, toolResults: number, completed: number, aborted: number, held: number, active: number, seen: Set<string>, tools: string[] }>} */
+  let byModel = {}
+  /** @type {Map<string, { key: string, model: string, script: ScriptedConfig, response: import('node:http').ServerResponse, toolCalls: number, toolResults: number }>} */
+  let held = new Map()
+  let heldSeq = 0
+  /** @param {string} model @returns {NonNullable<typeof byModel[string]>} */
+  const modelState = model => {
+    const id = model === '' ? 'unknown' : model
+    let state = byModel[id]
+    if (state === undefined) {
+      state = { requests: 0, titles: 0, toolCalls: 0, toolResults: 0, completed: 0, aborted: 0, held: 0, active: 0, seen: new Set(), tools: [] }
+      byModel[id] = state
     }
-    if (config.warmup && mainRequests === 1) {
+    return state
+  }
+  /** Merge one model's arm with an optional request selector. @param {ScriptedConfig} base @param {Partial<ScriptedConfig>} [layer] */
+  const scriptFor = (base, layer) => {
+    const next = layer ?? {}
+    const merged = scriptFrom({ ...base, ...next })
+    merged.models = base.models
+    merged.requests = base.requests
+    return merged
+  }
+  /** @param {Record<string, unknown>} body @param {import('node:http').ServerResponse} response */
+  const handleMain = (body, response) => {
+    const model = typeof body.model === 'string' ? body.model : ''
+    const state = modelState(model)
+    const serialized = JSON.stringify(body)
+    const requestNumber = state.requests + 1
+    const hasToolResult = toolResultsOf(body).length > 0
+    const configForModel = scriptFor(config, config.models?.[model] ?? {})
+    const rule = (config.requests ?? []).find(candidate =>
+      (candidate.model === undefined || candidate.model === model)
+      && (candidate.anchor === undefined || serialized.includes(candidate.anchor))
+      && (candidate.request === undefined || candidate.request === requestNumber)
+      && (candidate.afterToolResult === undefined || candidate.afterToolResult === hasToolResult))
+    const script = scriptFor(configForModel, rule?.script)
+    mainRequests += 1
+    state.requests += 1
+    if (script.anchor !== '' && serialized.includes(script.anchor)) mainWithAnchor += 1
+    latestRemoteTools = remoteToolNames(body)
+    state.tools = latestRemoteTools
+    for (const result of toolResultsOf(body)) {
+      const toolUseId = result.toolUseId
+      if (toolUseId === undefined || seenResultIds.has(toolUseId)) continue
+      const call = script.toolCalls.find(candidate => candidate.toolId === toolUseId)
+      if (call === undefined) continue
+      seenResultIds.add(toolUseId)
+      state.seen.add(toolUseId)
+      state.toolResults += 1
+      const hasExpectation = typeof call.resultMustContain === 'string' && call.resultMustContain !== ''
+      resultFacts.push({ toolId: call.toolId, toolName: call.toolName, isError: result.isError, matchesExpected: !hasExpectation || result.text.includes(call.resultMustContain ?? ''), hasExpectation })
+    }
+    if (script.warmup && state.requests === 1) {
+      state.completed += 1
       complete(response, 'WP-WARMUP-READY')
       return
     }
-    if (typeof config.partial === 'string' && config.partial !== '' && mainRequests === 1) {
-      failAfterPartial(response, config.partial)
+    const partial = script.partial ?? ''
+    if (partial !== '' && state.requests === 1) {
+      state.aborted += 1
+      failAfterPartial(response, partial)
       return
     }
-    const next = config.toolCalls[resultFacts.length]
-    if (config.toolCalls.length > 0 && next !== undefined) {
-      sentCalls = Math.max(sentCalls, resultFacts.length + 1)
-      toolUse(response, next)
+    const pendingCall = script.toolCalls.find(call => !state.seen.has(call.toolId))
+    if (pendingCall !== undefined) {
+      sentCalls = Math.max(sentCalls, state.toolCalls + 1)
+      state.toolCalls += 1
+      state.completed += 1
+      if (script.hold) {
+        const key = model + ':' + String(heldSeq)
+        heldSeq += 1
+        state.held += 1
+        held.set(key, { key, model, script, response, toolCalls: state.toolCalls, toolResults: state.toolResults })
+        begin(response)
+        writeEvent(response, 'message_start', { message: { usage: { input_tokens: 12, output_tokens: 0 } } })
+        writeEvent(response, 'content_block_start', { index: 0, content_block: { type: 'tool_use', id: pendingCall.toolId, name: pendingCall.toolName, input: {} } })
+        writeEvent(response, 'content_block_stop', { index: 0 })
+        held.get(key)?.response.flushHeaders?.()
+        return
+      }
+      toolUse(response, pendingCall)
       return
     }
-    complete(response, config.reply)
+    if (script.hold) {
+      const key = model + ':' + String(heldSeq)
+      heldSeq += 1
+      state.held += 1
+      held.set(key, { key, model, script, response, toolCalls: state.toolCalls, toolResults: state.toolResults })
+      begin(response)
+      writeEvent(response, 'message_start', { message: { usage: { input_tokens: 12, output_tokens: 0 } } })
+      writeEvent(response, 'content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+      return
+    }
+    state.completed += 1
+    complete(response, script.reply)
   }
 
   const server = createServer((request, response) => {
@@ -315,8 +427,12 @@ export async function startLocalScriptedModel() {
       }
       const serialized = JSON.stringify(body)
       if (isTitleRequest(body, serialized)) {
+        const titleModel = typeof body.model === 'string' ? body.model : ''
+        const titleState = modelState(titleModel)
         titleRequests += 1
-        complete(response, config.title)
+        titleState.titles += 1
+        titleState.completed += 1
+        complete(response, scriptFor(config, config.models?.[titleModel] ?? {}).title)
         return
       }
       try {
@@ -324,6 +440,15 @@ export async function startLocalScriptedModel() {
       } catch {
         response.writeHead(500, { 'Content-Type': 'text/plain' })
         response.end('scripted endpoint failed')
+      }
+    })
+    response.once('close', () => {
+      for (const [key, stream] of held) {
+        if (stream.response !== response) continue
+        held.delete(key)
+        const state = modelState(stream.model)
+        if (state.held > 0) state.held -= 1
+        state.aborted += 1
       }
     })
     request.on('error', () => {
@@ -342,23 +467,10 @@ export async function startLocalScriptedModel() {
   return {
     port,
     arm(next) {
-      config = {
-        anchor: String(next.anchor ?? ''),
-        title: String(next.title ?? 'WP Local Scripted'),
-        reply: String(next.reply ?? 'WP-LOCAL-SCRIPTED-DONE'),
-        toolCalls: next.toolCalls.map(call => ({
-          toolId: String(call.toolId),
-          toolName: String(call.toolName),
-          toolInput: call.toolInput !== null && typeof call.toolInput === 'object' && !Array.isArray(call.toolInput)
-            ? call.toolInput
-            : {},
-          ...typeof call.resultMustContain === 'string' && call.resultMustContain !== ''
-            ? { resultMustContain: call.resultMustContain }
-            : {},
-        })),
-        partial: typeof next.partial === 'string' ? next.partial : '',
-        warmup: next.warmup === true,
-      }
+      config = scriptFrom({
+        ...next,
+        models: Object.fromEntries(Object.entries(next.models ?? {}).map(([id, script]) => [id, scriptFrom({ ...config, ...script, models: {}, requests: [] })])),
+      })
       mainRequests = 0
       titleRequests = 0
       unknownRequests = 0
@@ -367,9 +479,13 @@ export async function startLocalScriptedModel() {
       seenResultIds = new Set()
       latestRemoteTools = []
       sentCalls = 0
+      byModel = {}
+      for (const [key, stream] of held) {
+        held.delete(key)
+        if (!stream.response.writableEnded) stream.response.end()
+      }
     },
     requests() {
-      const expected = config.toolCalls.filter(call => typeof call.resultMustContain === 'string' && call.resultMustContain !== '')
       return {
         mainRequests,
         titleRequests,
@@ -382,9 +498,47 @@ export async function startLocalScriptedModel() {
         toolResultRequests: resultFacts.length,
         toolResultErrors: resultFacts.filter(result => result.isError).length,
         resultsMatchingExpected: resultFacts.filter(result => result.hasExpectation && result.matchesExpected).length,
-        expectedResultCount: expected.length,
+        expectedResultCount: config.toolCalls.filter(call => typeof call.resultMustContain === 'string' && call.resultMustContain !== '').length,
         failedTools: resultFacts.filter(result => result.isError).map(result => result.toolName).join(','),
+        active: Object.values(byModel).reduce((total, model) => total + model.held, 0),
+        byModel: Object.fromEntries(Object.entries(byModel).map(([id, model]) => [id, {
+          requests: model.requests, titles: model.titles, toolCalls: model.toolCalls, toolResults: model.toolResults,
+          completed: model.completed, aborted: model.aborted, held: model.held, tools: model.tools.join(','),
+        }])),
+        toolNamesByModel: Object.fromEntries(Object.entries(byModel).map(([id, model]) => [id, model.tools.join(',')])),
+        toolResultsByModel: Object.fromEntries(Object.entries(byModel).map(([id, model]) => [id, model.toolResults])),
+        toolCallsByModel: Object.fromEntries(Object.entries(byModel).map(([id, model]) => [id, model.toolCalls])),
+        heldStreams: [...held.values()].map(stream => ({ key: stream.key, model: stream.model, toolCalls: stream.toolCalls, toolResults: stream.toolResults })),
       }
+    },
+    async release() {
+      let released = 0
+      for (const stream of [...held.values()]) {
+        held.delete(stream.key)
+        const state = modelState(stream.model)
+        if (state.held > 0) state.held -= 1
+        state.completed += 1
+        writeEvent(stream.response, 'content_block_delta', { index: 0, delta: { type: 'text_delta', text: stream.script.reply } })
+        writeEvent(stream.response, 'content_block_stop', { index: 0 })
+        writeEvent(stream.response, 'message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } })
+        writeEvent(stream.response, 'message_stop', {})
+        stream.response.end()
+        released += 1
+      }
+      return released
+    },
+    abort(model) {
+      let aborted = 0
+      for (const stream of [...held.values()]) {
+        if (model !== undefined && stream.model !== model) continue
+        held.delete(stream.key)
+        const state = modelState(stream.model)
+        if (state.held > 0) state.held -= 1
+        state.aborted += 1
+        stream.response.destroy()
+        aborted += 1
+      }
+      return aborted
     },
     async close() {
       await new Promise(resolveClose => {

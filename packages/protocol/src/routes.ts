@@ -102,6 +102,7 @@ export type AgentRoute =
   | { readonly kind: 'session-subagent-dispose'; readonly sessionId: string; readonly childId: string }
   | { readonly kind: 'session-subagent-prompt'; readonly sessionId: string; readonly childId: string }
   | { readonly kind: 'session-subagent-interrupt'; readonly sessionId: string; readonly childId: string }
+  | { readonly kind: 'session-subagent-model'; readonly sessionId: string; readonly childId: string }
   | { readonly kind: 'session-message-feedback'; readonly sessionId: string }
   | { readonly kind: 'session-message-feedback-delete'; readonly sessionId: string }
   | { readonly kind: 'session-feedback'; readonly sessionId: string }
@@ -346,6 +347,11 @@ export function sessionSubagentPromptPath(sessionId: string, childId: string): s
 /** Path that interrupts a running child's turn on the host that owns it. */
 export function sessionSubagentInterruptPath(sessionId: string, childId: string): string {
   return `${sessionSubagentPath(sessionId, childId)}/interrupt`
+}
+
+/** Path that applies a user-authority model choice to one continuable child. */
+export function sessionSubagentModelPath(sessionId: string, childId: string): string {
+  return `${sessionSubagentPath(sessionId, childId)}/model`
 }
 
 /** Path that creates or replaces per-message feedback on a remote Session. */
@@ -827,6 +833,12 @@ function matchSessionRoute(pathname: string): AgentRoute | undefined {
     const childId = segment(parts[2] ?? '')
     if (sessionId === undefined || childId === undefined) return undefined
     return { kind: 'session-subagent-interrupt', sessionId, childId }
+  }
+  if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'model') {
+    const sessionId = segment(parts[0] ?? '')
+    const childId = segment(parts[2] ?? '')
+    if (sessionId === undefined || childId === undefined) return undefined
+    return { kind: 'session-subagent-model', sessionId, childId }
   }
   if (parts.length === 3 && parts[1] === 'message-feedback' && parts[2] === 'delete') {
     const sessionId = segment(parts[0] ?? '')
