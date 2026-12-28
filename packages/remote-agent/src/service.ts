@@ -53,7 +53,7 @@ import type {
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
-import type { Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { EnvironmentStore, Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import {
   MAX_ATTACHMENT_READ_BYTES,
   PROTOCOL_VERSION,
@@ -818,7 +818,7 @@ export class RemoteAgentService {
     const archived = this.#archivedSessionIds()
     const workspaces = this.ctx.workspaceRegistry.list()
     return {
-      workspaces: projectWorkspaces(workspaces.map(workspace => toWorkspaceLike(workspace, archived))),
+      workspaces: projectWorkspaces(workspaces.map(workspace => toWorkspaceLike(workspace, archived, this.ctx.workspaceRegistry))),
     }
   }
 
@@ -936,7 +936,12 @@ export class RemoteAgentService {
       }
       return left.sessionId.localeCompare(right.sessionId)
     })
-    return { workspaceId: String(workspace.id), path: workspace.path, title: workspace.title, sessions }
+    return {
+      workspaceId: String(workspace.id),
+      path: workspaceDirectory(this.ctx.workspaceRegistry, workspace),
+      title: workspace.title,
+      sessions,
+    }
   }
 
   /**
@@ -1014,7 +1019,7 @@ export class RemoteAgentService {
     const path = await prepareWorkspacePath(request.path)
     const archived = this.#archivedSessionIds()
     const workspace = await this.ctx.workspaceRegistry.create(path, request.title)
-    return projectWorkspaces([toWorkspaceLike(workspace as never, archived)])[0]!
+    return projectWorkspaces([toWorkspaceLike(workspace as never, archived, this.ctx.workspaceRegistry)])[0]!
   }
 
   /**
@@ -4212,12 +4217,21 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-function toWorkspaceLike(workspace: Workspace, archived: ReadonlySet<string>): WorkspaceLike {
+/** The directory a workspace starts its Sessions in, as rc.1 models it. */
+function workspaceDirectory(registry: { readonly environments: Pick<EnvironmentStore, 'mainDirectory'> }, workspace: Workspace): string {
+  return registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+}
+
+function toWorkspaceLike(
+  workspace: Workspace,
+  archived: ReadonlySet<string>,
+  registry: { readonly environments: Pick<EnvironmentStore, 'mainDirectory'> },
+): WorkspaceLike {
   const sessionIds = workspace.sessionIds.map(String)
   const visible = sessionIds.filter(id => !archived.has(id))
   return {
     id: String(workspace.id),
-    path: workspace.path,
+    path: workspaceDirectory(registry, workspace),
     title: workspace.title,
     // Two facts from one read: the grouping surface gets the unarchived
     // account, and the difference is reported rather than dropped. Archiving

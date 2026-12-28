@@ -11,7 +11,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
+import type { WorkspaceFileScope, WorkspaceLocation } from '@deepseek-ai/dsh-api-workspace-files'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { LocalError, asLocalError } from '../errors.ts'
 import { AGENT_TOOL_GROUP_ORDER } from '../agent-tools.ts'
@@ -539,14 +539,16 @@ const HANDLERS: EndpointHandlers = {
     if (root === undefined || mirrors?.remoteFileContext(root) === undefined) return { mirrored: false }
     const files = ctx.get('workspaceFiles')
     if (files === undefined || typeof files.search !== 'function') return { mirrored: false }
-    const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
+    const scope = await workspaceFileScope(files, sessionId as SessionId, signal)
+    if (scope === undefined) return { mirrored: false }
+    const location: WorkspaceLocation = { path: root }
     const excluded = body.excludedPaths
     if (excluded !== undefined && (!Array.isArray(excluded) || !excluded.every(item => typeof item === 'string'))) {
       throw new LocalError('request/invalid', 'payload.excludedPaths must be an array of strings')
     }
     return {
       mirrored: true,
-      value: await files.search(scope, {
+      value: await files.search(scope, location, {
         query: requireStringField(body, 'query'),
         // The service's request type has every field required; this plugin's
         // wire type makes the filters optional so a caller can omit them and
@@ -695,15 +697,17 @@ function filesHandler(endpoint: FilesEndpoint): (call: EndpointCall) => Promise<
     // change here would have compiled silently.
     const files = ctx.get('workspaceFiles')
     if (files === undefined) return { mirrored: false }
-    const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
+    const scope = await workspaceFileScope(files, sessionId as SessionId, signal)
+    if (scope === undefined) return { mirrored: false }
     const offset = optionalNumberField(body, 'offset')
     const length = optionalNumberField(body, 'length')
     const limit = optionalNumberField(body, 'limit')
-    if (endpoint === 'host/files/list') return { mirrored: true, value: await files.list(scope, path, signal) }
-    if (endpoint === 'host/files/stat') return { mirrored: true, value: await files.stat(scope, path, signal) }
+    const target: WorkspaceLocation = { path: path === '' ? root : path }
+    if (endpoint === 'host/files/list') return { mirrored: true, value: await files.list(scope, target, signal) }
+    if (endpoint === 'host/files/stat') return { mirrored: true, value: await files.stat(scope, target, signal) }
     if (endpoint === 'host/files/bytes') return {
       mirrored: true,
-      value: await files.readBytes(scope, path, {
+      value: await files.readBytes(scope, target, {
         range: {
           ...offset === undefined ? {} : { offset },
           ...length === undefined ? {} : { length },
@@ -712,7 +716,7 @@ function filesHandler(endpoint: FilesEndpoint): (call: EndpointCall) => Promise<
     }
     return {
       mirrored: true,
-      value: await files.read(scope, path, {
+      value: await files.read(scope, target, {
         ...offset === undefined ? {} : { offset },
         ...limit === undefined ? {} : { limit },
       }, signal),
@@ -743,6 +747,32 @@ function jsonResult(result: HostApiResult<unknown>): Response {
     status: 200,
     headers: { 'cache-control': 'no-store' },
   })
+}
+
+/**
+ * Resolve a Session's rc.1 workspace-file scope.
+ *
+ * rc.1 replaced the hand-built `{ sessionId, workspaceRoot }` scope with the
+ * Session's authorized `(host, rootDir)` bindings, resolved by the stock
+ * `WorkspaceFiles.scopeOf`. A service that predates `scopeOf` cannot authorize a
+ * location here; returning `undefined` keeps the handler on the stock path.
+ */
+async function workspaceFileScope(
+  files: Pick<WorkspaceFiles, 'scopeOf'>,
+  sessionId: SessionId,
+  signal: AbortSignal,
+): Promise<WorkspaceFileScope | undefined> {
+  if (typeof files.scopeOf !== 'function') return undefined
+  return await files.scopeOf(sessionId, signal)
+}
+
+interface WorkspaceFiles {
+  search(scope: WorkspaceFileScope, location: WorkspaceLocation, request: unknown, signal: AbortSignal): Promise<unknown>
+  list(scope: WorkspaceFileScope, location: WorkspaceLocation, signal: AbortSignal): Promise<unknown>
+  stat(scope: WorkspaceFileScope, location: WorkspaceLocation, signal: AbortSignal): Promise<unknown>
+  readBytes(scope: WorkspaceFileScope, location: WorkspaceLocation, options: unknown, signal: AbortSignal): Promise<unknown>
+  read(scope: WorkspaceFileScope, location: WorkspaceLocation, options: unknown, signal: AbortSignal): Promise<unknown>
+  scopeOf?(sessionId: SessionId, signal?: AbortSignal): Promise<WorkspaceFileScope | undefined>
 }
 
 function requireRecord(value: unknown): Record<string, unknown> {

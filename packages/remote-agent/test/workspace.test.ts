@@ -40,6 +40,7 @@ after(async () => {
 
 interface FakeWorkspace {
   id: string
+  readonly defaultEnvironmentId: string
   path: string
   title: string
   sessionIds: string[]
@@ -96,10 +97,14 @@ function host(options: {
   refuseArchive?: 'WorkspaceUnknownSessionError' | 'WorkspaceActiveSessionError'
 }) {
   const rows = new Map<string, FakeWorkspace>()
+  const directories = new Map<string, string>()
   for (const [index, row] of options.workspaces.entries()) {
     const id = `workspace-${String(index)}`
+    const environmentId = `environment-${String(index)}`
+    directories.set(environmentId, row.path)
     rows.set(id, {
       id,
+      defaultEnvironmentId: environmentId,
       path: row.path,
       title: row.title,
       sessionIds: [...row.sessionIds],
@@ -128,8 +133,11 @@ function host(options: {
       async create(path: string, title?: string) {
         created.push(path)
         const id = `workspace-${String(nextId++)}`
+        const environmentId = `environment-${id}`
+        directories.set(environmentId, path)
         const row: FakeWorkspace = {
           id,
+          defaultEnvironmentId: environmentId,
           path,
           title: title ?? path,
           sessionIds: [],
@@ -139,6 +147,9 @@ function host(options: {
         }
         rows.set(id, row)
         return row
+      },
+      environments: {
+        mainDirectory: (id: string) => directories.get(id) ?? '',
       },
       delete: async (id: string) => rows.delete(id),
       archivedSessionIds,

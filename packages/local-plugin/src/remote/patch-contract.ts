@@ -44,7 +44,7 @@ export const WORKSPACE_FILE_METHOD_SIGNATURES: Readonly<Record<string, StockMeth
   readBytes: { arity: 4, returnsPromise: true },
   stat: { arity: 3, returnsPromise: true },
   list: { arity: 3, returnsPromise: true },
-  search: { arity: 3, returnsPromise: true },
+  search: { arity: 4, returnsPromise: true },
   // The one synchronous member: the panel consumes it as an iterable, not a promise.
   changes: { arity: 3, returnsPromise: false },
 }
@@ -417,13 +417,14 @@ export const REQUIRED_SKILL_CATALOG_METHODS = ['list'] as const
  * `set` is the `/cd` it refuses. A DSH release that renames any of them must
  * report "routing is off" rather than leave the cwd quietly local.
  */
-export const REQUIRED_WORKING_DIRECTORY_METHODS = ['ensure', 'get', 'set'] as const
+export const REQUIRED_WORKING_DIRECTORY_METHODS = ['ensure', 'get', 'set', 'setHost'] as const
 
-/** Stock shapes of `WorkingDirectoryService`, captured from rc.5. */
+/** Stock shapes of `WorkingDirectoryService`, captured from rc.1. */
 export const WORKING_DIRECTORY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   ensure: { arity: 2 },
   get: { arity: 1, returnsPromise: false },
-  set: { arity: 3 },
+  set: { arity: 4 },
+  setHost: { arity: 3, returnsPromise: true },
 }
 
 /**

@@ -45,8 +45,8 @@
   },
   "devDependencies": {
     "@dsh-waypoint/protocol": "workspace:*",
-    "@deepseek-ai/dsh-user-approval": "0.3.0-rc.5",
-    "@deepseek-ai/dsh-user-questions": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-user-approval": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-user-questions": "0.4.0-rc.1",
     "@deepseek-ai/cordis": "4.3.0"
   },
   "peerDependencies": {

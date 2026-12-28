@@ -19,7 +19,8 @@ import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 /** The slice of the remote Host's workspace-files service this route calls. */
 interface HostWorkspaceFiles {
   search(
-    scope: { readonly sessionId: string; readonly workspaceRoot: string },
+    scope: { readonly sessionId: string; readonly roots: readonly unknown[] },
+    location: { readonly hostId?: string; readonly path: string },
     request: {
       readonly query: string
       readonly excludedPaths: readonly string[]
@@ -59,7 +60,8 @@ export async function searchFiles(
   }
   try {
     return await service.search(
-      { sessionId: 'waypoint-agent', workspaceRoot: root },
+      { sessionId: 'waypoint-agent', roots: [{ host: { kind: 'local' }, rootDir: root }] },
+      { path: root },
       {
         query: request.query,
         excludedPaths: request.excludedPaths ?? [],

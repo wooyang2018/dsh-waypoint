@@ -96,9 +96,9 @@ The same three views in the dark theme:
 
 This plugin targets the official **DSH Desktop** application. Supported versions:
 
-- [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)
+- [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.4.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)
 - Plugin [`3.0.0`](https://www.npmjs.com/package/dsh-waypoint)
-- Remote DSH [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version)
+- Remote DSH [`0.4.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
 - Mirrored terminals are forwarded to the remote DSH instance's native `terminal-controller`
   (`terminal.native`). PTY availability, shells, quotas and retention are the remote DSH terminal
@@ -106,7 +106,7 @@ This plugin targets the official **DSH Desktop** application. Supported versions
   and refuses terminal operations clearly.
 
 Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
-supports the DSH 0.3 line (`0.3.0-rc.5` tested, range `>=0.3.0-rc.5 <0.4.0-0`); new remote installs
+supports the DSH 0.3 line (`0.4.0-rc.1` tested, range `>=0.3.0-rc.5 <0.4.0-0`); new remote installs
 follow the local DSH runtime version.
 
 ## What it does

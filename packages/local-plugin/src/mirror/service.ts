@@ -9662,7 +9662,8 @@ export class RemoteMirrorService {
       if (typeof registry.list === 'function') {
         for (const workspace of registry.list()) {
           try {
-            if (!underOwnedAnchors(workspace.path)) continue
+            const path = registry.environments?.mainDirectory(workspace.defaultEnvironmentId)
+            if (!underOwnedAnchors(path)) continue
             const ids = Array.isArray(workspace.sessionIds) ? [...workspace.sessionIds] : []
             for (const id of ids) await remove(id)
             this.#internalWorkspaceDeletes.add(String(workspace.id))

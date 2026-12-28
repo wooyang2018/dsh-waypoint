@@ -78,9 +78,9 @@
 
 | 组件 | 版本 |
 |---|---|
-| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)（已测试） |
+| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.4.0-rc.1**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)（已测试） |
 | 插件 | [**3.0.0**](https://www.npmjs.com/package/dsh-waypoint) |
-| 远端 DSH 运行时 | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)（已测试；新装默认跟随本地 DSH 版本） |
+| 远端 DSH 运行时 | [**0.4.0-rc.1**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)（已测试；新装默认跟随本地 DSH 版本） |
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
 | 远端系统 | Linux 或 macOS |
 
@@ -352,6 +352,8 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [模型凭据只保留按主机的两种模式](docs/specs/2026-12-26-simplify-model-credential-modes.md)——删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理
 - [配置键收敛为每个包一张字段表](docs/specs/2026-12-26-config-fields-table.md)——schema、默认值、数值范围与 `resolveConfig` 全部由每个包唯一的 `CONFIG_FIELDS` 表派生
 - [镜像会话的完整远端 worktree](docs/specs/2026-12-27-remote-worktree.md)——镜像的 Forge 面板整体委托给远端原生控制器，草稿在 Forge 挂载时物化，授权连接确保官方套件且至多重启一次，归档保留原生真实删除并回传清理结果
+- [适配 DSH 0.4.0-rc.1](docs/specs/2026-12-28-adapt-dsh-040-rc1.md)——只支持 0.4 线，迁移 cordis/schemastery 与 WorkspaceFiles/WorkingDirectory 契约，并用本机与 native3 验证
+
 
 ## 包结构
 

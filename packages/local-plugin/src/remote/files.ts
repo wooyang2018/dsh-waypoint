@@ -537,10 +537,11 @@ export function installRemoteWorkspaceFiles(
   const originalSearch = service.search.bind(service)
   // Each implementation is typed from the service contract, which is what keeps
   // the parameter shapes after the assignment is replaced by a local.
-  const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
+  const read: WorkspaceFilesLike['read'] = async (scope, location, range, signal) => {
     return guarded(async () => {
-      const target = targetOf(resolver, scope, path)
-      if (target === undefined) return originalRead(scope, path, range, signal)
+      const target = targetOf(resolver, scope, location)
+      if (target === undefined) return originalRead(scope, location, range, signal)
+      const path = location.path
       const offset = range.offset ?? 1
       const limit = range.limit ?? DEFAULT_READ_LINES
       if (!Number.isSafeInteger(offset) || offset < 1) {
@@ -566,17 +567,18 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, path, options, signal) => {
+  const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, location, options, signal) => {
     return guarded(async () => {
-      let target = targetOf(resolver, scope, path)
-      if (target === undefined) return originalReadBytes(scope, path, options, signal)
+      let target = targetOf(resolver, scope, location)
+      if (target === undefined) return originalReadBytes(scope, location, options, signal)
+      const path = location.path
       if (options.baseFile !== undefined) {
         const relative = path.replace(/\\/g, '/')
         if (relative.length === 0 || isAnyAbsolute(relative) || /^[a-z][a-z\d+.-]*:/iu.test(relative) || relative.includes('\0')) {
           throw new LocalError('request/invalid', 'path must be relative when baseFile is provided')
         }
-        const base = targetOf(resolver, scope, options.baseFile)
-        if (base === undefined) return originalReadBytes(scope, path, options, signal)
+        const base = targetOf(resolver, scope, { ...location, path: options.baseFile })
+        if (base === undefined) return originalReadBytes(scope, location, options, signal)
         const baseClient = agentFor(hosts, base.hostId, 'file.stat')
         const baseInfo = await baseClient.fileStat(base.remotePath, signal)
         if (baseInfo.type !== 'file') {
@@ -678,10 +680,10 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  const stat: WorkspaceFilesLike['stat'] = async (scope, path, signal) => {
+  const stat: WorkspaceFilesLike['stat'] = async (scope, location, signal) => {
     return guarded(async () => {
-      const target = targetOf(resolver, scope, path)
-      if (target === undefined) return originalStat(scope, path, signal)
+      const target = targetOf(resolver, scope, location)
+      if (target === undefined) return originalStat(scope, location, signal)
       const result = await agentFor(hosts, target.hostId, 'file.stat').fileStat(target.remotePath, signal)
       return {
         absolutePath: target.localPath,
@@ -691,10 +693,10 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  const list: WorkspaceFilesLike['list'] = async (scope, path, signal) => {
+  const list: WorkspaceFilesLike['list'] = async (scope, location, signal) => {
     return guarded(async () => {
-      const target = targetOf(resolver, scope, path)
-      if (target === undefined) return originalList(scope, path, signal)
+      const target = targetOf(resolver, scope, location)
+      if (target === undefined) return originalList(scope, location, signal)
       const result = await agentFor(hosts, target.hostId, 'file.list').fileList(target.remotePath, signal)
       // The agent already capped `entries` and told us so. Re-slicing here was both
       // redundant and lossy: it re-applied a second, hard-coded cap of the same value,
@@ -705,14 +707,14 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  const changes: WorkspaceFilesLike['changes'] = (scope, path, signal) => {
+  const changes: WorkspaceFilesLike['changes'] = (scope, location, signal) => {
     let target: RemoteFileTarget | undefined
     try {
-      target = targetOf(resolver, scope, path)
+      target = targetOf(resolver, scope, location)
     } catch (error) {
       return failingWatch(asWorkspaceFileRemoteError(error))
     }
-    if (target === undefined) return originalChanges(scope, path, signal)
+    if (target === undefined) return originalChanges(scope, location, signal)
     let client: RemoteAgentClient
     try {
       client = agentFor(hosts, target.hostId, 'file.watch')
@@ -730,10 +732,10 @@ export function installRemoteWorkspaceFiles(
   // The agent receives an absolute root rather than a Session identity: it holds
   // no mirror state, and a request carrying only a query would let it search
   // whatever directory it happened to default to.
-  const search: WorkspaceFilesLike['search'] = async (scope, request, signal) => {
+  const search: WorkspaceFilesLike['search'] = async (scope, location, request, signal) => {
     return guarded(async () => {
-      const target = targetOf(resolver, scope, '')
-      if (target === undefined) return originalSearch(scope, request, signal)
+      const target = targetOf(resolver, scope, location)
+      if (target === undefined) return originalSearch(scope, location, request, signal)
       if (typeof request.query !== 'string' || request.query.trim().length === 0) {
         throw new LocalError('request/invalid', 'query must not be blank')
       }
@@ -764,24 +766,41 @@ export function installRemoteWorkspaceFiles(
 }
 
 /**
- * The part of an rc5 `WorkspaceFileScope` this adapter reads.
+ * The part of an rc.1 `WorkspaceFileScope` this adapter reads.
  *
  * `sessionId` is present on every real scope (stock builds it from the wire id)
  * and absent only from the earlier anchor-only shape a direct caller used.
+ * rc.1 replaced the single `workspaceRoot` with the Session's authorized
+ * `(host, rootDir)` bindings: `roots`.
  */
 interface FileScope {
   readonly sessionId?: string
-  readonly workspaceRoot: string
+  readonly roots?: readonly FileRootBinding[]
+  /** Legacy direct-caller shape; still read so older doubles stay usable. */
+  readonly workspaceRoot?: string
+}
+
+/** One rc.1 authorized root binding: the host and its absolute directory. */
+interface FileRootBinding {
+  readonly host: { readonly kind: 'local' } | { readonly kind: 'exec-host'; readonly id: string }
+  readonly rootDir: string
+}
+
+/** rc.1 `WorkspaceLocation`: the target host and absolute path. */
+interface FileLocation {
+  readonly hostId?: string
+  readonly path: string
 }
 
 interface WorkspaceFilesLike {
-  read(scope: FileScope, path: string, range: WorkspaceFileRange, signal: AbortSignal): Promise<WorkspaceFileText>
-  readBytes(scope: FileScope, path: string, options: WorkspaceByteReadOptions, signal: AbortSignal): Promise<WorkspaceFileBytes>
-  stat(scope: FileScope, path: string, signal: AbortSignal): Promise<WorkspaceFileStat>
-  list(scope: FileScope, path: string, signal: AbortSignal): Promise<WorkspaceDirectoryListing>
-  changes(scope: FileScope, path: string, signal: AbortSignal): AsyncIterable<WorkspaceFileWatchFrame>
+  read(scope: FileScope, location: FileLocation, range: WorkspaceFileRange, signal: AbortSignal): Promise<WorkspaceFileText>
+  readBytes(scope: FileScope, location: FileLocation, options: WorkspaceByteReadOptions, signal: AbortSignal): Promise<WorkspaceFileBytes>
+  stat(scope: FileScope, location: FileLocation, signal: AbortSignal): Promise<WorkspaceFileStat>
+  list(scope: FileScope, location: FileLocation, signal: AbortSignal): Promise<WorkspaceDirectoryListing>
+  changes(scope: FileScope, location: FileLocation, signal: AbortSignal): AsyncIterable<WorkspaceFileWatchFrame>
   search(
     scope: FileScope,
+    location: FileLocation,
     request: RemoteFileSearchRequest,
     signal: AbortSignal,
   ): Promise<RemoteFileSearchResult>
@@ -864,18 +883,19 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  * against that anchor.
  *
  * @param resolver - mirrors, path namespaces and the platform spelling rules.
- * @param scope - the rc5 scope: `sessionId` plus the derived `workspaceRoot`.
- * @param path - the path as the caller spelled it.
+ * @param scope - the rc.1 scope: `sessionId` plus authorized root bindings.
+ * @param location - the target host and absolute path the caller spelled.
  * @returns the target, or `undefined` for the stock service.
  */
 function targetOf(
   resolver: FileTargetResolver,
   scope: FileScope,
-  path: string,
+  location: FileLocation,
 ): RemoteFileTarget | undefined {
   const { mirrors, paths, platform } = resolver
   const context = fileContextOf(mirrors, scope)
   if (context === undefined) return undefined
+  const path = location.path
   const workspaceRoot = context.anchor
   // What the caller addresses is relative to the directory the host's scope
   // names — the live Session's current working directory, which after a remote
@@ -890,11 +910,21 @@ function targetOf(
   // once the remote Session moves.
   const mirror = scope.sessionId === undefined ? undefined : mirrors.mirrorFor?.(scope.sessionId)
   const draft = mirror !== undefined && mirror.remoteSessionId === ''
-  const scopeRoot = draft
-    || !isRemoteAbsolute(scope.workspaceRoot)
-    || mirrors.remoteFileContext(scope.workspaceRoot) !== undefined
+  // rc.1 attaches the Session's roots to the scope; the caller's location may
+  // name a remote execution host explicitly. A location whose hostId names this
+  // mirror's host addresses the remote world directly, while a local location
+  // (no hostId) is classified against the anchor exactly as before.
+  const remoteLocation = location.hostId !== undefined
+    && (location.hostId === context.hostId || mirror?.hostId === location.hostId)
+  const sessionRoot = scopeRootOf(scope)
+  const scopeRoot = remoteLocation
     ? remotePath.resolve(context.remoteRoot)
-    : remotePath.resolve(scope.workspaceRoot)
+    : draft
+    || sessionRoot === undefined
+    || !isRemoteAbsolute(sessionRoot)
+    || mirrors.remoteFileContext(sessionRoot) !== undefined
+      ? remotePath.resolve(context.remoteRoot)
+      : remotePath.resolve(sessionRoot)
   const windowInside = remoteRootContains(context.remoteRoot, scopeRoot)
   // An anchor-owned spelling is already a name for this workspace's own tree
   // (a file tab, a transcript link): `classifyDirectory` maps it through the
@@ -940,8 +970,8 @@ function targetOf(
 /**
  * The mirror a workspaceFiles call belongs to.
  *
- * The rc5 scope names a Session id and a derived workspace root. A mirrored
- * Session is recognized by the id first, because its derived root may be a
+ * The rc.1 scope names a Session id and its authorized root bindings. A
+ * mirrored Session is recognized by the id first, because its root may be a
  * remote path (or the deployment fallback) once the remote Session has moved.
  * A local Session built with `workspaceRoot` inside an anchor — the shape
  * earlier doubles and callers used — still resolves by anchor, and a local
@@ -952,7 +982,24 @@ function fileContextOf(mirrors: WorkspaceFilesMirrors, scope: FileScope): Remote
     ? undefined
     : mirrors.remoteFileContextForSession?.(scope.sessionId)
   if (bySession !== undefined) return bySession
-  return mirrors.remoteFileContext(scope.workspaceRoot)
+  const root = scopeRootOf(scope)
+  if (root === undefined) return undefined
+  return mirrors.remoteFileContext(root)
+}
+
+/**
+ * The directory an rc.1 scope authorizes, or the legacy single-root shape.
+ *
+ * rc.1 binds a Session to `(host, rootDir)` pairs; the local binding's root is
+ * what a file path inside the workspace is relative to. A remote editing host
+ * binding carries the host's own directory, which the mirror already knows.
+ */
+function scopeRootOf(scope: FileScope): string | undefined {
+  if (scope.workspaceRoot !== undefined) return scope.workspaceRoot
+  const roots = scope.roots
+  if (roots === undefined || roots.length === 0) return undefined
+  const local = roots.find(binding => binding.host.kind === 'local') ?? roots[0]
+  return local?.rootDir
 }
 
 /** First wait after a failed watch attempt; the ladder doubles from here. */
