@@ -702,7 +702,7 @@ function filesHandler(endpoint: FilesEndpoint): (call: EndpointCall) => Promise<
     const offset = optionalNumberField(body, 'offset')
     const length = optionalNumberField(body, 'length')
     const limit = optionalNumberField(body, 'limit')
-    const target: WorkspaceLocation = { path: path === '' ? root : path }
+    const target: WorkspaceLocation = { path }
     if (endpoint === 'host/files/list') return { mirrored: true, value: await files.list(scope, target, signal) }
     if (endpoint === 'host/files/stat') return { mirrored: true, value: await files.stat(scope, target, signal) }
     if (endpoint === 'host/files/bytes') return {

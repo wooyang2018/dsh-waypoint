@@ -811,6 +811,7 @@ export function harness(
 
   interface FixtureWorkspace {
     readonly id: string
+    readonly defaultEnvironmentId: string
     readonly path: string
     readonly title: string
     readonly sessionIds: string[]
@@ -820,15 +821,24 @@ export function harness(
   /** Rejection returned for one archiveSession call, or undefined to let it succeed. */
   let archiveFailure: ((id: string) => Error | undefined) | undefined
   const workspaces = new Map<string, FixtureWorkspace>()
+  /** rc.1 models a workspace's directory through its default environment. */
+  const environmentDirectories = new Map<string, string>()
+  const environmentOf = (id: string): string => `environment-${id}`
   const registry = {
     get: (id: string) => workspaces.get(id),
     list: () => [...workspaces.values()],
+    environments: {
+      mainDirectory: (id: string) => environmentDirectories.get(id) ?? '',
+    },
     async create(anchor: string, title: string) {
       const existing = [...workspaces.values()].find(workspace => workspace.path === anchor)
       if (existing !== undefined) return existing
       workspaceSeq += 1
+      const environmentId = environmentOf(`workspace-${workspaceSeq}`)
+      environmentDirectories.set(environmentId, anchor)
       const workspace: FixtureWorkspace = {
         id: `workspace-${workspaceSeq}`,
+        defaultEnvironmentId: environmentId,
         path: anchor,
         title,
         sessionIds: [],
@@ -1937,8 +1947,10 @@ export function harness(
     registry,
     /** Put a workspace row straight into the local registry, as a pre-existing DSH row would be. */
     seedWorkspace(id: string, path: string, sessionIds: string[] = []): void {
+      const environmentId = environmentOf(id)
+      environmentDirectories.set(environmentId, path)
       const workspace = {
-        id, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {},
+        id, defaultEnvironmentId: environmentId, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {},
         detachSession: async (sessionId: string) => {
           const at = workspace.sessionIds.indexOf(sessionId)
           if (at >= 0) workspace.sessionIds.splice(at, 1)

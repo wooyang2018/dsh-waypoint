@@ -135,6 +135,11 @@ const BOOKKEEPING_TYPES: readonly string[] = [
    * would leave a reopened mirror attributing files to the previous root.
    */
   'workspace-root/change',
+  /**
+   * A saved environment the Session follows (rc.1). Bookkeeping the remote
+   * Host's own fold reads; it names no transcript node and stays remote fact.
+   */
+  'environment/change',
   'workspace/changes',
 ]
 

@@ -125,9 +125,13 @@ function fakeWorkingDirectory(projection: string) {
       calls.push('ensure')
       return 'local-cwd'
     },
-    async set(_agent: unknown, path: string, _signal?: AbortSignal) {
+    async set(_agent: unknown, path: string, _signal?: AbortSignal, host?: unknown) {
       calls.push(`set:${path}`)
+      if (host !== undefined) calls.push(`host:${String((host as { id?: string } | null)?.id ?? host)}`)
       return path
+    },
+    async setHost(_agent: unknown, host: { readonly id: string; readonly cwd: string } | null, _signal?: AbortSignal) {
+      calls.push(`setHost:${host?.id ?? 'local'}`)
     },
   }
   return service

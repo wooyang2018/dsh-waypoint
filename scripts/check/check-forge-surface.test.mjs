@@ -265,14 +265,14 @@ describe('the installed official rc.1 Forge descriptor', () => {
     const result = checkForgeSurface()
     assert.deepEqual(result.problems, [])
     assert.equal(result.tableCount, 30)
-    assert.equal(result.descriptorCount, 65)
+    assert.equal(result.descriptorCount, 59)
   })
 
   it('reads the actual generated calling conventions without importing the module', () => {
     const source = readFileSync(join(repoRoot, ...GENERATED_FILE.split('/')), 'utf8')
     const descriptor = parseGeneratedForgeDescriptor(source, DESCRIPTOR_FILE)
     assert.equal(descriptor.packageName, FORGE_PACKAGE)
-    assert.equal(descriptor.methods.length, 65)
+    assert.equal(descriptor.methods.length, 59)
 
     /** @param {string} name Native method name without its namespace. */
     const actual = name => {
@@ -382,7 +382,7 @@ describe('the installed package identity and exact rc.1 pin', () => {
     })
     const { problems } = checkForgeSurface({ root })
     assert.equal(problems.length, 1)
-    assert.match(problems[0] ?? '', /expected exact 0\.3\.0-rc\.5/u)
+    assert.match(problems[0] ?? '', /expected exact 0\.4\.0-rc\.1/u)
   })
 
   it('rejects another installed release and a different package name', () => {
