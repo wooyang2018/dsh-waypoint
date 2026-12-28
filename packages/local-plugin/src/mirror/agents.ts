@@ -150,6 +150,15 @@ export class RemoteMirrorAgent implements MirrorAgent {
     this.#mirror.prompt(this.#runtime, message, 'steer')
   }
 
+  /**
+   * rc.1 `Agent.wake()`: consume already-pending inbox work without inserting a
+   * message. The pending inbox belongs to the owning host, so hand the wake to
+   * that host instead of starting any local work.
+   */
+  wake(): void {
+    this.#mirror.resumeQueued(this.#runtime)
+  }
+
   inject(): void {
     // Remote context injection is not part of the mirror protocol yet.
   }
@@ -259,6 +268,14 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
     void this.#deliver('steer', message).catch(error => {
       this.#reportBlank(error)
     })
+  }
+
+  /**
+   * rc.1 `Agent.wake()`: a draft has no remote Session to wake; once a delegate
+   * exists the wake is that delegate's to forward.
+   */
+  wake(): void {
+    this.#delegate?.wake()
   }
 
   /**

@@ -72,7 +72,7 @@ function fixture(options: FixtureOptions = {}) {
     stat: async (_s: unknown, _p: unknown, _sig: unknown) => { throw new Error('stock stat') },
     list: async (_s: unknown, _p: unknown, _sig: unknown) => { throw new Error('stock list') },
     changes: async function* (_s: unknown, _p: unknown, _sig: unknown) { throw new Error('stock changes') },
-    search: async (_s: unknown, _r: unknown, _sig: unknown) => { throw new Error('stock search') },
+    search: async (_s: unknown, _l: unknown, _r: unknown, _sig: unknown) => { throw new Error('stock search') },
     ...options.serviceOverrides,
   }
   const normalized = anchor.split('\\').join('/')
@@ -129,7 +129,7 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
     const { service, signal } = fixture({ client })
     let caught: unknown
     try {
-      await service.readBytes({ workspaceRoot: anchor }, 'huge.bin', {}, signal)
+      await service.readBytes({ workspaceRoot: anchor }, { path: 'huge.bin' }, {}, signal)
     } catch (error) {
       caught = error
     }
@@ -143,7 +143,7 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
 
   it('maps a request validation failure to gateway/bad-request instead of losing request/invalid', async () => {
     const { service, signal } = fixture({ client: {} })
-    const error = await service.read({ workspaceRoot: anchor }, 'a.txt', { offset: 0, limit: 1 }, signal).catch((e: unknown) => e)
+    const error = await service.read({ workspaceRoot: anchor }, { path: 'a.txt' }, { offset: 0, limit: 1 }, signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(error).error.code, 'gateway/bad-request')
   })
 
@@ -153,7 +153,7 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
       async fileBytes() { throw new Error('never read') },
     }
     const { service, signal } = fixture({ client })
-    const error = await service.readBytes({ workspaceRoot: anchor }, 'docs', {}, signal).catch((e: unknown) => e)
+    const error = await service.readBytes({ workspaceRoot: anchor }, { path: 'docs' }, {}, signal).catch((e: unknown) => e)
     const wire = rc5RpcFailure(error)
     assert.equal(wire.error.code, 'workspace-file/not-regular-file')
     assert.deepEqual(wire.error.details, { path: 'docs', kind: 'directory' })
@@ -165,16 +165,16 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
       fileBytes: async () => { throw Object.assign(new Error('not UTF-8 text: /remote/a.bin'), { code: 'workspace-file/not-text', details: { path: '/remote/a.bin' } }) },
     }
     const { service, signal } = fixture({ client })
-    const error = await service.read({ workspaceRoot: anchor }, 'a.bin', {}, signal).catch((e: unknown) => e)
+    const error = await service.read({ workspaceRoot: anchor }, { path: 'a.bin' }, {}, signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(error).error.code, 'workspace-file/not-text')
   })
 
   it('keeps an agent search-failed and maps blank queries to gateway/bad-request', async () => {
     const client = { async fileSearch() { throw Object.assign(new Error('rg missing'), { code: 'workspace-file/search-failed' }) } }
     const { service, signal } = fixture({ client })
-    const failed = await service.search({ workspaceRoot: anchor }, { query: 'name', excludedPaths: [], includeHidden: false, respectGitignore: true }, signal).catch((e: unknown) => e)
+    const failed = await service.search({ workspaceRoot: anchor }, { path: anchor }, { query: 'name', excludedPaths: [], includeHidden: false, respectGitignore: true }, signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(failed).error.code, 'workspace-file/search-failed')
-    const blank = await service.search({ workspaceRoot: anchor }, { query: '   ', excludedPaths: [], includeHidden: false, respectGitignore: true }, signal).catch((e: unknown) => e)
+    const blank = await service.search({ workspaceRoot: anchor }, { path: anchor }, { query: '   ', excludedPaths: [], includeHidden: false, respectGitignore: true }, signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(blank).error.code, 'gateway/bad-request')
   })
 
@@ -183,12 +183,12 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
       async fileList() { throw Object.assign(new Error('is outside the workspace'), { code: 'workspace-file/outside-workspace', details: { path: '/etc' } }) },
     }
     const { service, signal } = fixture({ client: named })
-    const refused = await service.list({ workspaceRoot: anchor }, '/etc', signal).catch((e: unknown) => e)
+    const refused = await service.list({ workspaceRoot: anchor }, { path: '/etc' }, signal).catch((e: unknown) => e)
     const wire = rc5RpcFailure(refused)
     assert.equal(wire.error.code, 'workspace-file/outside-workspace')
     assert.deepEqual(wire.error.details, { path: '/etc' })
     const broken = fixture({ client: { async fileList() { throw new Error('socket closed') } } })
-    const internal = await broken.service.list({ workspaceRoot: anchor }, '', broken.signal).catch((e: unknown) => e)
+    const internal = await broken.service.list({ workspaceRoot: anchor }, { path: '' }, broken.signal).catch((e: unknown) => e)
     const internalWire = rc5RpcFailure(internal)
     assert.equal(internalWire.error.code, 'gateway/internal')
     assert.equal(internalWire.error.message, 'socket closed')
@@ -202,7 +202,7 @@ describe('workspaceFiles failures keep their rc5 code through the Gateway', () =
       },
     }
     const { service, signal } = fixture({ client })
-    const frames = service.changes({ workspaceRoot: anchor }, '', signal)[Symbol.asyncIterator]()
+    const frames = service.changes({ workspaceRoot: anchor }, { path: '' }, signal)[Symbol.asyncIterator]()
     const error = await frames.next().then(() => undefined, (e: unknown) => e)
     const wire = rc5RpcFailure(error)
     assert.equal(wire.error.code, 'workspace-file/watch-unsupported')
@@ -225,9 +225,9 @@ describe('workspaceFiles routes by the scope Session id', () => {
     // The stock lookup built this scope from the replayed `workingDirectory`
     // projection: it names the remote absolute cwd, which is no local anchor.
     const scope = { sessionId: 'mirror-1', workspaceRoot: '/srv/project/sub' }
-    const read = await service.read(scope, 'a.txt', { offset: 1, limit: 1 }, signal)
+    const read = await service.read(scope, { path: 'a.txt' }, { offset: 1, limit: 1 }, signal)
     assert.equal(read.absolutePath, join(anchor, 'sub', 'a.txt'), 'a relative name is the scoped remote cwd, not the workspace root')
-    const listed = await service.list(scope, '', signal)
+    const listed = await service.list(scope, { path: '' }, signal)
     assert.deepEqual({ path: listed.path, entries: listed.entries }, { path: 'sub', entries: [{ name: 'a', type: 'file' }] })
     assert.deepEqual(calls, ['bytes:/srv/project/sub/a.txt', 'list:/srv/project/sub'])
   })
@@ -241,7 +241,7 @@ describe('workspaceFiles routes by the scope Session id', () => {
       client,
       bySession: id => id === 'mirror-1' ? { hostId: 'h', remoteRoot: '/srv/project', anchor } : undefined,
     })
-    const stat = await service.stat({ sessionId: 'mirror-1', workspaceRoot: '/srv/project' }, '', signal)
+    const stat = await service.stat({ sessionId: 'mirror-1', workspaceRoot: '/srv/project' }, { path: '' }, signal)
     assert.equal(stat.absolutePath, anchor)
     assert.deepEqual(calls, ['/srv/project'])
   })
@@ -258,17 +258,17 @@ describe('workspaceFiles routes by the scope Session id', () => {
       bySession: id => id === 'mirror-1' ? { hostId: 'h', remoteRoot: '/srv/project', anchor } : undefined,
     })
     const scope = { sessionId: 'mirror-1', workspaceRoot: '/srv/project' }
-    const inside = await service.readBytes(scope, 'pages/a.html', { baseFile: 'index.html' }, signal)
+    const inside = await service.readBytes(scope, { path: 'pages/a.html' }, { baseFile: 'index.html' }, signal)
     assert.equal(inside.absolutePath, join(anchor, 'pages', 'a.html'))
     // rc5's relativePath does not confine `..` to the workspace; the request is
     // resolved in the host's syntax against the base file's directory.
-    const outside = await service.readBytes(scope, '../secret', { baseFile: 'index.html' }, signal)
+    const outside = await service.readBytes(scope, { path: '../secret' }, { baseFile: 'index.html' }, signal)
     assert.equal(outside.absolutePath, join(anchor, '..', 'secret'))
   })
 
   it('keeps a local Session on the stock service', async () => {
     const { service, signal } = fixture({ bySession: () => undefined })
-    await assert.rejects(() => service.stat({ sessionId: 'local-1', workspaceRoot: '/home/me/project' }, 'a', signal), /stock stat/u)
+    await assert.rejects(() => service.stat({ sessionId: 'local-1', workspaceRoot: '/home/me/project' }, { path: 'a' }, signal), /stock stat/u)
   })
 
   it('answers a draft mirror whose record is known by Session id although its anchor is outside the lookup', async () => {
@@ -281,7 +281,7 @@ describe('workspaceFiles routes by the scope Session id', () => {
     })
     // A draft has no remote Session yet and no replayed cwd: rc5's lookup can
     // only answer with the deployment fallback, which is no anchor.
-    const stat = await service.stat({ sessionId: 'draft-1', workspaceRoot: '/some/where' }, 'sub', signal)
+    const stat = await service.stat({ sessionId: 'draft-1', workspaceRoot: '/some/where' }, { path: 'sub' }, signal)
     assert.equal(stat.absolutePath, join(anchor, 'sub'))
     assert.deepEqual(calls, ['/srv/draft/sub'])
   })
@@ -291,7 +291,7 @@ describe('workspaceFiles read follows rc5 page semantics', () => {
   it('keeps a long single line whole instead of rewriting it as truncated', async () => {
     const long = 'x'.repeat(40_000)
     const { service, signal } = fixture({ client: textClient(Buffer.from(`head\n${long}\ntail\n`, 'utf8')) })
-    const result = await service.read({ workspaceRoot: anchor }, 'minified.js', { offset: 1, limit: 10 }, signal)
+    const result = await service.read({ workspaceRoot: anchor }, { path: 'minified.js' }, { offset: 1, limit: 10 }, signal)
     assert.equal(result.lines, 3)
     assert.equal(result.text, `head\n${long}\ntail`)
     assert.equal(result.eof, true)
@@ -299,23 +299,23 @@ describe('workspaceFiles read follows rc5 page semantics', () => {
 
   it('keeps CR bytes of CRLF lines', async () => {
     const { service, signal } = fixture({ client: textClient(Buffer.from('one\r\ntwo\r\n', 'utf8')) })
-    const result = await service.read({ workspaceRoot: anchor }, 'win.txt', { offset: 1, limit: 10 }, signal)
+    const result = await service.read({ workspaceRoot: anchor }, { path: 'win.txt' }, { offset: 1, limit: 10 }, signal)
     assert.equal(result.text, 'one\r\ntwo\r')
     assert.equal(result.lines, 2)
   })
 
   it('refuses invalid UTF-8 and NUL bytes as workspace-file/not-text', async () => {
     const invalid = fixture({ client: textClient(Buffer.from([0x61, 0xff, 0x62])) })
-    const invalidError = await invalid.service.read({ workspaceRoot: anchor }, 'bad.bin', {}, invalid.signal).catch((e: unknown) => e)
+    const invalidError = await invalid.service.read({ workspaceRoot: anchor }, { path: 'bad.bin' }, {}, invalid.signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(invalidError).error.code, 'workspace-file/not-text')
     const nul = fixture({ client: textClient(Buffer.from('a\0b')) })
-    const nulError = await nul.service.read({ workspaceRoot: anchor }, 'nul.bin', {}, nul.signal).catch((e: unknown) => e)
+    const nulError = await nul.service.read({ workspaceRoot: anchor }, { path: 'nul.bin' }, {}, nul.signal).catch((e: unknown) => e)
     assert.equal(rc5RpcFailure(nulError).error.code, 'workspace-file/not-text')
   })
 
   it('refuses a page over maxBytes with too-large instead of shortening it', async () => {
     const { service, signal } = fixture({ client: textClient(Buffer.alloc(2 * 1024 * 1024 + 10, 97)) })
-    const error = await service.read({ workspaceRoot: anchor }, 'huge.txt', { offset: 1, limit: 1 }, signal).catch((e: unknown) => e)
+    const error = await service.read({ workspaceRoot: anchor }, { path: 'huge.txt' }, { offset: 1, limit: 1 }, signal).catch((e: unknown) => e)
     const wire = rc5RpcFailure(error)
     assert.equal(wire.error.code, 'workspace-file/too-large')
     assert.deepEqual(wire.error.details, { path: 'huge.txt', limit: 2 * 1024 * 1024 })
@@ -323,17 +323,17 @@ describe('workspaceFiles read follows rc5 page semantics', () => {
 
   it('reports eof only when the page reaches the last line, and zero lines past the end', async () => {
     const { service, signal } = fixture({ client: textClient(Buffer.from('l1\nl2\nl3\n', 'utf8')) })
-    const first = await service.read({ workspaceRoot: anchor }, 'a.txt', { offset: 1, limit: 2 }, signal)
+    const first = await service.read({ workspaceRoot: anchor }, { path: 'a.txt' }, { offset: 1, limit: 2 }, signal)
     assert.deepEqual({ text: first.text, lines: first.lines, eof: first.eof }, { text: 'l1\nl2', lines: 2, eof: false })
-    const past = await service.read({ workspaceRoot: anchor }, 'a.txt', { offset: 9, limit: 2 }, signal)
+    const past = await service.read({ workspaceRoot: anchor }, { path: 'a.txt' }, { offset: 9, limit: 2 }, signal)
     assert.deepEqual({ text: past.text, lines: past.lines, eof: past.eof, offset: past.offset }, { text: '', lines: 0, eof: true, offset: 9 })
   })
 
   it('does not leak the agent-only type field into rc5 stat or read results', async () => {
     const { service, signal } = fixture({ client: textClient(Buffer.from('a\n', 'utf8')) })
-    const stat = await service.stat({ workspaceRoot: anchor }, 'a.txt', signal)
+    const stat = await service.stat({ workspaceRoot: anchor }, { path: 'a.txt' }, signal)
     assert.deepEqual(Object.keys(stat).sort(), ['absolutePath', 'bytes', 'version'])
-    const read = await service.read({ workspaceRoot: anchor }, 'a.txt', {}, signal)
+    const read = await service.read({ workspaceRoot: anchor }, { path: 'a.txt' }, {}, signal)
     assert.equal(Object.hasOwn(read, 'type'), false)
   })
 })

@@ -6,7 +6,7 @@
  * native Session method silently local, or lets a table entry address the wrong
  * wire fields. The suite therefore drives the pure judgement and the file-shaped
  * gate against a synthetic repository in a temp directory, and separately reads
- * the real installed rc5 artifact so the fixture is not the only shape tested.
+ * the real installed rc.1 artifact so the fixture is not the only shape tested.
  * Nothing from the official generated module is copied into this repository.
  */
 import assert from 'node:assert/strict'
@@ -48,11 +48,11 @@ const BASE_TABLE = [
   { name: 'refresh', mode: 'call', fields: [] },
   { name: 'changesLens', mode: 'stream', fields: ['request'] },
   { name: 'changeRequestReview', mode: 'call', fields: ['url', 'headSha', 'fresh'] },
-  { name: 'worktreeCleanup', mode: 'call', fields: ['revision'] },
+  { name: 'requestWorktree', mode: 'call', fields: [] },
 ]
 
 /**
- * Generated declarations mirroring the real rc5 host artifact's relevant shapes:
+ * Generated declarations mirroring the real rc.1 host artifact's relevant shapes:
  * unary omits `mode`, stream carries `mode: 'stream'`, a lookup parameter has an
  * explicit `wire: 'sessionId'`, an ordinary parameter's wire defaults to its
  * name, and a directly named `sessionId` parameter omits `wire` entirely.
@@ -96,13 +96,10 @@ function baselineDescriptor() {
         { name: 'fresh', source: 'json' },
       ],
     },
-    'forgePanel/worktreeCleanup': {
+    'forgePanel/requestWorktree': {
       service: 'forgePanel',
       invocation: { kind: 'direct' },
-      parameters: [
-        { name: 'sessionId', source: 'json' },
-        { name: 'revision', source: 'json' },
-      ],
+      parameters: [{ name: 'sessionId', source: 'json' }],
     },
     // Native methods deliberately absent from FORGE_PANEL_METHODS.
     'forgePanel/changeRequestStates': {
@@ -261,26 +258,26 @@ function methodOf(methods, endpoint) {
   return found
 }
 
-describe('the installed official rc5 Forge descriptor', () => {
-  it('passes the repository gate and captures the real rc5 inventory', () => {
+describe('the installed official rc.1 Forge descriptor', () => {
+  it('passes the repository gate and captures the real rc.1 inventory', () => {
     // The devDependency is exact, so this always reads an installed artifact.
     // There is no condition here that could turn its absence into a skip.
     const result = checkForgeSurface()
     assert.deepEqual(result.problems, [])
-    assert.equal(result.tableCount, 36)
-    assert.equal(result.descriptorCount, 65)
+    assert.equal(result.tableCount, 30)
+    assert.equal(result.descriptorCount, 59)
   })
 
   it('reads the actual generated calling conventions without importing the module', () => {
     const source = readFileSync(join(repoRoot, ...GENERATED_FILE.split('/')), 'utf8')
     const descriptor = parseGeneratedForgeDescriptor(source, DESCRIPTOR_FILE)
     assert.equal(descriptor.packageName, FORGE_PACKAGE)
-    assert.equal(descriptor.methods.length, 65)
+    assert.equal(descriptor.methods.length, 59)
 
     /** @param {string} name Native method name without its namespace. */
     const actual = name => {
       const found = descriptor.methods.find(method => method.method === name)
-      assert.ok(found, `the installed rc5 descriptor must declare forgePanel/${name}`)
+      assert.ok(found, `the installed rc.1 descriptor must declare forgePanel/${name}`)
       return found
     }
     // Explicit lookup wire, stream mode.
@@ -294,8 +291,8 @@ describe('the installed official rc5 Forge descriptor', () => {
       { mode: 'unary', kind: 'direct', wires: ['sessionId'] },
     )
     // SessionId is itself a business parameter here (no lookup alias).
-    assert.deepEqual(actual('worktreeCleanup').parameters.map(p => p.wire), ['sessionId', 'revision'])
-    assert.equal(actual('worktreeCleanup').mode, 'unary')
+    assert.deepEqual(actual('requestWorktree').parameters.map(p => p.wire), ['sessionId'])
+    assert.equal(actual('requestWorktree').mode, 'unary')
     // A global read and a stream with no Session first wire stay outside the table.
     assert.deepEqual(actual('hostReadiness').parameters.map(p => p.wire), ['forge', 'host'])
     assert.deepEqual(actual('changeRequestStates').parameters, [])
@@ -304,7 +301,7 @@ describe('the installed official rc5 Forge descriptor', () => {
 
   it('parses the real protocol authority with all entries in order', () => {
     const table = parseForgePanelMethods(readFileSync(join(repoRoot, ...AUTHORITY_FILE.split('/')), 'utf8'))
-    assert.equal(table.length, 36)
+    assert.equal(table.length, 30)
     assert.deepEqual(table.filter(entry => entry.mode === 'stream').map(entry => entry.name), ['changesLens', 'follow'])
     assert.ok(table.every(entry => !entry.fields.includes('sessionId')))
   })
@@ -376,7 +373,7 @@ describe('an unreadable or incomplete Forge input fails closed', () => {
   })
 })
 
-describe('the installed package identity and exact rc5 pin', () => {
+describe('the installed package identity and exact rc.1 pin', () => {
   it('rejects a root devDependency that is not the exact pinned version', () => {
     const root = fixture({
       files: {
@@ -385,7 +382,7 @@ describe('the installed package identity and exact rc5 pin', () => {
     })
     const { problems } = checkForgeSurface({ root })
     assert.equal(problems.length, 1)
-    assert.match(problems[0] ?? '', /expected exact 0\.3\.0-rc\.5/u)
+    assert.match(problems[0] ?? '', /expected exact 0\.4\.0-rc\.1/u)
   })
 
   it('rejects another installed release and a different package name', () => {
@@ -516,10 +513,10 @@ describe('forward direction: every table entry must match its generated declarat
     assert.match(missing[0] ?? '', /remaining wire fields are \[url, headSha\] but FORGE_PANEL_METHODS expects \[url, headSha, fresh\]/u)
 
     const extra = problemsAfterMutation(methods => {
-      methodOf(methods, 'forgePanel/worktreeCleanup').parameters.push({ name: 'signal', source: 'json' })
+      methodOf(methods, 'forgePanel/requestWorktree').parameters.push({ name: 'signal', source: 'json' })
     })
     assert.equal(extra.length, 1)
-    assert.match(extra[0] ?? '', /forgePanel\/worktreeCleanup: remaining wire fields are \[revision, signal\] but FORGE_PANEL_METHODS expects \[revision\]/u)
+    assert.match(extra[0] ?? '', /forgePanel\/requestWorktree: remaining wire fields are \[signal\] but FORGE_PANEL_METHODS expects \[\]/u)
   })
 })
 

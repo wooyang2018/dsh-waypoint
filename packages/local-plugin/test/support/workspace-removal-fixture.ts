@@ -55,14 +55,27 @@ export async function removalFixture(
   let flushGate: Promise<void> | undefined
   let flushEntered: (() => void) | undefined
   let rowSeq = 0
-  const makeRow = (path: string, title: string) => ({
-    id: `workspace-${++rowSeq}`, path, title,
+  /** rc.1 keeps each workspace's directory and last change on its default environment. */
+  const environments = new Map<string, { readonly id: string; readonly path: string; readonly updatedAt: string; readonly createdAt: string }>()
+  const makeRow = (path: string, title: string) => {
+    const id = `workspace-${++rowSeq}`
+    const environmentId = `environment-${rowSeq}`
+    const at = '2026-01-01T00:00:00.000Z'
+    environments.set(environmentId, { id: environmentId, path, updatedAt: at, createdAt: at })
+    return {
+      id,
+      defaultEnvironmentId: environmentId,
+      path,
+      title,
+      createdAt: at,
+      updatedAt: at,
     sessionIds: new Set<string>(),
     async attachSession(id: string) { this.sessionIds.add(id) },
     // The real entity exposes this; a remote rename stops at the host and the
     // mirror then writes the accepted title through the same call.
     async setTitle(next: string) { this.title = next },
-  })
+    }
+  }
   const makeSession = (id: string, options: { seed?: SessionSnapshot['events']; meta?: Record<string, unknown> }) => {
     const events: Array<{ seq: number; type: string; data?: unknown; ignorable?: boolean }> = (options.seed ?? []).map(event => ({ ...event }))
     return {
@@ -79,6 +92,10 @@ export async function removalFixture(
   }
   const registry = {
     get: (id: string) => rows.get(id),
+    environments: {
+      mainDirectory: (id: string) => environments.get(id)?.path ?? '',
+      require: (id: string) => environments.get(id),
+    },
     async create(path: string, title: string) {
       const existing = [...rows.values()].find(row => row.path === path)
       if (existing !== undefined) return existing

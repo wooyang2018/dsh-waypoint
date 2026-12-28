@@ -57,6 +57,7 @@ interface WorkspaceRenameRequest {
 /** The slice of `WorkspaceView` the caller receives back. */
 interface WorkspaceViewLike {
   readonly workspaceId: WorkspaceId
+  readonly defaultEnvironmentId: string
   readonly path: string
   readonly title: string
   readonly sessionIds: readonly string[]
@@ -72,11 +73,17 @@ interface WorkspaceValueLike {
 /** The workspace entity the accepted title has to be read back from. */
 interface WorkspaceLike {
   readonly id: WorkspaceId
-  readonly path: string
+  readonly defaultEnvironmentId: string
   readonly title: string
   readonly sessionIds: readonly string[]
   readonly createdAt: string
   readonly updatedAt: string
+}
+
+/** rc.1 registry's environment store, as the stock `workspaceView` reads it. */
+interface WorkspaceEnvironmentsLike {
+  mainDirectory(environmentId: string): string
+  require(environmentId: string): { readonly updatedAt: string }
 }
 
 interface WorkspaceControllerLike {
@@ -201,13 +208,23 @@ function workspaceView(ctx: Context, workspaceId: WorkspaceId): WorkspaceViewLik
   // this id — but a registry deletion racing the accepted title would leave nothing
   // to project, and a made-up row would be worse than the stock method's refusal.
   if (workspace === undefined) throw notFoundError(workspaceId)
+  // rc.1: the directory and its last change live on the workspace's default
+  // environment, and a WorkspaceView carries both. Project them like the stock
+  // `workspaceView(workspace, environments)` in dsh-api-workspace-controller.
+  const environments = (registry as { readonly environments?: WorkspaceEnvironmentsLike }).environments
+  if (environments === undefined) throw notFoundError(workspaceId)
+  const environment = environments.require(workspace.defaultEnvironmentId)
+  const updatedAt = Date.parse(environment.updatedAt) > Date.parse(workspace.updatedAt)
+    ? environment.updatedAt
+    : workspace.updatedAt
   return {
     workspaceId: workspace.id,
-    path: workspace.path,
+    defaultEnvironmentId: workspace.defaultEnvironmentId,
+    path: environments.mainDirectory(workspace.defaultEnvironmentId),
     title: workspace.title,
     sessionIds: [...workspace.sessionIds],
     createdAt: workspace.createdAt,
-    updatedAt: workspace.updatedAt,
+    updatedAt,
   }
 }
 

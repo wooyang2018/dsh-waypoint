@@ -74,16 +74,6 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   const catalogInvalidators = new Set<(sessionId?: string, hostId?: string) => void>()
   const mirrors = new RemoteMirrorService(ctx, service, resolved)
   const forgePanels = new RemoteForgePanels(ctx, service, mirrors)
-  ctx.effect(
-    () => mirrors.setForgeArchiveReceipts(() => {}),
-    'dsh-waypoint: Forge archive receipts',
-  )
-  ctx.effect(
-    () => ctx.on('dsh-waypoint/host-disconnected', hostId => {
-      mirrors.forgetForgeArchiveReceipts(hostId)
-    }),
-    'dsh-waypoint: forget Forge archive receipts on disconnect',
-  )
   mirrors.setCatalogInvalidator((sessionId, hostId) => {
     for (const invalidate of catalogInvalidators) invalidate(sessionId, hostId)
   })

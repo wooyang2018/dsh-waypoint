@@ -24,7 +24,7 @@
 | 2 | ~~冷会话没有事件流，只能轮询~~ | — | **已关闭**：`assertCanFollow` 先 resume；触发点是既有的可见性信号（`isVisible`），所以挂载不 resume、打开才 resume | 三条远端 + 三条本地用例，含「重复上报不重复开流」 | — |
 | 20 | ~~转发命令的结果可能晚于它自己的请求超时~~ | — | **已关闭**：超时不再报失败，改为 `running` + 一条点名命令与秒数的通知；慢与卡死因此可区分（前者终有 `command/done`）。准入即答不可行——`commandId` 在 registry 私有的 `mintCommandId` 里，只有结算才可见 | 三条用例：超时→running+通知、真失败仍失败、用户取消仍拒绝 | — |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
-| 24 | 镜像会话的权限下拉目录仍然来自本地 Host（进程级 `permissionPresets.catalog()` 无 Session 参数，客户端目录是私有局部常量） | `dsh-permission-presets/src/index.ts`、`dsh-client-ui-permission-presets/src/client/catalog.ts` | rc5 上游尚未提供按会话寻址的目录或可替换的客户端目录服务；当前只做文档与错误提示 | 真机验收：远端配置一个本地没有的自定义 preset 时，镜像会话的 `/permission` 下拉列出远端选项，选中后远端接受；在此之前保持文档化限制与带参 `/permission <name>` 的远端告警 | — |
+| 24 | 镜像会话的权限下拉目录仍然来自本地 Host（进程级 `permissionPresets.catalog()` 无 Session 参数，客户端目录是私有局部常量） | `dsh-permission-presets/src/index.ts`、`dsh-client-ui-permission-presets/src/client/catalog.ts` | 0.4.0-rc.1 上游仍未提供按会话寻址的目录或可替换的客户端目录服务（已核对 rc.1 包源码：`catalog()` 无参数，`PermissionCatalogDirectory` 仍是私有单例）；当前只做文档与错误提示 | 真机验收：远端配置一个本地没有的自定义 preset 时，镜像会话的 `/permission` 下拉列出远端选项，选中后远端接受；在此之前保持文档化限制与带参 `/permission <name>` 的远端告警 | — |
 | 25 | ~~镜像子代理的模型选择被各入口统一拒绝~~ | — | **已关闭**：协议 `subagent.model-selection` 与专用子会话路由，经宿主 `subagents.selectModelByUser` 及持久化确认；四入口共享转发、采用规范化回执，未确认不清空为成功、不伪写本地。真实 native3 的仅宿主机支持/模型选择界面仍按下方缺口或覆盖率处理 | 路由/能力契约与四入口正例，`subagent/model-unconfirmed` 单测；证据见 `mirror-forwarding.test.ts` 与 `forwarded-control.test.ts` | — |
 | 26 | ~~真实主机上「256 个仍在运行的激活不被淘汰、满载时在创建前拒绝」尚未实测~~ | — | **已关闭**：独立 native3 实跑证明 256 个真实子代理的模型响应结束而真实工具执行仍在运行，回执全为 `running`；第 257 个在创建前因 `RECEIPT_LIMIT_REACHED` 拒绝，模型请求与 catalog 都不增加；释放最老的真实执行后新启动成功，最老终态回执被淘汰只留墓碑且不会释放其他运行句柄。探针覆盖的是明确的测试 profile 上界与父权限，不改插件和安装器默认值 | `packages/local-plugin/test-e2e/subagent-pressure.e2e.ts` 的满载、模型/catalog 不增、释放取消与墓碑断言；此前长模型连接方式不适用于该主机，不当作通过 | — |
 | 27 | ~~native3 的真实模型门控子代理分支尚未执行~~ | — | **已关闭**：无真实密钥默认经本机脚本端点与插件反向代理；提交 `e520e87` 的 native3 实跑通过：父会话完成一轮，fork 子会话含 `session/end-seed`，运行中停用专用 dispose 后 settled，取消传播到上游脚本响应。`SUBAGENT_START_E2E_MODEL=1`+`DEEPSEEK_API_KEY` 保留为可选真实供应商 smoke，未声称已跑 | 原生父轮次/fork seed/live dispose 实跑输出与 `subagent-start.e2e.ts` 断言 | — |
@@ -86,7 +86,9 @@
 
 **用户看到的行为**：装带原生 Forge UI 的 DSH 客户端，在连接了官方 Forge 套件的远端主机上打开镜像会话（或新建镜像草稿）的 Forge 面板：草稿页挂载原生面板后会物化出一个真实远端 Session；原生开关、分支名、进度卡、失败/重试/恢复入口与归档清理提示都由远端原生控制器驱动，工作树真实建在远端池内、归档按原生规则清除/保留，本地锚点不出现工作树或 Git 变异；没有 Forge 时只得到可操作失败，不退回本地工作树。
 
-**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 rc5 的原生 Forge UI 尚未完整验证**；`native3-mirror-acceptance` 等真机场景虽然已经在 `native3` 上运行并声明了 `forge.panel` 能力，但没有跑过任何观察 Forge 面板或 worktree 的场景，也没有相关截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、以及安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、真实 `worktree_created` / 远端目录与分支、外部删除后的恢复、归档清理钩子与异步回执、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的 A1–F2 矩阵，必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
+**0.4.0-rc.1 的变化**：rc.1 生成的 `forgePanel` 描述符移除了 worktree 生命周期方法（`cancelWorktree`、`continueInProject`、`retryWorktree`、`stopCreation`、`worktreeBases`、`worktreeCleanup`），并把 `requestWorktree` 收窄为只收 `sessionId`；`FORGE_PANEL_METHODS` 与 Forge 门禁改为匹配 30 方法面，依赖 `worktreeCleanup` 的归档回执路由已删除。上段行为描述中依赖那些方法的项（创建/停止/重试/恢复/归档清理提示）在 rc.1 不再存在可调用的原生接口，验收矩阵需按 rc.1 面重写。
+
+**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 0.4.0-rc.1 的原生 Forge UI 尚未完整验证**；`native3` 上已跑通 `native3-mirror-acceptance`（rc.1，54 项检查 pass），它证明的是同构建部署、能力广告、路由 active、工作区与会话镜像和 export 防护，不是打开 Forge 面板或观察远端 worktree；目前没有 Forge 面板/worktree 场景、截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、以及安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、`requestWorktree`/`restoreWorktree` 在 rc.1 面下的真实行为、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的验收矩阵（需按 rc.1 裁剪后的方法面重写），必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
 
 试过并失败的路径（或尚未试过的路径）：
 
@@ -94,9 +96,9 @@
 |---|---|
 | 用单测或替身原生网关宣称 Forge 面板与 worktree 可用 | 不是：只证明表内方法映射、失败重建、可用性门与协调器分类；原生网关权限与原生 UI 行为未由此证明 |
 | 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/bundles/ensure`，不观察官方套件选择或原生 Forge 面板 |
-| 直接跑真实主机会话 | 已跑过其它真机场景（如 `native3-mirror-acceptance`、`subagent-continuation-ui`），但没有任何场景打开原生 Forge 面板或观察远端 worktree；rc5 真实 UI 的 Forge 面板仍待完整验证 |
+| 直接跑真实主机会话 | `native3-mirror-acceptance` 已在 0.4.0-rc.1 真机上通过（54 项检查），但没有任何场景打开原生 Forge 面板或观察远端 worktree；0.4.0-rc.1 真实 UI 的 Forge 面板仍待完整验证 |
 
-**验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生开关创建/失败/停止/重试/撤回、模型工具 `worktree_enter` / `worktree_exit`、目录删除后的原生恢复、归档清理的清除/保留/失败与影子删除后的回执，以及本地非镜像会话回归。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
+**验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；按 rc.1 裁剪后的 `forgePanel` 方法面逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生开关创建/失败/停止/重试、`requestWorktree`/`restoreWorktree` 与 `worktree_enter` / `worktree_exit`、以及本地非镜像会话回归（worktree 生命周期方法已从 rc.1 面移除，对应条目以 rc.1 真实描述符为准）。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
 
 ### 人工验收：需要一个人，不写进代码
 
@@ -108,7 +110,7 @@
 
 **为什么自动化不了**：适配器层已经钉住了——`mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件断言 `desktopFiles.open` 与 `desktopFiles.applications` 对宿主路径拒并点名主机、镜像锚点及其下路径同样被拒、本地路径与本地应用透传照旧、歧义主机不猜测、形状变化时不安装、卸载后恢复原方法；`patch-contract-shape.test.ts` 对真实 `DesktopFiles.prototype` 核对签名表。缺的是**入口那一步**：这个动作的触发器在 DSH 客户端里，而 `ui` verb 只认识它自己那套 role/selector；也没有一个可观测的产物能证明「本机的某个应用没有/有被要求打开一个文件」——那正是点转发链接那条已经付过代价的形状。
 
-**现状（pinned 0.3.0-rc.5）**：路径打开由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`）。本插件的 `installMirroredPathOpening` 现在替换的是这两个方法（`index.ts` 的 `inject` 表按服务名 `desktopFiles` 安装），因此这条在实现层已经成立、不再是一个空操作入口；剩下的只是下面的真桌面人工步骤。适配器把 `applications` 对这些路径也做成同一份点名主机的拒绝，而不是 `[]`——空列表会被界面读成「没有关联应用」而非「文件在另一台机器上」。
+**现状（pinned 0.4.0-rc.1）**：路径打开由 host 级 `desktopFiles.open` / `desktopFiles.applications` 提供（`@deepseek-ai/dsh-api-workspace-files` 的 `WorkspaceFiles` 构造时挂载的 `DesktopFiles`；rc.1 包中这两个方法仍在，形状与 rc.5 相同：`open(request, signal)` 的请求含可选 `action`/`application`，`applications(request, signal)` 同签名）。本插件的 `installMirroredPathOpening` 由 `surface-executor.ts` 按 `surface-manifest.ts` 的 `host/path-opening` 行安装，替换这两个方法，因此这条在实现层已经成立、不再是一个空操作入口；剩下的只是下面的真桌面人工步骤。适配器把 `applications` 对这些路径也做成同一份点名主机的拒绝，而不是 `[]`——空列表会被界面读成「没有关联应用」而非「文件在另一台机器上」。
 
 试过并失败的路径：
 
@@ -159,30 +161,30 @@
 
 **用户看到的行为**：在浏览器里打开镜像会话的时间线面板，看到远端任务树，能通过面板控件改优先级、暂停/继续、添加一条讨论；即使本地也启用了 `@deepseek-ai/dsh-timeline`，等过一个报告间隔后本地仍无 `plugin:timeline/report|request|failure`，远端也不因本地 arm 而重复报告；PlanChip、权限当前值与时间线面板显示与远端一致。
 
-**已经由真机脚本证明的那一半**：在 `native3` 上经插件的 `provisionRemoteAgent` 把一次性远程 `DSH_HOME`（`/tmp/waypoint-rc5-timeline-20261228/dsh-home`）provision 为当前构建，并用官方 `dsh plugin --profile web add @deepseek-ai/dsh-timeline@0.3.0-rc.5` 启用远端和本地隔离 profile 的 timeline；把一个隔离本地 Host 的 `host/session/create` 连接到该远端后：
+**已经由真机脚本证明的那一半（rc5 时代）**：在 `native3` 上经插件的 `provisionRemoteAgent` 把一次性远程 `DSH_HOME`（`/tmp/waypoint-rc5-timeline-20261228/dsh-home`）provision 为当时构建，并用官方 `dsh plugin --profile web add @deepseek-ai/dsh-timeline@0.3.0-rc.5` 启用远端和本地隔离 profile 的 timeline；把一个隔离本地 Host 的 `host/session/create` 连接到该远端后：
 
 - 经本地 `/timeline/edit` 的 import 和 priority（使用 **本地** `session-…` id）均返回 `ok:true`，远端 session JSONL 新增 `plugin:timeline/import`、`plugin:timeline/import-ready`、`plugin:timeline/priority`，且每条记录的 `data.sessionId` 是**远端** id；本地镜像 Session 的 `session.v4.jsonl.zstd` 仍只有 `session` 头记录（0 条 `plugin:timeline/*`）。
 - 直接读远端 `sessionProjections(remoteId)` 返回 `timeline.trees[0] = { title: 'Real-host timeline acceptance', tasks[0].priority: 'P0' }`；本地远端投影的 `plugin:timeline/*` 记录与真实 `timeline` 面板投影的界面显示尚未在真实浏览器里核对。
 - 本地也在隔离 profile 启用了 timeline，并设 `reportsEnabled: true`、`intervalMs: 60000`、`reminderIterations: 1`；等待 70 s 后远端与本地 JSONL 都未新增 `plugin:timeline/report|request|failure`（远端 `reportsEnabled` 关闭、本轮没有真实模型请求，因此只证明「本地 60 s 报告周期没有在镜像会话上产生本地报告」，不是「远端报告功能全流程」）。
 - 这次试验同时抓到并修复了一个**只有真机才暴露**的缺陷：`installHttpGuard` 原先装在插件根作用域，真实 rc5 Host 的 `connection.admit()` 在 Cordis 代理上抛出 `cannot get property "connection.authentication" without inject`，`admitOwner` 吞掉后所有镜像 HTTP 请求都落回 stock 路由（单测直接调 listener 的双桩看不到）。修法是把 guard 装到同时注入 `webServer` 与 `connection.authentication` 的 child 作用域，并新增 `http-guard-wiring` 测试钉住接线形状。
 
-**2026-12-28 追加**：本轮在一次性远端 home 上实机验证了受管 Timeline 的按需自动启用（默认关闭 → `/timeline/edit` 触发 ensure → import/priority 成功，远端 JSONL 有 `plugin:timeline/*` 且 pid 未变）以及原生 Plugins 页手动关闭/重新打开与台账联动；详见 `reports/rc5-verify.md` 与「受管官方套件的自动启用与手动关闭」条目。
+**2026-12-28 追加**：本轮在一次性远端 home 上实机验证了受管 Timeline 的按需自动启用（默认关闭 → `/timeline/edit` 触发 ensure → import/priority 成功，远端 JSONL 有 `plugin:timeline/*` 且 pid 未变）以及原生 Plugins 页手动关闭/重新打开与台账联动；详见 `reports/rc5-verify.md` 与「受管官方套件的自动启用与手动关闭」条目。这些是 rc5 实测；0.4.0-rc.1 未重跑，保留为历史证据。
 
-**仍未自动化/未在真机 UI 上验证**：浏览器里的时间线侧栏面板交互（通过按钮而不是直接 HTTP RPC）、PlanChip 与权限当前值的像素/aria 断言、远端报告定时器在有模型轮次时真正生成 report 且不重复、真机报告周期下的 `timeline/request|failure` 负向断言；以及 `open-in-app` 拒绝的 UI 提示。
+**仍未自动化/未在真机 UI 上验证**：浏览器里的时间线侧栏面板交互（通过按钮而不是直接 HTTP RPC）、PlanChip 与权限当前值的像素/aria 断言、远端报告定时器在有模型轮次时真正生成 report 且不重复、真机报告周期下的 `timeline/request|failure` 负向断言；以及 `open-in-app` 拒绝的 UI 提示。0.4.0-rc.1 上仍保留同一缺口：rc.1 的 `dsh-timeline` 源码中 reports/reminders/append 仍经 `storage.available(session)` 门（已核对 rc.1 包源码），但尚未在 rc.1 真机 UI 上重跑时间线场景；`native3-mirror-acceptance` 的 rc.1 通过记录不覆盖面板交互与报告定时器。
 
 试过并失败的路径：
 
 | 尝试 | 结果 |
 |---|---|
 | 仅在本地单测里安装 `installMirrorTimelineStorageGate` 并断言 `available({id: mirror})` 为 false | 证明闸门逻辑；不证明真实 dsh-timeline 的 reports/reminders 在镜像上真的不再触发 |
-| 检查 rc5 源码中 reports/reminders/append 均经 `storage.available` 门 | 只读源码证据（`dsh-timeline` 的 `reports.ts`、`reminders.ts` 与 `storage.ts` 中都以 `storage.available(session)` 为闸门），不是运行证据 |
+| 检查 rc5 源码中 reports/reminders/append 均经 `storage.available` 门 | 只读源码证据（`dsh-timeline` 的 `reports.ts`、`reminders.ts` 与 `storage.ts` 中都以 `storage.available(session)` 为闸门），不是运行证据；rc.1 包仍保留同一 `storage.available(session: Session)` 门（已核对 0.4.0-rc.1 包源码） |
 | 对 `native3` 跑 `env-certify`（主 checkout 的旧 agent，`--out test-results/rc5-timeline-accept`） | 可达但退出 2 `environment-invalid`：主机 agent 与插件档案里的 agent 版本不一致；后改为在一次性 `/tmp` home 上 provision，没有动生产 `~/.dsh` 或全局 npm 前缀 |
 | 对 `native3` 用当前构建的隔离本地 Host + 一次性远端 home 跑 RPC 级 timeline 导入/优先级 | 通过：见上「已经由真机脚本证明的那一半」；日志与结构化报告在 `test-results/rc5-timeline-real/`（本机，gitignored） |
 | 走真实浏览器控件点时间线面板 | 本轮未写；需要 `ui` driver 的可复用侧栏控件选择器与 UIs 断言，作为下一个验收场景 |
 
 **人工验收怎么做**：
 
-1. 在隔离的 `DSH_HOME`（如 `node scripts/test/test-sandbox.mjs`）与一次性远端测试主机上，按上面的方式启用远端和本地 `@deepseek-ai/dsh-timeline@0.3.0-rc.5`，不要使用生产 `~/.dsh`；
+1. 在隔离的 `DSH_HOME`（如 `node scripts/test/test-sandbox.mjs`）与一次性远端测试主机上，按上面的方式启用远端和本地 `@deepseek-ai/dsh-timeline@0.4.0-rc.1`，不要使用生产 `~/.dsh`；
 2. 打开镜像会话 → 时间线面板显示远端任务树（经投影叠加）；
 3. 面板改优先级、暂停/继续、加一条讨论 → 比对远端会话日志和本地镜像 Session 的 JSONL：远端有新记录、本地无 `plugin:timeline/*`；
 4. 等过一个本应触发报告的间隔 → 本地仍无 `plugin:timeline/report|request|failure`，远端没有因本地 arm 产生的重复报告；
@@ -193,7 +195,7 @@
 
 **用户看到的行为**：`autoProvision` 生效值为真时，连接期由远端原生 `pluginManager` 确保受管官方套件（Forge；本地组合 Timeline 时也包括 Timeline）；镜像 `/timeline/edit` 在远端未启用时按需 ensure 并重试一次，而不是直接报 `timeline/unavailable`。用户经远端原生 Plugins 页手动关闭的套件保持关闭，后续请求返回 `timeline/unavailable`（`details.reason: 'manually-disabled'`）或 Forge 的 `waypoint/forge-unavailable`，不调用 setter、不重启；重新打开后恢复。
 
-**已经由真实主机证明的部分**（`native3` 一次性 `/tmp/waypoint-rc5-managed-20261228`，rc5 0.3.0-rc.5，当前构建 agent `2.2.3-dev-20261228-055353-kgom`，隔离本地 Host；证据在 `test-results/rc5-verify/`，详见 `reports/rc5-verify.md`）：
+**已经由真实主机证明的部分**（`native3` 一次性 `/tmp/waypoint-rc5-managed-20261228`，rc5 0.3.0-rc.5，当时构建 agent `2.2.3-dev-20261228-055353-kgom`，隔离本地 Host；证据在 `test-results/rc5-verify/`，详见 `reports/rc5-verify.md`）。**0.4.0-rc.1 现状**：这些实测是 rc5 时代产物；rc.1 适配只重跑了 `native3-mirror-acceptance`（54 项检查 pass），未重跑受管套件的真机 UI 流程，下面这些边界在 rc.1 上仍按未验证处理：
 
 - 首次连接 `autoProvision: true`：远端 manifest 由原生管理器选中 `@deepseek-ai/dsh-experimental-forge-bundle`，台账记 `forge.enabled=true` 与三个必需行 true；本地未组合 Timeline 时连接期不主动启用 Timeline。
 - 远端 Timeline 默认关闭时，经本地 `/timeline/edit` 的 `import` 触发按需 ensure，原生选中 `@deepseek-ai/dsh-timeline` 后同一请求重试成功（`ok:true`），随后 `priority` 成功；远端 session JSONL 出现 `plugin:timeline/import`、`import-ready`、`priority`，`data.sessionId` 为远端 id；远端 DSH pid 未变（HMR `applied`，未重启）。
@@ -210,10 +212,12 @@
 | 行级手动关闭（`setPluginEnabled` 关闭 `timeline-experimental` 或 Forge 必需行）的真实 UI 路径 | `ManagedBundleEnsurer` 单测；未在真实 Plugins 页逐行点击 |
 | 台账损坏/不可写、旧 agent 无 `bundles.ensure` 的真实主机路径 | 单测；未单独实机重跑 |
 
-**人工验收怎么做**：在一次性远端 home 上按 `reports/rc5-verify.md` 的脚本流程连接隔离本地 Host；在远端原生 Plugins 页关闭/重新打开 Timeline 或 Forge，观察 manifest、`$DSH_HOME/waypoint-agent/managed-bundles.json` 与镜像 `/timeline/edit` 的结果；再分别用 `autoProvision: false` 与无 HMR/`remoteStart: none` 的 profile 验证负向与重启边界。
+**人工验收怎么做**：在一次性远端 home 上按 `reports/rc5-verify.md` 的脚本流程连接隔离本地 Host（0.4.0-rc.1 环境按 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) 把版本换成 rc.1）；在远端原生 Plugins 页关闭/重新打开 Timeline 或 Forge，观察 manifest、`$DSH_HOME/waypoint-agent/managed-bundles.json` 与镜像 `/timeline/edit` 的结果；再分别用 `autoProvision: false` 与无 HMR/`remoteStart: none` 的 profile 验证负向与重启边界。
 
 
 ### 已闭环的五项证据核对（2026-12-28）
+
+以下五项是 rc5 时代的实测/核对结论；0.4.0-rc.1 适配只重跑了 `native3-mirror-acceptance`（54 项检查 pass，证明同构建部署、能力广告、路由 active、工作区与会话镜像和 export 防护），没有逐项重跑下面五项，待 rc.1 真机再确认前保留为历史证据。
 
 - **rc5 Electron 主进程 URL 策略**：解包安装版 `app.asar` 的 `lib/main.js` / `lib/preload-app.cjs`（rc5 0.3.0-rc.5）只读核对并形成结论，不再作为待验证缺口：主窗口 `setWindowOpenHandler(() => ({action:'deny'}))` 与 `will-navigate` 只允许 `dsh-app:` 同源 http，其他 http(s) 交给 `shell.openExternal`；Browser 的 Electron `<webview>` guest 走 `allowedNavigation`（http/https、无用户名密码、非应用 host），`window.open` 的主帧请求以 lease 事件送回 renderer 的 `openRequested`，同页导航/重定向由主进程校验；preload 只暴露 lease-scoped `onOpenRequested`，没有可挂接的主进程 URL 策略插件钩子。因此插件的只读 URL 结论是：普通文档链接可拦截；地址栏手输、右键在侧栏打开、`onOpenRequested` 与 webview 内部导航不转发，维持 [port-forwarding.md](../internals/port-forwarding.md) 的架构边界。本轮未运行隔离 DSH Desktop 真桌面交互；桌面层剩余 UI 证据见验收条目，而不是未决业务代码。
 - **`/api/file` 真机**：rc5 一次性远端 Host 实测通过。镜像 workspace 内 18 B 文本返回 200 与完整字节；33 MiB PNG 返回 200、Content-Length 34 603 008、`image/png`，并先走 302 `v=` 版本重定向；51 MiB 文件返回 413 `file exceeds byte limit`；工作区外的远端绝对路径返回 404（本地回退语义）。行为已写入 [files-and-terminals.md](../internals/files-and-terminals.md#apifile-的远端媒体读取)。证据：`test-results/rc5-evidence/evidence.json`、`media.json`。无待办代码。

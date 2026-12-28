@@ -51,12 +51,13 @@ describe('native workspace registry removal', () => {
       const registry = f.ctx.workspaceRegistry
       const id = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
       const row = registry.get(WorkspaceId(id))!
+      const directory = registry.environments.mainDirectory(row.defaultEnvironmentId)
       const sessionId = f.service.localSessionId(f.host.id, 'remote-session')!
       assert.equal(await registry.delete(WorkspaceId(id)), true)
       await f.service.sync()
       await f.service.sync()
       assert.equal(registry.list().length, 0)
-      await access(row.path)
+      await access(directory)
       assert.equal(f.sessions.has(sessionId), false, 'the shadow Session is deleted, not archived')
       assert.equal(f.agents.size, 0)
       assert.equal(f.effects.cancellations, 0)

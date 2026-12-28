@@ -101,7 +101,6 @@ async function agentDouble(options: {
 
 function mirrorDouble(overrides: {
   readonly active?: { hostId: string; remoteSessionId: string }
-  readonly receipt?: { hostId: string; remoteSessionId: string }
   readonly materialize?: (id: string) => Promise<string>
 } = {}) {
   let active = overrides.active
@@ -109,7 +108,6 @@ function mirrorDouble(overrides: {
   let pending: Promise<string> | undefined
   return {
     mirrorFor: (id: string) => id === 'local-mirror-id' ? active : undefined,
-    forgeArchiveReceipt: (id: string) => id === 'archived-local-id' ? overrides.receipt : undefined,
     async remoteSessionForForgePanel(id: string) {
       assert.equal(id, 'local-mirror-id')
       // Join one in-flight materialization as the real single-flight does. A
@@ -238,7 +236,7 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
       assert.equal(await test.panels.call('local-mirror-id', 'refresh', {}), null)
       outcome = { ok: false, error: failure }
       let caught: any
-      try { await test.panels.call('local-mirror-id', 'requestWorktree', { from: null, name: 'x' }) } catch (error) { caught = error }
+      try { await test.panels.call('local-mirror-id', 'requestWorktree', {}) } catch (error) { caught = error }
       assert.equal(caught.name, 'RemoteError')
       assert.equal(caught.isDSHRemoteError, true)
       assert.equal(caught.code, failure.code)
@@ -254,7 +252,7 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
       host: { availability: { status: 'not-connected' } },
       mirrors: mirrorDouble({ materialize: async () => { throw new Error('must not materialize') } }),
     })
-    for (const method of ['follow', 'refresh', 'requestWorktree', 'cancelWorktree', 'worktreeCleanup'] as const) {
+    for (const method of ['follow', 'refresh', 'requestWorktree', 'restoreWorktree'] as const) {
       await refusal(() => test.panels.call('local-mirror-id', method, {}), 'not-connected', /not connected/i)
     }
     assert.deepEqual(test.mirrors.materializations, [])
@@ -371,7 +369,7 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
     assert.equal(caught.details.retryable, true)
   })
 
-  it('keeps the local safety boundary on unknown Sessions and single-method archive receipts', async () => {
+  it('keeps the local safety boundary on unknown Sessions', async () => {
     const wire = await agentDouble()
     try {
       const mirrors = mirrorDouble()
@@ -383,19 +381,7 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
         await refusal(() => test.panels.call('archived-local-id', method, {}), 'not-connected', /./)
       }
       assert.equal(mirrors.materializations.includes('archived-local-id'), false)
-      assert.equal(test.panels.owns('archived-local-id', 'worktreeCleanup'), false)
       mirrors.mirrorFor = () => undefined
-      const receiptMirrors = mirrorDouble({ receipt: { hostId: 'host-test', remoteSessionId: 'remote-archived-id' } })
-      receiptMirrors.mirrorFor = () => undefined
-      const archived = adapter({ host: { agent: wire.client, capabilities: [] }, mirrors: receiptMirrors })
-      assert.equal(archived.panels.owns('archived-local-id', 'worktreeCleanup'), true)
-      assert.equal(archived.panels.owns('archived-local-id', 'follow'), false)
-      // Receipt routing needs a genuinely connected agent. Capability on health
-      // is not re-advertised by the archive hook.
-      assert.deepEqual(await archived.panels.call('archived-local-id', 'worktreeCleanup', { revision: null }), { sessionId: 'remote-archived-id', method: 'worktreeCleanup', args: { revision: null } })
-      assert.deepEqual(wire.calls.at(-1), { sessionId: 'remote-archived-id', path: forgePanelCallPath('remote-archived-id'), body: { method: 'worktreeCleanup', args: { revision: null } } })
-      const disconnected = adapter({ host: { agent: undefined }, mirrors: receiptMirrors })
-      await refusal(() => disconnected.panels.call('archived-local-id', 'worktreeCleanup', { revision: null }), 'not-connected', /not connected/i)
     } finally { await wire.close() }
   })
 
@@ -474,14 +460,14 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
       controller.abort()
       await assert.rejects(pending, (error: any) => !isForgeUnavailableError(error))
       await closed
-      // Native cancellation: no synthetic frames, no cancelWorktree/stopCreation sent.
+      // Native cancellation: no synthetic frames and no extra worktree calls sent.
       const streamController = new AbortController()
       const iterable = test.panels.watch('local-mirror-id', 'changesLens', { request: { page: 1 } }, streamController.signal)
       assert.deepEqual((await iterable.next()).value, { frame: 1 })
       streamController.abort()
       assert.equal((await iterable.next()).done, true)
       assert.deepEqual(wire.calls.map(call => (call.body as ForgePanelRequest).method), ['refresh', 'changesLens'])
-      assert.equal(wire.calls.some(call => (call.body as ForgePanelRequest).method === 'cancelWorktree' || (call.body as ForgePanelRequest).method === 'stopCreation'), false)
+      assert.equal(wire.calls.some(call => ['cancelWorktree', 'stopCreation', 'worktreeCleanup'].includes((call.body as ForgePanelRequest).method as string)), false)
     } finally { await wire.close() }
   })
 

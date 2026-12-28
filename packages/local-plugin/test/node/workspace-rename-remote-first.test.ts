@@ -76,7 +76,9 @@ async function mounted(options: { readonly capabilities?: readonly string[] } = 
     const localId = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)
     assert.ok(localId !== undefined, 'the fixture must have mirrored its workspace')
     const controller = f.ctx.get('workspaceController') as unknown as {
-      rename(request: { workspaceId: string; title: string }): Promise<{ workspace: { title: string } }>
+      rename(request: { workspaceId: string; title: string }): Promise<{
+        workspace: { title: string; defaultEnvironmentId: string; path: string }
+      }>
     }
     return { ...f, fetchRoute, controller, calls, stockRenames, localId, restore }
   } catch (error) {
@@ -112,6 +114,10 @@ describe('mirrored workspace rename', () => {
       // What the caller receives is the row as it stands after the accepted title,
       // which is the `WorkspaceValue` shape the stock controller answers with.
       assert.equal(accepted.workspace.title, `${f.host.label} · Renamed project`)
+      // rc.1's WorkspaceView carries the default environment and the directory
+      // resolved through it; `Workspace.path` no longer exists on the entity.
+      assert.equal(accepted.workspace.defaultEnvironmentId, f.registry.get(f.localId)?.defaultEnvironmentId)
+      assert.equal(accepted.workspace.path, f.registry.get(f.localId)?.path)
     } finally {
       f.restore()
       await f.close()

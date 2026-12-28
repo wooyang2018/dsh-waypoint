@@ -5,13 +5,13 @@
  * `engines.dsh`, `dsh.compatibility.dsh` and every `@deepseek-ai/dsh*` peer
  * carry the same single range:
  *
- *     >=0.3.0-rc.5 <0.4.0-0
+ *     >=0.4.0-rc.1 <0.5.0-0
  *
  * DSH evaluates it with `semver.satisfies(runtime, range, { includePrerelease: true })`;
  * npm and pnpm use semver's defaults, where a prerelease of `X.Y.Z` is admitted
  * only when a comparator sits on the same `X.Y.Z` tuple and carries a prerelease
- * tag. The lower bound is rc.5, the only rc target this tree now supports; both
- * evaluators refuse older rc builds and the upper bound refuses the 0.4 line.
+ * tag. The lower bound is rc.1, the only rc target this tree now supports; both
+ * evaluators refuse older minor lines and the upper bound refuses the 0.5 line.
  *
  * This test pins the shape and both readings, so neither can drift silently.
  * See docs/contributing/adapting-to-dsh-releases.md.
@@ -42,15 +42,15 @@ const COUPLED_PEERS: readonly {
 }[] = [
   {
     name: '@deepseek-ai/cordis',
-    range: '>=4.2.0 <4.3.0',
-    admitted: ['4.2.0', '4.2.1', '4.2.9'],
-    refused: ['4.1.9', '4.3.0', '4.3.0-rc.1', '4.0.0'],
+    range: '>=4.3.0 <4.4.0',
+    admitted: ['4.3.0', '4.3.1', '4.3.9'],
+    refused: ['4.2.1', '4.2.9', '4.4.0', '4.4.0-rc.1', '4.0.0'],
   },
   {
     name: '@deepseek-ai/schemastery',
-    range: '>=3.20.0 <4.0.0',
-    admitted: ['3.20.0', '3.20.1', '3.99.0'],
-    refused: ['3.19.9', '4.0.0', '4.0.0-rc.1'],
+    range: '>=3.21.0 <4.0.0',
+    admitted: ['3.21.0', '3.21.1', '3.99.0'],
+    refused: ['3.20.0', '3.20.1', '3.19.9', '4.0.0', '4.0.0-rc.1'],
   },
 ]
 
@@ -58,9 +58,8 @@ const COUPLED_PEERS: readonly {
  * Every DSH release this range has to decide, with what each evaluator answers.
  *
  * `dsh` is what the harness's own check answers (prerelease-inclusive); `npm`
- * is what an installer answers (semver defaults). The 0.2 line is outside the
- * supported range: the plugin's session-store imports exist only from 0.3, so
- * neither evaluator may accept it.
+ * is what an installer answers (semver defaults). The 0.2 and 0.3 lines are
+ * outside the supported range: this tree targets the 0.4 line only.
  */
 const VERSIONS: readonly { version: string; dsh: boolean; npm: boolean }[] = [
   { version: '0.2.1-rc.5', dsh: false, npm: false },
@@ -71,11 +70,13 @@ const VERSIONS: readonly { version: string; dsh: boolean; npm: boolean }[] = [
   { version: '0.3.0-rc.2', dsh: false, npm: false },
   { version: '0.3.0-rc.3', dsh: false, npm: false },
   { version: '0.3.0-rc.4', dsh: false, npm: false },
-  { version: '0.3.0-rc.5', dsh: true, npm: true },
-  { version: '0.3.0', dsh: true, npm: true },
-  { version: '0.3.1', dsh: true, npm: true },
-  { version: '0.4.0-rc.1', dsh: false, npm: false },
-  { version: '0.4.0', dsh: false, npm: false },
+  { version: '0.3.0-rc.5', dsh: false, npm: false },
+  { version: '0.3.0', dsh: false, npm: false },
+  { version: '0.3.1', dsh: false, npm: false },
+  { version: '0.4.0-rc.1', dsh: true, npm: true },
+  { version: '0.4.0', dsh: true, npm: true },
+  { version: '0.4.1', dsh: true, npm: true },
+  { version: '0.5.0', dsh: false, npm: false },
 ]
 
 interface Comparator {
@@ -191,9 +192,9 @@ describe('DSH dependency range', () => {
       }
     })
 
-    it(`${label} refuses the 0.4 line under both readings`, () => {
+    it(`${label} refuses the 0.5 line under both readings`, () => {
       const range = manifest.engines.dsh
-      for (const version of ['0.4.0-rc.1', '0.4.0', '0.4.1']) {
+      for (const version of ['0.5.0', '0.5.1']) {
         assert.equal(satisfies(version, range, true), false, `${version} must be refused under DSH rules`)
         assert.equal(satisfies(version, range, false), false, `${version} must be refused under npm rules`)
       }
@@ -207,12 +208,12 @@ describe('DSH dependency range', () => {
     assert.throws(() => parseRange('^0.3.0'), /unsupported comparator/u)
   })
 
-  it('keeps the supported 0.3 line installable', () => {
+  it('keeps the supported 0.4 line installable', () => {
     const range = PLUGIN.engines.dsh
-    for (const version of ['0.3.0-rc.5', '0.3.0', '0.3.1']) {
+    for (const version of ['0.4.0-rc.1', '0.4.0', '0.4.1']) {
       assert.equal(satisfies(version, range, false), true, `npm must install on ${version}`)
     }
-    for (const version of ['0.2.2-rc.5', '0.2.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']) {
+    for (const version of ['0.2.2-rc.5', '0.2.2', '0.3.0-rc.1', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.1']) {
       assert.equal(satisfies(version, range, false), false, `npm must refuse ${version}`)
     }
   })

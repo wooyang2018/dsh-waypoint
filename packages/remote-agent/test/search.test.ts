@@ -1,5 +1,5 @@
 /**
- * The agent-side search bridge forwards to the remote Host's own rc5
+ * The agent-side search bridge forwards to the remote Host's own rc.1
  * `workspaceFiles.search`; it must not keep a reduced second implementation.
  */
 import assert from 'node:assert/strict'
@@ -13,8 +13,8 @@ describe('workspace search bridge', () => {
       get(name: string) {
         if (name !== 'workspaceFiles') return undefined
         return {
-          async search(scope: unknown, request: unknown, signal?: AbortSignal) {
-            captured.push({ scope, request, signal })
+          async search(scope: unknown, location: unknown, request: unknown, signal?: AbortSignal) {
+            captured.push({ scope, location, request, signal })
             return {
               matches: [{ path: 'src/main.ts', type: 'file' as const }],
               truncated: false,
@@ -33,7 +33,11 @@ describe('workspace search bridge', () => {
     )
     assert.deepEqual(result.matches, [{ path: 'src/main.ts', type: 'file' }])
     assert.equal(captured.length, 1)
-    assert.deepEqual(captured[0]?.scope, { sessionId: 'waypoint-agent', workspaceRoot: '/srv/repo' })
+    assert.deepEqual(captured[0]?.scope, {
+      sessionId: 'waypoint-agent',
+      roots: [{ host: { kind: 'local' }, rootDir: '/srv/repo' }],
+    })
+    assert.deepEqual(captured[0]?.location, { path: '/srv/repo' })
     assert.deepEqual(captured[0]?.request, {
       query: 'src/main',
       excludedPaths: ['dist'],
@@ -47,7 +51,7 @@ describe('workspace search bridge', () => {
     let seen: unknown
     const ctx = {
       get: () => ({
-        async search(_scope: unknown, request: unknown) {
+        async search(_scope: unknown, _location: unknown, request: unknown) {
           seen = request
           return { matches: [], truncated: false, incomplete: false }
         },

@@ -32,19 +32,26 @@ function hostContext(options: {
 }) {
   const route: { current?: Registered } = {}
   const files = {
-    async list(_scope: unknown, path: string) {
+    async scopeOf(_sessionId: string) {
+      return { sessionId: _sessionId, roots: [{ host: { kind: 'local' as const }, rootDir: options.root }] }
+    },
+    async list(_scope: unknown, location: { path: string }) {
+      const path = location.path
       options.calls.push(`list:${path}`)
       return { path, entries: [{ name: 'AGENTS.md', type: 'file' as const, size: 12 }], truncated: false }
     },
-    async read(_scope: unknown, path: string) {
+    async read(_scope: unknown, location: { path: string }) {
+      const path = location.path
       options.calls.push(`read:${path}`)
       return { offset: 1, lines: 1, text: 'x', eof: true, absolutePath: path, version: 'v' }
     },
-    async stat(_scope: unknown, path: string) {
+    async stat(_scope: unknown, location: { path: string }) {
+      const path = location.path
       options.calls.push(`stat:${path}`)
       return { absolutePath: path, version: 'v' }
     },
-    async readBytes(_scope: unknown, path: string) {
+    async readBytes(_scope: unknown, location: { path: string }) {
+      const path = location.path
       options.calls.push(`bytes:${path}`)
       return { absolutePath: path, version: 'v', offset: 0, data: '', eof: true }
     },

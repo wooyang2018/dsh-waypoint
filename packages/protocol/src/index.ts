@@ -260,6 +260,7 @@ export {
   sessionArchivePath,
   sessionAssistantEventsPath,
   sessionCancelPath,
+  sessionResumeQueuePath,
   sessionEventsPath,
   sessionForkPath,
   sessionSubagentStartPath,

@@ -642,8 +642,10 @@ export function harness(
   const unarchived: string[] = []
   /** Durable archive set, as the real registry keeps it. */
   const archivedSessionIds: string[] = []
-  /** Remote Sessions whose active turn was cancelled. */
-  const cancelled: string[] = []
+/** Remote Sessions whose active turn was cancelled. */
+const cancelled: string[] = []
+/** Remote Sessions whose pending queue was resumed (rc.1 `session/resumeQueue`). */
+const resumedQueues: string[] = []
   /** Generation continuations forwarded to the fake host. */
   const continuations: Array<{ hostId: string; sessionId: string; requestId?: string }> = []
   /** Approval policies forwarded to the fake host. */
@@ -811,6 +813,7 @@ export function harness(
 
   interface FixtureWorkspace {
     readonly id: string
+    readonly defaultEnvironmentId: string
     readonly path: string
     readonly title: string
     readonly sessionIds: string[]
@@ -820,15 +823,24 @@ export function harness(
   /** Rejection returned for one archiveSession call, or undefined to let it succeed. */
   let archiveFailure: ((id: string) => Error | undefined) | undefined
   const workspaces = new Map<string, FixtureWorkspace>()
+  /** rc.1 models a workspace's directory through its default environment. */
+  const environmentDirectories = new Map<string, string>()
+  const environmentOf = (id: string): string => `environment-${id}`
   const registry = {
     get: (id: string) => workspaces.get(id),
     list: () => [...workspaces.values()],
+    environments: {
+      mainDirectory: (id: string) => environmentDirectories.get(id) ?? '',
+    },
     async create(anchor: string, title: string) {
       const existing = [...workspaces.values()].find(workspace => workspace.path === anchor)
       if (existing !== undefined) return existing
       workspaceSeq += 1
+      const environmentId = environmentOf(`workspace-${workspaceSeq}`)
+      environmentDirectories.set(environmentId, anchor)
       const workspace: FixtureWorkspace = {
         id: `workspace-${workspaceSeq}`,
+        defaultEnvironmentId: environmentId,
         path: anchor,
         title,
         sessionIds: [],
@@ -873,7 +885,17 @@ export function harness(
    * @param anchor - local anchor directory for that workspace.
    */
   function adoptWorkspace(id: string, anchor: string): void {
-    workspaces.set(id, { id, path: anchor, title: id, sessionIds: [], attachSession: async () => {}, detachSession: async () => {} })
+    const environmentId = environmentOf(`adopt-${id}`)
+    environmentDirectories.set(environmentId, anchor)
+    workspaces.set(id, {
+      id,
+      defaultEnvironmentId: environmentId,
+      path: anchor,
+      title: id,
+      sessionIds: [],
+      attachSession: async () => {},
+      detachSession: async () => {},
+    })
   }
 
   const agents = {
@@ -1295,6 +1317,11 @@ export function harness(
     async cancelSession(_host: string, sessionId: string): Promise<AcceptedResult> {
       if (cancelFailure !== undefined) throw cancelFailure
       cancelled.push(sessionId)
+      return { accepted: true }
+    },
+    /** Wake an idle Session to consume its already-pending inbox (rc.1). */
+    async resumeQueueSession(_host: string, sessionId: string): Promise<AcceptedResult> {
+      resumedQueues.push(sessionId)
       return { accepted: true }
     },
     async selectModel(_host: string, sessionId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
@@ -1749,6 +1776,7 @@ export function harness(
     unarchived,
     archivedSessionIds,
     cancelled,
+    resumedQueues,
     remoteArchived,
     forks,
     continuations,
@@ -1937,8 +1965,10 @@ export function harness(
     registry,
     /** Put a workspace row straight into the local registry, as a pre-existing DSH row would be. */
     seedWorkspace(id: string, path: string, sessionIds: string[] = []): void {
+      const environmentId = environmentOf(id)
+      environmentDirectories.set(environmentId, path)
       const workspace = {
-        id, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {},
+        id, defaultEnvironmentId: environmentId, path, title: id, sessionIds: [...sessionIds], attachSession: async () => {},
         detachSession: async (sessionId: string) => {
           const at = workspace.sessionIds.indexOf(sessionId)
           if (at >= 0) workspace.sessionIds.splice(at, 1)

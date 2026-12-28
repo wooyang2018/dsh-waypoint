@@ -36,12 +36,13 @@ function envelope(data: unknown, contentType = 'application/json; charset=utf-8'
 }
 
 describe('the mirrored Forge method table', () => {
-  it('covers only Session-scoped native methods and classifies the two streams and the no-cancel cleanup', () => {
-    assert.equal(FORGE_PANEL_METHODS.length, 36)
+  it('covers only Session-scoped native methods and classifies the two streams', () => {
+    assert.equal(FORGE_PANEL_METHODS.length, 30)
     assert.deepEqual(FORGE_PANEL_METHODS.filter(spec => spec.mode === 'stream').map(spec => spec.name), ['changesLens', 'follow'])
-    assert.equal(forgePanelMethod('worktreeCleanup')?.fields.join(), 'revision')
-    assert.equal(forgePanelMethod('requestWorktree')?.fields.join(), 'from,name')
-    assert.equal(forgePanelMethod('retryWorktree')?.fields.join(), 'fetch')
+    assert.equal(forgePanelMethod('requestWorktree')?.fields.join(), '')
+    for (const removed of ['worktreeCleanup', 'cancelWorktree', 'continueInProject', 'retryWorktree', 'stopCreation', 'worktreeBases']) {
+      assert.equal(forgePanelMethod(removed), undefined, `${removed} is not part of the rc.1 generated face`)
+    }
     assert.equal(new Set(FORGE_PANEL_METHODS.map(spec => spec.name)).size, FORGE_PANEL_METHODS.length)
     for (const name of ['changeRequestStates', 'reviewLists', 'reviewCount', 'reviewRefresh', 'hostReadiness', 'providerHosts', 'extensions', 'reviewActivity', 'reviewComment', 'reviewDiff']) {
       assert.equal(forgePanelMethod(name), undefined, `${name} is global or URL-addressed and stays local`)
@@ -64,7 +65,7 @@ describe('the mirrored Forge method table', () => {
 describe('Forge request and result guards', () => {
   it('keeps the request shape narrow while leaving native argument rules to the gateway', () => {
     assert.equal(isForgePanelRequest({ method: 'follow', args: {} }), true)
-    assert.equal(isForgePanelRequest({ method: 'requestWorktree', args: { from: null, name: null } }), true)
+    assert.equal(isForgePanelRequest({ method: 'requestWorktree', args: {} }), true)
     assert.equal(isForgePanelRequest({ method: 'requestWorktree', args: { sessionId: 'other' } }), false, 'a body cannot replace the path Session')
     assert.equal(isForgePanelRequest({ method: 'notListed', args: {} }), false)
     assert.equal(isForgePanelRequest({ method: 'follow', args: [] }), false)
@@ -156,11 +157,11 @@ describe('RemoteAgentClient Forge routes', () => {
       res.end(answer.body)
     }
     const client = new RemoteAgentClient({ baseUrl, token })
-    assert.deepEqual(await client.callForgePanel('s1', { method: 'requestWorktree', args: { from: null, name: 'bad' } }), {
+    assert.deepEqual(await client.callForgePanel('s1', { method: 'requestWorktree', args: {} }), {
       ok: false, error: { code: 'forgePanel/invalid-name', message: 'bad branch', details: {} },
     })
-    const cleanup = await client.callForgePanel('s1', { method: 'worktreeCleanup', args: { revision: null } })
-    assert.deepEqual(cleanup, { ok: true, value: null })
+    const restore = await client.callForgePanel('s1', { method: 'restoreWorktree', args: {} })
+    assert.deepEqual(restore, { ok: true, value: null })
   })
 
   it('throws waypoint failures, not native results, for a rejected HTTP or envelope', async () => {

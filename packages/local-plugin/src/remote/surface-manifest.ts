@@ -162,6 +162,15 @@ export const MIRRORED_NAMESPACE_POLICY = {
    * URL-addressed methods deliberately keep this namespace's `delegate`.
    */
   forgePanel: 'delegate',
+  /**
+   * rc.1 moved the worktree lifecycle out of `forgePanel` into its own
+   * Session-addressed `worktreeUi` namespace. The local `worktreeUi` service
+   * drives this machine's `worktrees` service against the shadow Session's
+   * local anchor, so a mirrored Session is refused explicitly rather than
+   * allowed to create or clean up a local worktree. Forwarding it to the owning
+   * host's `worktreeUi` is not implemented yet.
+   */
+  worktreeUi: 'refuse',
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -501,7 +510,7 @@ export const REPLAYED_PROJECTIONS = [
 ] as const
 
 /**
- * The Agent-addressed Remote namespaces a DSH `0.3.0-rc.5` host exposes.
+ * The Agent-addressed Remote namespaces a DSH `0.4.0-rc.1` host exposes.
  *
  * Derived from a live composition of that release: every Typert descriptor whose
  * `scope.context` is `agent` — the ones whose first wire argument is an Agent id,
@@ -799,10 +808,10 @@ export const MIRRORED_PROJECTION_POLICY: Readonly<Record<string, MirroredProject
     kind: 'durable-replay',
     reason: 'Worktree records are durable plugin:worktree events replayed into the mirror log.',
   },
-  forgeWorktree: {
+  sessionWorktree: {
     owner: 'local-host',
     kind: 'durable-replay',
-    reason: 'Forge worktree status is folded from durable forge events.',
+    reason: 'The worktree a Session created is folded from durable worktree events replayed into the mirror log.',
   },
   forgeChangeRequests: {
     owner: 'local-host',
@@ -1069,6 +1078,7 @@ const GATEWAY_REASON: Readonly<Record<string, string>> = {
   llm: 'Model-configuration discovery is a local view with no Session state.',
   desktopFiles: 'Path-addressed; host/path-opening refuses owned remote paths while canOpen is a local availability probe.',
   forgePanel: 'Session-addressed FORGE_PANEL_METHODS are explicit forward rows; global and URL-addressed methods keep the native local implementation.',
+  worktreeUi: 'rc.1 worktree lifecycle is Session-addressed; a mirrored Session has no local worktree, and forwarding to the owning host is not implemented.',
   actionCards: 'Card actions belong to the Agent that rendered the card; the façade has no handler, so a click fails loudly.',
 }
 
@@ -1310,7 +1320,7 @@ function hostRows(): SurfaceManifestRow[] {
       signatures: SKILL_CATALOG_METHOD_SIGNATURES,
     }),
     row('http-guard', 'http-guard', 'mirror-refuse', {
-      services: ['webServer', 'connection.authentication'],
+      services: ['webServer', 'connection:authentication'],
       label: 'mirrored HTTP route guard',
     }),
     row('officekit', 'officekit', 'mirror-refuse', {

@@ -44,21 +44,21 @@ describe('remote workspace files over the agent', () => {
   it('routes read/stat/list/bytes/watch through the agent when capabilities exist', async () => {
     const service = {
       read: async (
-        _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
+        _scope: unknown, _location: unknown, _range?: unknown, _signal?: AbortSignal,
       ): Promise<{ absolutePath: string }> => { throw new Error('local read') },
       readBytes: async (
-        _scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal,
+        _scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal,
       ): Promise<{ data: Buffer }> => { throw new Error('local bytes') },
       stat: async (
-        _scope: unknown, _path: string, _signal?: AbortSignal,
+        _scope: unknown, _location: unknown, _signal?: AbortSignal,
       ): Promise<{ absolutePath: string }> => { throw new Error('local stat') },
       list: async (
-        _scope: unknown, _path: string, _signal?: AbortSignal,
+        _scope: unknown, _location: unknown, _signal?: AbortSignal,
       ): Promise<{ path: string }> => { throw new Error('local list') },
-      changes: async function* (_scope: unknown, _path: string, _signal?: AbortSignal) {
+      changes: async function* (_scope: unknown, _location: unknown, _signal?: AbortSignal) {
         yield { kind: 'ready' as const }
       },
-      search: async (_scope: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
+      search: async (_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
     }
     const calls: string[] = []
     const client = {
@@ -78,10 +78,10 @@ describe('remote workspace files over the agent', () => {
     const ctx = { get: () => service }
     installRemoteWorkspaceFiles(ctx as never, mirrors as never, hosts as never)
     const scope = { workspaceRoot: anchor }
-    assert.equal((await service.read(scope, 'a.txt', { offset: 1, limit: 2 }, new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
-    assert.equal((await service.readBytes(scope, 'a.txt', {}, new AbortController().signal)).data.toString(), 'x')
-    assert.equal((await service.stat(scope, 'a.txt', new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
-    assert.equal((await service.list(scope, '', new AbortController().signal)).path, '')
+    assert.equal((await service.read(scope, { path: 'a.txt' }, { offset: 1, limit: 2 }, new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
+    assert.equal((await service.readBytes(scope, { path: 'a.txt' }, {}, new AbortController().signal)).data.toString(), 'x')
+    assert.equal((await service.stat(scope, { path: 'a.txt' }, new AbortController().signal)).absolutePath, join(anchor, 'a.txt'))
+    assert.equal((await service.list(scope, { path: '' }, new AbortController().signal)).path, '')
     // The agent always sees the remote POSIX root, never the local anchor.
     // `read` and `readBytes` each sweep the file through `fileBytes`; `stat`
     // and `list` are their own calls. A complete `readBytes` learns the file's
@@ -89,7 +89,7 @@ describe('remote workspace files over the agent', () => {
     assert.deepEqual(calls, ['bytes:/remote/a.txt', 'stat:/remote/a.txt', 'bytes:/remote/a.txt', 'stat:/remote/a.txt', 'list:/remote'])
     const controller = new AbortController()
     const frames = []
-    for await (const frame of service.changes(scope, 'a.txt', controller.signal)) {
+    for await (const frame of service.changes(scope, { path: 'a.txt' }, controller.signal)) {
       frames.push(frame)
       if (frames.length === 2) {
         controller.abort()
@@ -109,12 +109,12 @@ describe('remote workspace files over the agent', () => {
     // sit in front of this and forward the raw wire JSON instead, which silently
     // put a string where every binary consumer expects bytes.
     const service: Record<string, unknown> = {
-      read: async (_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) => { throw new Error('local read') },
-      readBytes: async (_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) => { throw new Error('local bytes') },
-      stat: async (_scope: unknown, _path: string, _signal?: AbortSignal) => { throw new Error('local stat') },
-      list: async (_scope: unknown, _path: string, _signal?: AbortSignal) => { throw new Error('local list') },
-      changes: async function* (_scope: unknown, _path: string, _signal?: AbortSignal) { yield { kind: 'ready' as const } },
-      search: async (_scope: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
+      read: async (_scope: unknown, _location: unknown, _range?: unknown, _signal?: AbortSignal) => { throw new Error('local read') },
+      readBytes: async (_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) => { throw new Error('local bytes') },
+      stat: async (_scope: unknown, _location: unknown, _signal?: AbortSignal) => { throw new Error('local stat') },
+      list: async (_scope: unknown, _location: unknown, _signal?: AbortSignal) => { throw new Error('local list') },
+      changes: async function* (_scope: unknown, _location: unknown, _signal?: AbortSignal) { yield { kind: 'ready' as const } },
+      search: async (_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) => ({ matches: [] }),
     }
     const client = {
       async fileStat(path: string) { return { absolutePath: path, version: 'v', bytes: 3, type: 'file' as const } },
@@ -123,7 +123,7 @@ describe('remote workspace files over the agent', () => {
     const hosts = { supportsAgent: () => true, agentFor: () => client }
     const mirrors = mirrorsFor(anchor)
     installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never)
-    const result = await (service.readBytes as Function)({ workspaceRoot: anchor }, 'a.txt', {}, new AbortController().signal)
+    const result = await (service.readBytes as Function)({ workspaceRoot: anchor }, { path: 'a.txt' }, {}, new AbortController().signal)
     assert.ok(result.data instanceof Uint8Array, 'data must be a Uint8Array, not the base64 wire string')
     assert.equal(Buffer.from(result.data).toString(), 'abc')
     assert.equal(result.absolutePath, join(anchor, 'a.txt'))
@@ -155,16 +155,16 @@ describe('remote workspace files over the agent', () => {
       let stockReads = 0
       const service = {
         async read(
-          _scope: unknown, _path: string, _range: unknown, _signal: AbortSignal,
+          _scope: unknown, _location: unknown, _range: unknown, _signal: AbortSignal,
         ) {
           stockReads += 1
           return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true }
         },
-        async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
-        async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-        async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-        changes(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-        async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
+        async readBytes(_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+        async stat(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+        async list(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+        changes(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+        async search(_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
       }
       const calls: string[] = []
       const client = {
@@ -178,7 +178,7 @@ describe('remote workspace files over the agent', () => {
       installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never, namespaces, namespaces.localPath === posix ? 'linux' : 'win32')
       await service.read(
         { workspaceRoot },
-        path,
+        { path },
         { offset: 1, limit: 2 },
         new AbortController().signal,
       )
@@ -217,14 +217,14 @@ describe('remote workspace files over the agent', () => {
     const calls: string[] = []
     const localPaths: string[] = []
     const service = {
-      async read(_scope: unknown, path: string, _range?: unknown, _signal?: AbortSignal) {
-        return { absolutePath: path }
+      async read(_scope: unknown, location: { path: string }, _range?: unknown, _signal?: AbortSignal) {
+        return { absolutePath: location.path }
       },
-      async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
-      async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-      async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-      async *changes(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-      async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
+      async readBytes(_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+      async stat(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+      async list(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+      async *changes(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+      async search(_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
     }
     const client = {
       async fileBytes(remote: string) {
@@ -245,7 +245,7 @@ describe('remote workspace files over the agent', () => {
     // for the same place in *its* world — one translation, not the anchor verbatim.
     const result = await service.read(
       { workspaceRoot: posixAnchor },
-      `${posixAnchor}/sub/a.txt`,
+      { path: `${posixAnchor}/sub/a.txt` },
       { offset: 1, limit: 2 },
       new AbortController().signal,
     )
@@ -259,12 +259,12 @@ describe('remote workspace files over the agent', () => {
     // service has no own property for them. Restoring must delete our own
     // property (revealing the prototype method again), not pin a bound copy.
     class StockService {
-      async read(_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) { return 'stock-read' }
-      async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { return 'stock-bytes' }
-      async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { return 'stock-stat' }
-      async list(_scope: unknown, _path: string, _signal?: AbortSignal) { return 'stock-list' }
-      async *changes(_scope: unknown, _path: string, _signal?: AbortSignal) { yield { kind: 'ready' as const } }
-      async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } }
+      async read(_scope: unknown, _location: unknown, _range?: unknown, _signal?: AbortSignal) { return 'stock-read' }
+      async readBytes(_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) { return 'stock-bytes' }
+      async stat(_scope: unknown, _location: unknown, _signal?: AbortSignal) { return 'stock-stat' }
+      async list(_scope: unknown, _location: unknown, _signal?: AbortSignal) { return 'stock-list' }
+      async *changes(_scope: unknown, _location: unknown, _signal?: AbortSignal) { yield { kind: 'ready' as const } }
+      async search(_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } }
     }
     const service = new StockService()
     assert.equal(Object.hasOwn(service, 'list'), false, 'precondition: stock methods are inherited')

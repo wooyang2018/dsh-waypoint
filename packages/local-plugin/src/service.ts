@@ -1810,6 +1810,14 @@ export class RemoteHostsService {
     })
   }
 
+  /** Wake an idle remote Session to consume its already-pending inbox work. */
+  async resumeQueueSession(id: string, sessionId: string): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.resumeQueueSession(sessionId)
+      return { accepted: true }
+    })
+  }
+
   /** Connected agent client for auxiliary remote adapters. */
   agentFor(id: string): import('@dsh-waypoint/protocol').RemoteAgentClient {
     return this.#requireClient(id)

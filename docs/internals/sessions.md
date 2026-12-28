@@ -287,7 +287,7 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 有官方 Forge 套件的远端 DSH 自己在归档时运行原生 `WorktreeReclamation`：对**本 Session 创建、未被 fork 继承、干净、没有仍有引用的活动 Session** 的池内已登记工作树执行原生 `git worktree remove`（不带 force，保留分支），广播 `worktree/cleanup` 的 `scheduled` / `retained` / `removed` / `failed`。默认 `retainOnArchive = false`，所以归档镜像会删除远端干净自有工作树的目录及登记，未提交改动随之消失；脏、继承、仍被引用或设置为保留的工作树被保留或失败。waypoint 沿用原生全部条件与原生原因，不另设删除策略。
 
-**本地影子删除后，原生清理反馈还要到达浏览器。** 原生 Forge 客户端在归档后调用 `ctx.remote.forgePanel.worktreeCleanup(localSessionId, null)`，若答 `scheduled` 再带同一 `revision` 等待终态，并由原生提示（`workspace/archive-notice` 一类钩子）报告。此时本地会话行与影子已删除，`mirrorFor(localId)` 返回 `undefined`，所以镜像服务在远端归档确认成功、准备 `#deleteShadow` 之前，把 `{ localSessionId → hostId, remoteSessionId }` 写进内存的归档回执映射（`#forgeArchiveReceipts`，`forgeArchiveReceipt`）；适配器 `RemoteForgePanels` 对 `worktreeCleanup` 先查活动镜像，未命中时只查这张回执映射，并把请求连同**远端** id 与 `revision` 发给所属主机。原生回答（含 `null`、`scheduled` 与后续等待）原样返回，适配器不轮询本地目录、不猜清理时机、也不按影子是否存在决定能否转发。回执只服务 `worktreeCleanup` 这一个方法；主机断开（`dsh-waypoint/host-disconnected`）或适配器停用时清空对应条目，不写日志、不发远端、不持久化。传输失败时本地回 `waypoint/forge-unavailable`（`transport-failed` 或 `not-connected`），原生提示可见失败或保留原因；远端归档本身失败时仍保留本地影子并拒绝。清理回执与原生提示的自动化覆盖见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口)，其中列出真主机尚未验证的行为。
+**rc.1 的 Forge 清理面收窄。** DSH 0.4.0-rc.1 的生成 `forgePanel` 描述符已移除 `worktreeCleanup` 等 worktree 生命周期方法，原生 Forge 客户端也不再调用它们；本插件不再保留归档回执映射，归档成功后只删除本地影子，远端清理由远端 DSH 自己执行并由原生提示报告。
 
 ### 归档失败的通知与拒绝
 

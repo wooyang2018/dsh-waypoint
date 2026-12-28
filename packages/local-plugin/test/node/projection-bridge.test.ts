@@ -38,7 +38,7 @@ const REMOTE_ID = 'session-remote'
 const LOCAL_ONLY = 'session-local-only'
 const DRAFT = 'session-local-draft'
 
-/** Every projection key registered by the pinned rc5 composition. */
+/** Every projection key registered by the pinned rc.1 composition. */
 const RC5_PROJECTION_KEYS: readonly string[] = [
   'actionCards',
   'agentPreset',
@@ -50,7 +50,6 @@ const RC5_PROJECTION_KEYS: readonly string[] = [
   'contextPressure',
   'conversationContinuation',
   'forgeChangeRequests',
-  'forgeWorktree',
   'forkLineage',
   'goal',
   'goalToolTurn',
@@ -65,6 +64,7 @@ const RC5_PROJECTION_KEYS: readonly string[] = [
   'sessionAutoResumeTurn',
   'sessionListMetadata',
   'sessionStats',
+  'sessionWorktree',
   'subagent',
   'subagentCatalog',
   'subagentTiming',
@@ -529,4 +529,3 @@ describe('mirroredControlFrames push polling', () => {
     assert.deepEqual(frames[1], { type: 'projection', sessionId: LOCAL_ONLY, seq: 1, changes: [{ key: 'plan', val: { active: true, pending: false } }] })
   })
 })
-

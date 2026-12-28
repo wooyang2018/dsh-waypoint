@@ -12,8 +12,8 @@ function fixture(client: Record<string, unknown>, serviceOverrides: Record<strin
     readBytes: async (_s: unknown, _p: unknown, _o: unknown, _sig: unknown) => { throw new Error('unused') },
     stat: async (_s: unknown, _p: unknown, _sig: unknown) => { throw new Error('unused') },
     list: async (_s: unknown, _p: unknown, _sig: unknown) => { throw new Error('unused') },
-    changes: async function* (_s: unknown, _p: unknown, _sig: unknown) {},
-    search: async (_s: unknown, _r: unknown, _sig: unknown) => ({ matches: [] }),
+    changes: async function* (_s: unknown, _l: unknown, _sig: unknown) {},
+    search: async (_s: unknown, _l: unknown, _r: unknown, _sig: unknown) => ({ matches: [] }),
     ...serviceOverrides,
   }
   const normalized = anchor.split('\\').join('/')
@@ -74,7 +74,7 @@ describe('remote workspace file reads', () => {
       },
     }
     const { service, scope, signal } = fixture(client)
-    const result = await service.readBytes(scope, 'styles.css', { baseFile: 'pages/index.html' }, signal)
+    const result = await service.readBytes(scope, { path: 'styles.css' }, { baseFile: 'pages/index.html' }, signal)
     assert.equal(result.absolutePath, join(anchor, 'pages', 'styles.css'))
     assert.deepEqual(calls, [
       'stat:/remote/pages/index.html',
@@ -94,7 +94,7 @@ describe('remote workspace file reads', () => {
       },
     }
     const { service, scope, signal } = fixture(client)
-    const result = await service.readBytes(scope, 'big.bin', {}, signal)
+    const result = await service.readBytes(scope, { path: 'big.bin' }, {}, signal)
     assert.equal(result.eof, true)
     assert.equal(result.offset, 0)
     assert.equal(result.data.length, total)
@@ -114,7 +114,7 @@ describe('remote workspace file reads', () => {
     // One agent page (5 MB) fits under rc5's default maxBytes window of 2 MiB only
     // after paging: an explicit range is still assembled across agent pages, but
     // it cannot ask for more than rc5's byte-window cap.
-    const result = await service.readBytes(scope, 'big.bin', { range: { offset: 10, length: 1_000_000 } }, signal)
+    const result = await service.readBytes(scope, { path: 'big.bin' }, { range: { offset: 10, length: 1_000_000 } }, signal)
     assert.equal(result.offset, 10)
     assert.equal(result.data.length, 1_000_000)
     assert.equal(result.eof, false)
@@ -128,7 +128,7 @@ describe('remote workspace file reads', () => {
     }
     const { service, scope, signal } = fixture(client)
     await assert.rejects(
-      () => service.readBytes(scope, 'big.bin', { range: { offset: 0, length: 2 * 1024 * 1024 + 1 } }, signal),
+      () => service.readBytes(scope, { path: 'big.bin' }, { range: { offset: 0, length: 2 * 1024 * 1024 + 1 } }, signal),
       (error: any) => error.isDSHRemoteError === true
         && error.code === 'workspace-file/too-large'
         && error.details.limit === 2 * 1024 * 1024,
@@ -144,7 +144,7 @@ describe('remote workspace file reads', () => {
     }
     const { service, scope, signal } = fixture(client)
     await assert.rejects(
-      () => service.readBytes(scope, 'huge.bin', {}, signal),
+      () => service.readBytes(scope, { path: 'huge.bin' }, {}, signal),
       (error: any) => error.code === 'workspace-file/too-large',
     )
     assert.equal(read, false)
@@ -161,7 +161,7 @@ describe('remote workspace file reads', () => {
       },
     }
     const { service, scope, signal } = fixture(client)
-    const result = await service.read(scope, 'a.txt', { offset: 1, limit: 4_500 }, signal)
+    const result = await service.read(scope, { path: 'a.txt' }, { offset: 1, limit: 4_500 }, signal)
     assert.equal(result.lines, 4_500)
     assert.equal(result.eof, true)
     assert.equal(result.text.split('\n').length, 4_500)

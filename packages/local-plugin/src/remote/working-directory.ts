@@ -75,11 +75,18 @@ export class RemoteWorkingDirectoryError extends Error {
   }
 }
 
+/** The non-local execution host a Session's following tool calls target (rc.1). */
+export interface WorkingDirectoryHost {
+  readonly id: string
+  readonly cwd: string
+}
+
 /** The slice of `workingDirectory` this installer replaces. */
 interface WorkingDirectoryLike {
   get(session: Session): string
   ensure(agent: Agent, signal?: AbortSignal): Promise<string>
-  set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
+  set(agent: Agent, path: string, signal?: AbortSignal, host?: WorkingDirectoryHost | null): Promise<string>
+  setHost(agent: Agent, host: WorkingDirectoryHost | null, signal?: AbortSignal): Promise<void>
 }
 
 /** One Session's remote working directory, and the projection it was derived for. */
@@ -142,6 +149,7 @@ export function installRemoteWorkingDirectory(
     get: service.get.bind(service),
     ensure: service.ensure.bind(service),
     set: service.set.bind(service),
+    setHost: typeof service.setHost === 'function' ? service.setHost.bind(service) : undefined,
   }
 
   /** Remote cwd per Session, each entry valid only for the projection it was derived for. */
@@ -333,9 +341,14 @@ export function installRemoteWorkingDirectory(
    * this machine. A local-only spelling (a drive letter, a UNC share) and a
    * relative one are not translated; the host validates what it is given.
    */
-  const set = async (agent: Agent, path: string, signal?: AbortSignal): Promise<string> => {
+  const set = async (
+    agent: Agent,
+    path: string,
+    signal?: AbortSignal,
+    host?: WorkingDirectoryHost | null,
+  ): Promise<string> => {
     const workspace = workspaceOf(agent.session)
-    if (workspace === undefined) return await original.set(agent, path, signal)
+    if (workspace === undefined) return await original.set(agent, path, signal, host)
     const mirror = mirrors.mirrorFor(agent.session.id)
     if (mirror === undefined) {
       // No mirror record means this is *not* a mirrored Session, even though its
@@ -346,7 +359,7 @@ export function installRemoteWorkingDirectory(
       // because `ctx.fs` routes a remote path there. Refusing instead is what
       // turned a subagent's own directory setup into "this draft has no remote
       // Session", which named a state the Session was never in.
-      return await original.set(agent, path, signal)
+      return await original.set(agent, path, signal, host)
     }
     if (mirror.remoteSessionId === '') {
       throw new RemoteWorkingDirectoryError(
@@ -370,6 +383,16 @@ export function installRemoteWorkingDirectory(
       )
     }
     const target = classified.kind === 'anchor' ? classified.remotePath : path
+    // An explicit execution-host selection targeting a *different* host is not
+    // ours to satisfy here: the owner host commits its own directory. A
+    // selection for the owning mirror's host (or an omitted/null selection)
+    // keeps the existing forward-to-owner behavior.
+    if (host !== undefined && host !== null && host.id !== mirror.hostId) {
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: execution host "${host.id}" is not the owning host of this mirrored Session`,
+        'WORKING_DIRECTORY_REMOTE',
+      )
+    }
     try {
       const committed = await hosts.setWorkingDirectory(mirror.hostId, mirror.remoteSessionId, target, signal)
       remoteCwds.delete(agent.session.id)
@@ -385,6 +408,45 @@ export function installRemoteWorkingDirectory(
     }
   }
 
+  /**
+   * Switch the execution host a mirrored Session's following tool calls target.
+   *
+   * rc.1 records an execution-host selection with its own method. A mirrored
+   * Session is owned by its remote host; selecting a different one is refused
+   * rather than silently leaving the local log to record a machine that does
+   * not own the Session. A null selection (back to local) is likewise not a
+   * fact this mirror can commit. Local Sessions pass straight through to the
+   * stock service.
+   */
+  const setHost = async (
+    agent: Agent,
+    host: WorkingDirectoryHost | null,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const workspace = workspaceOf(agent.session)
+    if (workspace === undefined) {
+      if (original.setHost === undefined) return
+      await original.setHost(agent, host, signal)
+      return
+    }
+    const mirror = mirrors.mirrorFor(agent.session.id)
+    if (mirror === undefined) {
+      if (original.setHost === undefined) return
+      await original.setHost(agent, host, signal)
+      return
+    }
+    if (host !== null && host.id !== mirror.hostId) {
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: execution host "${host.id}" is not the owning host of this mirrored Session`,
+        'WORKING_DIRECTORY_REMOTE',
+      )
+    }
+    throw new RemoteWorkingDirectoryError(
+      'working-directory: a mirrored Session keeps the execution host of its owning Session',
+      'WORKING_DIRECTORY_REMOTE',
+    )
+  }
+
   const restore = installReplacements(service as unknown as object, {
     // `get` delegates: the projection is the mirror's record of the remote's own
     // commit, so rewriting it here would be the second writer §"WHY IT WRITES NO
@@ -394,6 +456,7 @@ export function installRemoteWorkingDirectory(
     get: (session: Session) => original.get(session),
     ensure,
     set,
+    ...typeof original.setHost === 'function' ? { setHost } : {},
   }, WORKING_DIRECTORY_SIGNATURES, REQUIRED_WORKING_DIRECTORY_METHODS, { allowAsyncOverSync: ['ensure', 'set'] })
   // Both tables are keyed by Session id, and a Session id is never reused — but the
   // entry outlives the Session anyway, because nothing removes it when a Session is

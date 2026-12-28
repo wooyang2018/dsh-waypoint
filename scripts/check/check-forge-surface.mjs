@@ -34,7 +34,7 @@ import { repoRoot } from '../lib/paths.mjs'
 export const FORGE_PACKAGE = '@deepseek-ai/dsh-experimental-client-ui-forge'
 
 /** The release whose generated descriptor the protocol table and this gate pin. */
-export const FORGE_VERSION = '0.3.0-rc.5'
+export const FORGE_VERSION = '0.4.0-rc.1'
 
 /** Relative source of the authority table, in repository spelling. */
 export const AUTHORITY_FILE = 'packages/protocol/src/forge.ts'

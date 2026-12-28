@@ -24,12 +24,12 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
   const warnings: string[] = []
   const debugLines: string[] = []
   const service = {
-    async read(_scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
-    async readBytes(_scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
-    async stat(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-    async list(_scope: unknown, _path: string, _signal?: AbortSignal) { throw new Error('unused') },
-    async *changes(_scope: unknown, _path: string, _signal: AbortSignal) { throw new Error('unused') },
-    async search(_scope: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
+    async read(_scope: unknown, _location: unknown, _range?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async readBytes(_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async stat(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async list(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },
+    async *changes(_scope: unknown, _location: unknown, _signal: AbortSignal) { throw new Error('unused') },
+    async search(_scope: unknown, _location: unknown, _request?: unknown, _signal?: AbortSignal) { return { matches: [] } },
   }
   const hosts = { supportsAgent: () => true, agentFor: () => client }
   const mirrors = {
@@ -47,7 +47,7 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
   }
   installRemoteWorkspaceFiles(ctx as never, mirrors as never, hosts as never)
   return {
-    changes: (signal: AbortSignal) => service.changes({ workspaceRoot: anchor }, 'a.txt', signal),
+    changes: (signal: AbortSignal) => service.changes({ workspaceRoot: anchor }, { path: 'a.txt' }, signal),
     warnings,
     debugLines,
   }

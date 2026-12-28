@@ -97,9 +97,9 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 
 | Component | Version |
 |---|---|
-| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested) |
+| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.4.0-rc.1**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1) (tested) |
 | Plugin | [**3.0.0**](https://www.npmjs.com/package/dsh-waypoint) |
-| Remote DSH runtime | [**0.3.0-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version) |
+| Remote DSH runtime | [**0.4.0-rc.1**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1) (tested; new installs follow the local DSH version) |
 | Remote Node.js | [**22.19+**](https://nodejs.org/en/download) (one-click nvm + latest LTS install from the host card) |
 | Remote OS | Linux or macOS |
 
@@ -579,6 +579,8 @@ page so the repository needs only one place to look.
 - [Model credentials as two per-host modes](docs/specs/2026-12-26-simplify-model-credential-modes.md) — approved design for removing the `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys, dropping local-key copying, and defaulting unchosen hosts to the local proxy in code
 - [Config keys as one field table per package](docs/specs/2026-12-26-config-fields-table.md) — approved design for deriving schema, defaults, bounds, and `resolveConfig` from one `CONFIG_FIELDS` table in each package
 - [Complete remote worktrees for mirrored sessions](docs/specs/2026-12-27-remote-worktree.md) — approved design for delegating a mirrored Session's entire Forge panel to the owning host, materializing a draft when Forge mounts, enabling the official remote bundle per authorized connection with one bounded restart, and preserving native archive cleanup with real deletions and follow-up results
+- [Adapting to DSH 0.4.0-rc.1](docs/specs/2026-12-28-adapt-dsh-040-rc1.md) — supporting only the 0.4 line, moving cordis/schemastery and the WorkspaceFiles/WorkingDirectory contracts, verified on this machine and native3
+
 
 ## Packages
 

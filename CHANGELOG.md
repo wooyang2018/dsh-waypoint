@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Target DSH 0.4.0-rc.1 and support only the 0.4 line.** The tested baseline, CI
+  target, installer defaults, remote agent pins and every `engines.dsh` /
+  `dsh.compatibility.dsh` / `@deepseek-ai/dsh*` peer now read `0.4.0-rc.1` and
+  `>=0.4.0-rc.1 <0.5.0-0`. The coupled peers move with it: cordis `4.3.0` with
+  `>=4.3.0 <4.4.0`, schemastery `3.21.0` with `>=3.21.0 <4.0.0`, and the new
+  `@deepseek-ai/dsh-session-search` runtime dependency is pinned like the rest of
+  the 0.4 packages. The 0.3 lines are refused by the range.
+- **Follow the rc.1 Host contracts.** `WorkspaceFiles` methods now take a
+  `WorkspaceLocation { hostId?, path }`, and the authorized scope is
+  `{ sessionId, roots }`; `WorkingDirectoryService.set` gained an optional
+  execution host and `setHost`; and a workspace's directory is resolved through
+  its default environment instead of a `path` field. The mirror adapters, the
+  host API, the remote agent and the contract tables are updated to these shapes.
+- **Follow the rc.1 Forge face.** The generated `forgePanel` descriptor dropped
+  the worktree lifecycle methods (`cancelWorktree`, `continueInProject`,
+  `retryWorktree`, `stopCreation`, `worktreeBases`, `worktreeCleanup`) and
+  narrowed `requestWorktree` to just `sessionId`; `FORGE_PANEL_METHODS` and the
+  Forge gate now match that 30-method face, and the now-unreachable archive
+  cleanup receipt routing is removed. The new `environment/change` Session event
+  is classified as bookkeeping.
+- **Close the remaining rc.1 contract gaps.** A mirrored workspace rename now
+  returns the rc.1 `WorkspaceView` (with `defaultEnvironmentId`, the environment's
+  `path`, and the later of the workspace/environment `updatedAt`); the mirror
+  façade Agents implement rc.1 `Agent.wake()` by forwarding `session/resumeQueue`
+  to the owning host; `worktreeUi/*` (the new home of the worktree lifecycle) is
+  classified as refused for mirrored Sessions and the local `worktrees` safety net
+  covers the new Session-addressed methods; the `sessionWorktree` projection
+  replaces the removed `forgeWorktree`; and the canonical
+  `connection:authentication` service name is used.
+- **Verified on 0.4.0-rc.1.** `check --probe` reports no blockers, the full
+  workspace build/typecheck/test chain is green, and the plugin loads on the
+  local 0.4.0-rc.1 application and against a real native3 host.
+
 ## 3.0.0
 
 ### Added
