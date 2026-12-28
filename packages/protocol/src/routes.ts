@@ -96,6 +96,7 @@ export type AgentRoute =
   | { readonly kind: 'session-preset'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
+  | { readonly kind: 'session-resume-queue'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
   | { readonly kind: 'session-subagents'; readonly sessionId: string }
   | { readonly kind: 'session-subagent'; readonly sessionId: string; readonly childId: string }
@@ -231,6 +232,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   preset: 'session-preset',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
+  'resume-queue': 'session-resume-queue',
   fork: 'session-fork',
   subagents: 'session-subagents',
   'message-feedback': 'session-message-feedback',
@@ -293,6 +295,11 @@ export function sessionPromptPath(sessionId: string): string {
 /** Path that cancels one session's active turn. */
 export function sessionCancelPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'cancel')
+}
+
+/** Path that wakes an idle Session to consume its already-pending inbox. */
+export function sessionResumeQueuePath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'resume-queue')
 }
 
 /**

@@ -642,8 +642,10 @@ export function harness(
   const unarchived: string[] = []
   /** Durable archive set, as the real registry keeps it. */
   const archivedSessionIds: string[] = []
-  /** Remote Sessions whose active turn was cancelled. */
-  const cancelled: string[] = []
+/** Remote Sessions whose active turn was cancelled. */
+const cancelled: string[] = []
+/** Remote Sessions whose pending queue was resumed (rc.1 `session/resumeQueue`). */
+const resumedQueues: string[] = []
   /** Generation continuations forwarded to the fake host. */
   const continuations: Array<{ hostId: string; sessionId: string; requestId?: string }> = []
   /** Approval policies forwarded to the fake host. */
@@ -1317,6 +1319,11 @@ export function harness(
       cancelled.push(sessionId)
       return { accepted: true }
     },
+    /** Wake an idle Session to consume its already-pending inbox (rc.1). */
+    async resumeQueueSession(_host: string, sessionId: string): Promise<AcceptedResult> {
+      resumedQueues.push(sessionId)
+      return { accepted: true }
+    },
     async selectModel(_host: string, sessionId: string, selection: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<SelectedModelResult> {
       if (failSelectModel !== undefined) throw failSelectModel
       await Promise.resolve(); if (signal?.aborted === true) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
@@ -1769,6 +1776,7 @@ export function harness(
     unarchived,
     archivedSessionIds,
     cancelled,
+    resumedQueues,
     remoteArchived,
     forks,
     continuations,

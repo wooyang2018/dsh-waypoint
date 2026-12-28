@@ -14,6 +14,7 @@ import { RemoteProtocolError } from './errors.ts'
 import {
   sessionAssistantEventsPath,
   sessionCancelPath,
+  sessionResumeQueuePath,
   sessionForkPath,
   sessionSubagentStartPath,
   sessionSubagentPath,
@@ -598,6 +599,17 @@ export class RemoteAgentClient {
   /** Cancel a remote session's active turn. */
   async cancelSession(sessionId: string): Promise<void> {
     await this.#request(sessionCancelPath(sessionId), isAcceptedResult, {
+      method: 'POST',
+      body: {},
+    })
+  }
+
+  /**
+   * Wake an idle remote Session to consume its already-pending inbox work in
+   * order, without inserting a new message (rc.1 `session/resumeQueue`).
+   */
+  async resumeQueueSession(sessionId: string): Promise<void> {
+    await this.#request(sessionResumeQueuePath(sessionId), isAcceptedResult, {
       method: 'POST',
       body: {},
     })

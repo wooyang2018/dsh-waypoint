@@ -1859,6 +1859,15 @@ export class RemoteAgentService {
     return { accepted: true }
   }
 
+  /**
+   * Wake an idle Session to consume its already-pending inbox work in order,
+   * through rc.1's own `sessionController.resumeQueue`.
+   */
+  async resumeQueueSession(sessionId: string): Promise<AcceptedResult> {
+    await this.ctx.sessionController.resumeQueue({ sessionId: sessionId as SessionId })
+    return { accepted: true }
+  }
+
   // --------------------------------------------------------------------------
   // Goals, Team mode and jobs
   // --------------------------------------------------------------------------

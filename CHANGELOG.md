@@ -24,6 +24,15 @@
   Forge gate now match that 30-method face, and the now-unreachable archive
   cleanup receipt routing is removed. The new `environment/change` Session event
   is classified as bookkeeping.
+- **Close the remaining rc.1 contract gaps.** A mirrored workspace rename now
+  returns the rc.1 `WorkspaceView` (with `defaultEnvironmentId`, the environment's
+  `path`, and the later of the workspace/environment `updatedAt`); the mirror
+  façade Agents implement rc.1 `Agent.wake()` by forwarding `session/resumeQueue`
+  to the owning host; `worktreeUi/*` (the new home of the worktree lifecycle) is
+  classified as refused for mirrored Sessions and the local `worktrees` safety net
+  covers the new Session-addressed methods; the `sessionWorktree` projection
+  replaces the removed `forgeWorktree`; and the canonical
+  `connection:authentication` service name is used.
 - **Verified on 0.4.0-rc.1.** `check --probe` reports no blockers, the full
   workspace build/typecheck/test chain is green, and the plugin loads on the
   local 0.4.0-rc.1 application and against a real native3 host.

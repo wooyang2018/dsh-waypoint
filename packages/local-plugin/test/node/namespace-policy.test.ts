@@ -12,6 +12,7 @@ import {
   declaredNamespaces,
   adaptedNamespaces,
   mirrorRefusal,
+  manifestGatewayRow,
   policyFor,
   remoteNamespaceInventory,
   unclassifiedNamespaces,
@@ -137,6 +138,11 @@ describe('mirrored namespace policy', () => {
     // travels and the returned child is mirrored — never cut from the replay.
     assert.equal(policyFor('session', 'fork'), 'forward')
     assert.equal(policyFor('session', 'prompt'), 'delegate')
+    // rc.1 moved the worktree lifecycle into its own Session-addressed namespace;
+    // a mirrored Session has no local worktree and no forwarder exists yet.
+    assert.equal(policyFor('worktreeUi', 'requestWorktree'), 'refuse')
+    assert.equal(policyFor('worktreeUi', 'follow'), 'refuse')
+    assert.equal(manifestGatewayRow('worktreeUi', 'follow')?.policy, 'refuse')
   })
 
   it('keeps a service-level start out of the wire table', () => {

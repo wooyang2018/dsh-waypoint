@@ -3782,6 +3782,27 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Wake an idle mirrored Session so its already-pending inbox work runs in
+   * order on the host that owns the Session (rc.1 `sessionController.resumeQueue`
+   * calls `agent.wake()` on the local façade; the real wake happens remotely).
+   */
+  resumeQueued(runtime: MirrorRuntime): void {
+    if (this.#detached(runtime)) return
+    const target = this.#hosts.resumeQueueSession(runtime.record.hostId, runtime.record.remoteSessionId)
+    void target.catch(error => {
+      runtime.lastError = error instanceof Error ? error.message : String(error)
+      this.#log.warn('dsh-waypoint: remote resume queue failed: %s', runtime.lastError)
+      this.#queueNotice({
+        kind: 'mirrorPromptFailed',
+        localSessionId: runtime.record.localSessionId,
+        ui: error instanceof LocalError && error.ui !== undefined
+          ? error.ui
+          : { key: 'error.agentError' },
+      })
+    })
+  }
+
+  /**
    * Create a blank local Session for a mirrored workspace. The native
    * new-task surface owns its Agent preset selector; the remote Session is
    * created only when the first prompt arrives.

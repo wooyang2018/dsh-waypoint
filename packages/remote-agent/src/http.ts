@@ -520,6 +520,11 @@ const AGENT_HANDLERS = {
       sendJson(res, service.cancelSession(route.sessionId))
     },
   }),
+  'session-resume-queue': entry('session-resume-queue', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.resumeQueueSession(route.sessionId))
+    },
+  }),
   'session-fork': entry('session-fork', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.forkSession(route.sessionId, asForkRequest(body)))
