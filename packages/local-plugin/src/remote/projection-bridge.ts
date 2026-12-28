@@ -39,7 +39,7 @@
 import type { RemoteAgentClient } from '@dsh-waypoint/protocol'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
-import { overlayKeys } from './projections-policy.ts'
+import { mirroredProjectionKind, overlayKeys } from './projections-policy.ts'
 
 /** The host-registry slice used for remote projection reads. */
 export interface HostProjectionPort {
@@ -73,6 +73,34 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 /** Whether one key is an overlay key from the policy table. */
 export function isOverlayKey(key: string): boolean {
   return overlayKeys().includes(key)
+}
+
+/**
+ * Whether a mirror may trust a local fold of this key.
+ *
+ * `durable-replay` is a pure fold of replayed durable events and `local-view`
+ * is machine-local presentation state. `host-process-only` must come from the
+ * remote overlay; a key the policy table does not classify is unknown drift and
+ * must not silently read as local authority.
+ */
+export function isLocallyAuthoritativeMirrorKey(key: string): boolean {
+  const kind = mirroredProjectionKind(key)
+  return kind === 'durable-replay' || kind === 'local-view'
+}
+
+/**
+ * Remove projection keys a mirror may not take from the local fold: the
+ * host-process-only overlay keys (which only a successful remote read may
+ * fill) and every key absent from the policy table. Removing a key leaves it
+ * absent from the value map, which the client reads as capability unavailable,
+ * rather than presenting a stale local value as authoritative.
+ */
+export function stripUnauthoritativeMirrorKeys(values: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (isLocallyAuthoritativeMirrorKey(key)) out[key] = value
+  }
+  return out
 }
 
 /** Remove every overlay key from a value map, returning a new object. */
@@ -319,12 +347,13 @@ export async function* mirroredControlFrames(
             }
             const overlay = await options.readOverlay(sessionId, stop.signal)
             if (stop.signal.aborted) break
+            const localOnly = stripUnauthoritativeMirrorKeys(block.values)
             if (overlay === undefined) {
-              out[sessionId] = block
+              out[sessionId] = { asOfSeq: block.asOfSeq, values: localOnly }
               continue
             }
             watch.last = overlay
-            out[sessionId] = { asOfSeq: block.asOfSeq, values: applyOverlay(block.values, overlay) }
+            out[sessionId] = { asOfSeq: block.asOfSeq, values: applyOverlay(localOnly, overlay) }
           }
           if (stop.signal.aborted) break
           push({ ...frame, value: { ...frame.value, projections: out } })
@@ -343,7 +372,7 @@ export async function* mirroredControlFrames(
           }
           if (typeof frame['seq'] === 'number' && frame['seq'] > watch.watermark) watch.watermark = frame['seq']
           const changes = Array.isArray(frame['changes'])
-            ? frame['changes'].filter(change => isRecord(change) && typeof change['key'] === 'string' && !isOverlayKey(change['key']))
+            ? frame['changes'].filter(change => isRecord(change) && typeof change['key'] === 'string' && isLocallyAuthoritativeMirrorKey(change['key']))
             : []
           if (changes.length > 0) push({ ...frame, changes })
           continue
@@ -456,7 +485,7 @@ export function stripOverlayFromSummaryItem(
   if (!isRecord(hints) || !isRecord(hints['values'])) return item
   const values = hints['values']
   const keys = Object.keys(values)
-  const kept = keys.filter(key => !isOverlayKey(key))
+  const kept = keys.filter(isLocallyAuthoritativeMirrorKey)
   if (kept.length === keys.length) return item
   const nextValues: Record<string, unknown> = {}
   for (const key of kept) nextValues[key] = values[key]
@@ -548,9 +577,11 @@ export function installProjectionOverlay(
       if (local['kind'] !== 'sequenced' || !isRecord(local['values'])) return local
       const sessionId = request?.sessionId
       if (typeof sessionId !== 'string') return local
+      if (!isMirrored(sessionId)) return local
       const overlay = await readOverlay(sessionId, signal)
-      if (overlay === undefined) return local
-      return { ...local, values: applyOverlay(local['values'], overlay) }
+      const localOnly = stripUnauthoritativeMirrorKeys(local['values'])
+      if (overlay === undefined) return { ...local, values: localOnly }
+      return { ...local, values: applyOverlay(localOnly, overlay) }
     },
   }
   if (typeof controller.list === 'function') {
@@ -583,11 +614,19 @@ export function installProjectionOverlay(
         const projections = frame['projections']
         const header = frame['header']
         if (frame['type'] === 'snapshot' && isRecord(projections) && isRecord(projections['values']) && isRecord(header) && typeof header['id'] === 'string') {
-          const overlay = await readOverlay(header['id'], signal)
-          if (overlay !== undefined) {
-            yield { ...frame, projections: { ...projections, values: applyOverlay(projections['values'], overlay) } }
+          const sessionId = header['id']
+          if (!isMirrored(sessionId)) {
+            yield frame
             continue
           }
+          const overlay = await readOverlay(sessionId, signal)
+          const localOnly = stripUnauthoritativeMirrorKeys(projections['values'])
+          if (overlay !== undefined) {
+            yield { ...frame, projections: { ...projections, values: applyOverlay(localOnly, overlay) } }
+            continue
+          }
+          yield { ...frame, projections: { ...projections, values: localOnly } }
+          continue
         }
         yield frame
       }
@@ -605,6 +644,4 @@ function readController(ctx: ProjectionOverlayContext): ControllerProjectionLike
   }
   return isControllerProjectionLike(value) ? value : undefined
 }
-
-
 

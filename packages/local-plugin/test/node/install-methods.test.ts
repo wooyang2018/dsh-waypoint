@@ -10,8 +10,14 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { Context, Service } from '@deepseek-ai/cordis'
 
-import { checkReplacementSurface, replaceMethods } from '../../src/remote/install.ts'
+import {
+  checkReplacementSurface,
+  methodClaimed,
+  replaceMethods,
+  subscribeMethodClaims,
+} from '../../src/remote/install.ts'
 
 describe('method installation', () => {
   it('restores an own-property method instead of deleting the slot', () => {
@@ -51,6 +57,51 @@ describe('method installation', () => {
     replaceMethods(service, { read: () => 'patched' }, name => missing.push(name))
     assert.deepEqual(missing, ['read'])
     assert.equal(Object.hasOwn(service, 'read'), false)
+  })
+
+  it('restores a real Cordis Service method even though ctx.get returns traceable proxies', () => {
+    class Greeter extends Service {
+      constructor(ctx: Context) { super(ctx, 'greeter') }
+      greet(): string { return 'stock' }
+    }
+    const ctx = new Context()
+    new Greeter(ctx)
+    const live = ctx.get('greeter') as unknown as { greet(): string }
+    const restore = replaceMethods(live, { greet: () => 'patched' })
+    assert.equal(live.greet(), 'patched')
+    restore()
+    assert.equal(live.greet(), 'stock')
+    assert.equal((ctx.get('greeter') as unknown as { greet(): string }).greet(), 'stock')
+    assert.equal(Object.hasOwn(live, 'greet'), false, 'no proxy-created own property survives restore')
+  })
+
+  it('tracks adapter claims per raw service and notifies on install and removal', () => {
+    const service = { greet: () => 'stock' }
+    const events: string[] = []
+    const stop = subscribeMethodClaims((target, member) => {
+      assert.equal(target, service)
+      events.push(`${member}:${String(methodClaimed(service, member))}`)
+    })
+    try {
+      assert.equal(methodClaimed(service, 'greet'), false)
+      const restore = replaceMethods(service, { greet: () => 'patched' })
+      assert.deepEqual(events, ['greet:true'])
+      assert.equal(methodClaimed(service, 'greet'), true)
+      restore()
+      assert.deepEqual(events, ['greet:true', 'greet:false'])
+      assert.equal(methodClaimed(service, 'greet'), false)
+    } finally {
+      stop()
+    }
+  })
+
+  it('keeps the guarded slot transparent when replaceMethods is asked not to claim it', () => {
+    const service = { greet: () => 'stock' }
+    const restore = replaceMethods(service, { greet: () => 'guarded' }, undefined, { claims: false })
+    assert.equal(methodClaimed(service, 'greet'), false)
+    assert.equal(service.greet(), 'guarded')
+    restore()
+    assert.equal(service.greet(), 'stock')
   })
 })
 

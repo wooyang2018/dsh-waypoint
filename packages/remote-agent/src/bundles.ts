@@ -127,11 +127,31 @@ async function writeLedger(file: string, ledger: LedgerFile): Promise<void> {
   await writeFile(temporary, JSON.stringify({ version: ledger.version, bundles: ledger.bundles }, undefined, 2) + '\n', { mode: 0o600 })
   try {
     await rename(temporary, file)
-    await chmod(file, 0o600).catch(() => undefined)
   } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined)
-    throw error
+    // On Windows antivirus/indexers can hold the destination briefly; rename
+    // replacement then fails with EPERM/EACCES even though the file is valid.
+    // Retry a few times before reporting the ledger unwritable.
+    const code = (error as NodeJS.ErrnoException).code
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+      let last = error
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 10 + attempt * 10))
+        try {
+          await rename(temporary, file)
+          last = undefined
+          break
+        } catch (retryError) { last = retryError }
+      }
+      if (last !== undefined) {
+        await rm(temporary, { force: true }).catch(() => undefined)
+        throw last
+      }
+    } else {
+      await rm(temporary, { force: true }).catch(() => undefined)
+      throw error
+    }
   }
+  await chmod(file, 0o600).catch(() => undefined)
 }
 
 function rowStates(value: unknown): Record<string, boolean> | undefined {
@@ -160,6 +180,8 @@ export class ManagedBundleEnsurer {
   #observing = false
   #observeScheduled = false
   #disposed = false
+  /** Serialize ledger writes: observation and ensure can otherwise rename the same temp-to-target file out of order. */
+  #persistChain: Promise<void> = Promise.resolve()
 
   constructor(ctx: Context, config: ResolvedConfig, readiness: ManagedBundleReadiness, logger: ManagedBundleLogger) {
     this.#ctx = ctx
@@ -228,12 +250,21 @@ export class ManagedBundleEnsurer {
   async #persist(): Promise<void> {
     if (this.#ledger === undefined) await this.start()
     if (!this.#ledgerWritable || this.#ledger === undefined) return
-    try {
-      await writeLedger(this.#file, this.#ledger)
-    } catch (error) {
-      this.#ledgerWritable = false
-      this.#logger.warn('dsh-waypoint-agent: could not persist managed bundle ledger: %s', summaryOf(error))
-    }
+    // A native change notification can start observing while an in-flight ensure
+    // is still persisting its own older snapshot. Rename both temp files onto the
+    // same target out of order and the ledger regresses to the old state, so every
+    // write runs behind the same queue and snapshots the ledger when it starts.
+    const write = this.#persistChain.then(async () => {
+      if (!this.#ledgerWritable || this.#ledger === undefined) return
+      try {
+        await writeLedger(this.#file, this.#ledger)
+      } catch (error) {
+        this.#ledgerWritable = false
+        this.#logger.warn('dsh-waypoint-agent: could not persist managed bundle ledger: %s', summaryOf(error))
+      }
+    })
+    this.#persistChain = write.then(() => undefined, () => undefined)
+    await write
   }
 
   /** Native `listBundles` record for one managed bundle. */

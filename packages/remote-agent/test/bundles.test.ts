@@ -166,7 +166,7 @@ describe('ManagedBundleEnsurer respects a person turning a bundle off', () => {
       optedOut = (await t.ledger()).bundles.timeline?.optedOut === true
       if (!optedOut) await new Promise(resolve => setTimeout(resolve, 10))
     }
-    assert.equal(optedOut, true)
+    assert.equal(optedOut, true, JSON.stringify(t.warnings))
     const result = await t.ensurer.ensure('timeline')
     assert.equal(result.status, 'manually-disabled')
     assert.equal(result.status === 'manually-disabled' && result.site, 'bundle')
@@ -239,7 +239,7 @@ describe('ManagedBundleEnsurer respects a person turning a bundle off', () => {
       seen = (await t.ledger()).bundles.timeline?.optedOut === true
       if (!seen) await new Promise(resolve => setTimeout(resolve, 10))
     }
-    assert.equal(seen, true)
+    assert.equal(seen, true, JSON.stringify(t.warnings))
     const result = await t.ensurer.ensure('timeline')
     assert.equal(result.status, 'manually-disabled')
     assert.equal(m.calls.filter(call => call.startsWith('set:')).length, 1)

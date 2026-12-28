@@ -34,6 +34,85 @@ interface Slot {
   readonly name: string
   readonly descriptor: PropertyDescriptor | undefined
   readonly installed: unknown
+  readonly claim: MethodClaim | undefined
+}
+
+/** One adapter's ownership marker over a service member. */
+interface MethodClaim {
+  readonly member: string
+  readonly implementation: unknown
+}
+
+/**
+ * Cordis hands out per-caller traceable proxies for its services. Reading a
+ * wrapped method through that proxy creates a fresh callable on every read, so
+ * comparing the read value with the assigned function would think a later patch
+ * owns the slot and skip restoration. The raw service object behind the proxy is
+ * the stable slot every adapter actually patches.
+ */
+const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+
+function isObjectLike(value: unknown): value is object {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function'
+}
+
+/** Resolve the stable object a Cordis proxy or a plain test double writes to. */
+export function methodTarget(target: object): object {
+  const raw: unknown = Reflect.get(target, CORDIS_ORIGINAL)
+  return isObjectLike(raw) ? raw : target
+}
+
+const claims = new WeakMap<object, Map<string, Set<MethodClaim>>>()
+const claimListeners = new Set<(target: object, member: string) => void>()
+
+function notifyClaim(target: object, member: string): void {
+  for (const listener of [...claimListeners]) {
+    try {
+      listener(target, member)
+    } catch {
+      // A lifecycle observer must never turn an adapter install into a partial patch.
+    }
+  }
+}
+
+/**
+ * Whether an adapter currently owns one service member.
+ *
+ * The fallback guard uses this to tell its own transparency wrapper apart from
+ * an adapter's live replacement, including a replacement installed after the
+ * guard.
+ */
+export function methodClaimed(target: object, member: string): boolean {
+  const raw = methodTarget(target)
+  return (claims.get(raw)?.get(member)?.size ?? 0) > 0
+}
+
+/** Observe adapter slot installs and removals so fallback protection can follow. */
+export function subscribeMethodClaims(
+  listener: (target: object, member: string) => void,
+): () => void {
+  claimListeners.add(listener)
+  return () => { claimListeners.delete(listener) }
+}
+
+function addClaim(raw: object, claim: MethodClaim): void {
+  let members = claims.get(raw)
+  if (members === undefined) {
+    members = new Map()
+    claims.set(raw, members)
+  }
+  const slots = members.get(claim.member) ?? new Set<MethodClaim>()
+  slots.add(claim)
+  members.set(claim.member, slots)
+}
+
+function removeClaim(raw: object, claim: MethodClaim): void {
+  const members = claims.get(raw)
+  const slots = members?.get(claim.member)
+  if (members === undefined || slots === undefined) return
+  slots.delete(claim)
+  if (slots.size === 0) members.delete(claim.member)
+  if (members.size === 0) claims.delete(raw)
 }
 
 /**
@@ -46,25 +125,37 @@ interface Slot {
  * @param target - the live service instance.
  * @param replacements - method name to implementation; this function assigns them.
  * @param onMissing - called once per name the service does not expose.
+ * @param options - `claims: false` installs plumbing that must remain transparent
+ *   to adapter ownership instead of claiming the method as an adapter.
+ * @param options.installMissing - install even when the target exposes no
+ *   callable of that name yet (restore then deletes the property). Only a
+ *   forwarder that can route without a stock implementation sets this.
  * @returns a restorer that is safe to call more than once.
  */
 export function replaceMethods(
   target: object,
   replacements: Readonly<Record<string, unknown>>,
   onMissing?: (name: string) => void,
+  options: { readonly claims?: boolean; readonly installMissing?: boolean } = {},
 ): () => void {
   const slots: Slot[] = []
-  const bag = target as Record<string, unknown>
+  const raw = methodTarget(target)
+  const bag = raw as Record<string, unknown>
   for (const [name, implementation] of Object.entries(replacements)) {
-    if (typeof Reflect.get(target, name) !== 'function') {
+    if (typeof Reflect.get(raw, name) !== 'function' && options.installMissing !== true) {
       onMissing?.(name)
       continue
     }
     // The descriptor must be read before the assignment: afterwards it already
     // describes this patch and could never restore the stock method.
-    const descriptor = Object.getOwnPropertyDescriptor(target, name)
+    const descriptor = Object.getOwnPropertyDescriptor(raw, name)
     bag[name] = implementation
-    slots.push({ name, descriptor, installed: implementation })
+    const claim = options.claims === false ? undefined : { member: name, implementation }
+    if (claim !== undefined) {
+      addClaim(raw, claim)
+      notifyClaim(raw, name)
+    }
+    slots.push({ name, descriptor, installed: implementation, claim })
   }
 
   let restored = false
@@ -74,12 +165,17 @@ export function replaceMethods(
     for (const slot of slots) {
       // A later installer (or a later load of this plugin) may own the slot by
       // now; undoing its work would break it, so only undo our own assignment.
-      if (bag[slot.name] !== slot.installed) continue
-      if (slot.descriptor === undefined) {
-        Reflect.deleteProperty(target, slot.name)
-        continue
+      if (Reflect.get(raw, slot.name) === slot.installed) {
+        if (slot.descriptor === undefined) {
+          Reflect.deleteProperty(raw, slot.name)
+        } else {
+          Object.defineProperty(raw, slot.name, slot.descriptor)
+        }
       }
-      Object.defineProperty(target, slot.name, slot.descriptor)
+      if (slot.claim !== undefined) {
+        removeClaim(raw, slot.claim)
+        notifyClaim(raw, slot.name)
+      }
     }
   }
 }

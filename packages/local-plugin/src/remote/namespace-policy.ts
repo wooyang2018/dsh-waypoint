@@ -35,6 +35,7 @@
 
 import { LocalError } from '../errors.ts'
 import type { UiTextKey } from '../messages.ts'
+import { FORGE_PANEL_METHODS } from '@dsh-waypoint/protocol'
 
 /**
  * What a mirrored Session does with one Remote namespace or endpoint.
@@ -65,20 +66,18 @@ export type MirroredPolicy = 'delegate' | 'forward' | 'refuse' | 'local-view'
  * forward just because its namespace does.
  */
 export const MIRRORED_NAMESPACE_POLICY = {
-  /** Session control is the mirror's own transport; only `fork` differs. */
+  /**
+   * Session control is the mirror's own transport for prompting, cancelling and
+   * the other façade-owned methods. Operations whose writes belong to the remote
+   * log or inbox (`rename`, `selectModel`, `updateQueue`, `fork`) are listed one
+   * by one in {@link MIRRORED_METHOD_POLICY} below.
+   */
   session: 'delegate',
   /**
-   * Pinning is this machine's sidebar preference; see the overrides below.
-   *
-   * `workspace/rename` is classified by this same entry, and the entry's type stays
-   * `delegate` on purpose. The rename a user triggers *does* have to reach the host
-   * that registers the mirrored workspace, but it is not forwarded over the wire as
-   * a different operation: the Gateway still dispatches `workspace/rename` to this
-   * Host's own `workspaceController`, and `remote/workspace-rename.ts` replaces that
-   * instance method so the mirrored branch forwards it. That is the
-   * `workspaceFiles`/`fileReferences` shape — `delegate` here, "already adapted by
-   * the installer" for the one operation that differs — rather than a `forward`
-   * entry, which would claim the namespace itself is not served locally.
+   * Workspace pin order is this machine's sidebar preference; see the overrides
+   * below. `workspace/rename` has a real host-side writer and is listed
+   * individually as a forward, so an inactive rename adapter fails closed for a
+   * mirror rather than renaming only this machine's registration.
    */
   workspace: 'delegate',
   /** Already adapted by `remote/terminal-controller.ts`. */
@@ -134,6 +133,28 @@ export const MIRRORED_NAMESPACE_POLICY = {
   sessionReferenceResolver: 'delegate',
   /** Recommendations for one Agent: a read, with no Session state behind it. */
   pluginRecommendations: 'delegate',
+  /**
+   * Preset listing/reading are local catalog views; only `select` is overridden
+   * to forward below. `list`/`read`/`composed` keep their stock answers.
+   */
+  agentPresets: 'delegate',
+  /**
+   * Global model-configuration discovery is a local view. The mirror's model
+   * catalogue is merged client-side; no Session state lives behind these reads.
+   */
+  llm: 'delegate',
+  /**
+   * Desktop opening is path-addressed, not Session-addressed. The stock methods
+   * stay for local paths; `installMirroredPathOpening` refuses owned remote
+   * paths, and `canOpen` is a local availability probe.
+   */
+  desktopFiles: 'delegate',
+  /**
+   * Forge Panel methods addressed by a Session id are overridden to `forward`
+   * from the protocol's FORGE_PANEL_METHODS table below. Global and
+   * URL-addressed methods deliberately keep this namespace's `delegate`.
+   */
+  forgePanel: 'delegate',
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -237,13 +258,22 @@ export const MIRRORED_METHOD_POLICY = {
    * remote preset composition and this machine's anchor behind it.
    */
   'session/fork': 'forward',
+  /**
+   * Rename and model selection write facts the remote Session log owns; queue
+   * edits splice the remote Agent's inbox. Each has an adapter replacing the
+   * same `sessionController` member (`remote/rename.ts`,
+   * `installMirroredModelSelection`, `remote/session-queue.ts`). Marking them
+   * forward makes their absence a named mirror refusal instead of a local write.
+   */
+  'session/rename': 'forward',
+  'session/selectModel': 'forward',
+  'session/updateQueue': 'forward',
+  /** The mirrored workspace registration is renamed on the host first. */
+  'workspace/rename': 'forward',
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
   'workspace/pinSession': 'local-view',
   'workspace/unpinSession': 'local-view',
-  // `workspace/rename` is absent on purpose: it resolves to the namespace's
-  // `delegate` above. The mirrored branch is `remote/workspace-rename.ts`, which
-  // patches the controller instance, so the distinction is per workspace rather
-  // than per operation and no endpoint entry could express it.
+  ...Object.fromEntries(FORGE_PANEL_METHODS.map(spec => [`forgePanel/${spec.name}`, 'forward' as const])),
 } as const satisfies Record<string, MirroredPolicy>
 
 /**

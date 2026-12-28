@@ -243,7 +243,7 @@ describe('mirrored namespace policy', () => {
     assert.deepEqual(uncoveredEndpoints(inventory), [])
   })
 
-  it('names an unclassified Agent-addressed namespace observed in the live registry', () => {
+  it('names every unclassified namespace observed in the live registry regardless of addressing class', () => {
     // The runtime half of the coverage check: a release that grows the surface must
     // announce the name instead of defaulting to "local".
     const ctx = new Context()
@@ -254,10 +254,10 @@ describe('mirrored namespace policy', () => {
         list: () => [
           { namespace: 'goals', method: 'get', scope: { context: 'agent' } },
           { namespace: 'brandNew', method: 'do', scope: { context: 'agent' } },
-          // Session-addressed and Client-only namespaces are not the shape that
-          // reaches a mirror's façade, and reporting them would bury the one line
-          // that matters.
+          // Direct-addressed and Session-addressed unknowns reach the Gateway
+          // just like an Agent-addressed one, so they are reported too.
           { namespace: 'own', method: 'thing' },
+          { namespace: 'sessionNew', method: 'byRequest' },
           { namespace: 'session', method: 'prompt' },
         ],
       },
@@ -267,7 +267,8 @@ describe('mirrored namespace policy', () => {
 
     assert.equal(warnings.length, 1)
     assert.match(warnings[0] ?? '', /brandNew/)
-    assert.doesNotMatch(warnings[0] ?? '', /own/)
+    assert.match(warnings[0] ?? '', /own/)
+    assert.match(warnings[0] ?? '', /sessionNew/)
     assert.doesNotMatch(warnings[0] ?? '', /goals/, 'a classified namespace is not reported')
   })
 
