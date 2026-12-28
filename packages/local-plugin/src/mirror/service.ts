@@ -1453,13 +1453,6 @@ export class RemoteMirrorService {
   #refuseRebuild = false
   /** Catalog cache invalidator installed by the plugin's catalog adapters. */
   #catalogInvalidate: ((sessionId?: string, hostId?: string) => void) | undefined
-  /**
-   * Archive receipts for the Forge adapter. A native Forge cleanup hook asks by
-   * local Session id after its shadow was deleted; only the remote archive path
-   * records an entry. It is routing state, not a worktree or archive registry,
-   * and lives only until the adapter or host connection ends.
-   */
-  #forgeArchiveReceipts = new Map<string, { readonly hostId: string; readonly remoteSessionId: string }>()
 
 
   constructor(
@@ -4007,33 +4000,6 @@ export class RemoteMirrorService {
     }).catch(() => {})
     return operation
   }
-  /**
-   * Install the Forge archive receipt sink and return its remover. Called by
-   * the plugin's Forge adapter; the mirror never knows the adapter's type.
-   */
-  setForgeArchiveReceipts(onClear: () => void): () => void {
-    return () => {
-      this.#forgeArchiveReceipts.clear()
-      onClear()
-    }
-  }
-
-  /** The host and remote Session behind a mirrored Session archived locally. */
-  forgeArchiveReceipt(localSessionId: string): { readonly hostId: string; readonly remoteSessionId: string } | undefined {
-    return this.#forgeArchiveReceipts.get(localSessionId)
-  }
-
-  /** Forget Archive receipts when the owning Forge adapter is disposed or a host disconnects. */
-  forgetForgeArchiveReceipts(hostId?: string): void {
-    if (hostId === undefined) {
-      this.#forgeArchiveReceipts.clear()
-      return
-    }
-    for (const [localId, receipt] of this.#forgeArchiveReceipts) {
-      if (receipt.hostId === hostId) this.#forgeArchiveReceipts.delete(localId)
-    }
-  }
-
   /**
    * Resolve the owning remote Session for an allowed Forge call. A draft enters
    * the existing first-prompt materialization single-flight; the remote id is
@@ -6769,13 +6735,6 @@ export class RemoteMirrorService {
     }
     // Remote archive succeeded. The shadow is a projection, not a second
     // archive state: delete it rather than hiding it in DSH's local archive set.
-    // A draft still in materialization is not a mounted mirror. Its archive
-    // archives the remote Session through the existing abandonment path, but it
-    // must not leave a worktree-cleanup receipt for a Session that never became
-    // the active mirror shown in the sidebar.
-    if (drafting === undefined) {
-      this.#forgeArchiveReceipts.set(localSessionId, { hostId: target.hostId, remoteSessionId: target.remoteSessionId })
-    }
     await this.#deleteShadow(localSessionId)
     return { kind: 'archived', remoteSessionId: target.remoteSessionId }
   }
@@ -6856,10 +6815,6 @@ export class RemoteMirrorService {
     await this.#hosts.archiveSession(hostId, remoteSessionId)
     const localSessionId = this.localSessionId(hostId, remoteSessionId)
     if (localSessionId === undefined) return { archived: true, shadow: 'none' }
-    // This is also a real archive completion: the Settings workspace browser
-    // may have been the window that removed the shadow, so its later native
-    // cleanup query needs the same ephemeral route as the Session archive.
-    this.#forgeArchiveReceipts.set(localSessionId, { hostId, remoteSessionId })
     try {
       await this.#deleteShadow(localSessionId)
       return { archived: true, shadow: 'deleted' }

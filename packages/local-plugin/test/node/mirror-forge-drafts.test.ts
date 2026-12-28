@@ -258,7 +258,7 @@ describe('mirror materialization triggered by Forge draft opens', () => {
     } finally { await t.close() }
   })
 
-  it('archiving a draft in flight does not forward a Forge call or prompt, creates no receipt, and removes the shadow', async () => {
+  it('archiving a draft in flight does not forward a Forge call or prompt and removes the shadow', async () => {
     const t = await draft()
     try {
       let release!: () => void
@@ -282,17 +282,15 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       assert.equal(isForgeUnavailableError(failure) ? failure.details.reason : '', 'materialize-failed')
       await until(() => t.remoteArchived.length === 1, 'abandoned create is archived with the existing rule')
       assert.deepEqual(t.remoteArchived, ['session-local-blank-1'])
-      assert.equal(t.service.forgeArchiveReceipt(t.blank.localSessionId), undefined, 'an abandoned pending draft has no cleanup receipt')
       assert.equal(t.prompts.length, 0)
       assert.equal(t.wire.calls.length, 0, 'Forge did not forward to an abandoned draft')
-      assert.equal(t.service.forgeArchiveReceipt(t.blank.localSessionId), undefined, 'blank abandonment has no cleanup receipt')
       assert.equal(t.service.runtimeForLocalSession(t.blank.localSessionId), undefined)
       assert.equal(Object.values((await t.state()).sessions).length, 0)
       assert.deepEqual(t.service.takeNotices(), [])
     } finally { t.releaseCreateSession(); await t.close() }
   })
 
-  it('a draft archived while its mirror is mounting does not forward a Forge call or prompt and creates no receipt', async () => {
+  it('a draft archived while its mirror is mounting does not forward a Forge call or prompt', async () => {
     const t = await draft()
     try {
       let release!: () => void
@@ -322,13 +320,12 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       assert.equal(t.wire.calls.length, 0, 'the abandoned mount never forwards Forge')
       assert.ok(t.wire.calls.every(call => call.sessionId === 'session-local-blank-1'))
       assert.deepEqual(t.remoteArchived, ['session-local-blank-1', 'session-local-blank-1'])
-      assert.equal(t.service.forgeArchiveReceipt(t.blank.localSessionId), undefined, 'abandonment while mounting never leaves a cleanup receipt')
       assert.equal(t.service.runtimeForLocalSession(t.blank.localSessionId), undefined)
       assert.equal(t.archivedSessionIds.length, 0)
     } finally { t.releaseCreateSession(); await t.close() }
   })
 
-  it('clears the receipt map on adapter disposal and routes cleanup only after the shadow is deleted', async () => {
+  it('archives a remote Session and removes the local shadow', async () => {
     const test = harness()
     try {
       test.setRemote([parent])
@@ -336,44 +333,16 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       await test.service.start()
       const record = Object.values((await test.state()).sessions)[0]
       assert.ok(record)
-      let cleared = 0
-      const off = test.service.setForgeArchiveReceipts(() => { cleared += 1 })
       assert.equal((await test.service.archiveRemoteFor(record.localSessionId)).kind, 'archived')
       assert.deepEqual(test.remoteArchived, [parent.sessionId])
-      assert.deepEqual(test.service.forgeArchiveReceipt(record.localSessionId), { hostId: 'host-test', remoteSessionId: parent.sessionId })
       assert.equal(test.service.mirrorFor(record.localSessionId), undefined)
       assert.equal(test.service.localSessionId('host-test', parent.sessionId), undefined)
       assert.equal(test.archivedSessionIds.length, 0)
       await assert.rejects(() => test.service.remoteSessionForForgePanel(record.localSessionId), /not a remote mirror/)
-      // The real adapter, after the shadow disappeared, reaches only the remote cleanup.
-      const cleanups: Array<{ sessionId: string; request: { method: string; args: { revision?: null | number } } }> = []
-      const panels = new RemoteForgePanels({ get: () => undefined, logger: test.ctx.logger } as never, {
-        supportsAgent: () => true,
-        agentFor: () => ({
-          async callForgePanel(sessionId: string, request: { method: string; args: { revision?: null | number } }) {
-            cleanups.push({ sessionId, request })
-            return { ok: true, value: request.args.revision === null ? { scheduled: true, revision: 4 } : null }
-          },
-        }) as never,
-        forgeAvailability: () => ({ status: 'not-managed' }),
-      }, test.service)
-      assert.equal(panels.owns(record.localSessionId, 'worktreeCleanup'), true)
-      assert.equal(panels.owns(record.localSessionId, 'follow'), false)
-      assert.deepEqual(await panels.call(record.localSessionId, 'worktreeCleanup', { revision: null }), { scheduled: true, revision: 4 })
-      assert.deepEqual(await panels.call(record.localSessionId, 'worktreeCleanup', { revision: 4 }), null)
-      assert.deepEqual(cleanups, [
-        { sessionId: parent.sessionId, request: { method: 'worktreeCleanup', args: { revision: null } } },
-        { sessionId: parent.sessionId, request: { method: 'worktreeCleanup', args: { revision: 4 } } },
-      ])
-      off()
-      assert.equal(test.service.forgeArchiveReceipt(record.localSessionId), undefined)
-      assert.equal(panels.owns(record.localSessionId, 'worktreeCleanup'), false)
-      await assert.rejects(() => panels.call(record.localSessionId, 'worktreeCleanup', { revision: 5 }), (error: unknown) => isForgeUnavailableError(error) && error.details.reason === 'not-connected')
-      assert.equal(cleared, 1)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('does not issue a receipt when the remote archive refuses and keeps host-scoped receipts isolated', async () => {
+  it('retains the mirror when the remote archive refuses', async () => {
     const test = harness()
     try {
       test.setRemote([parent])
@@ -391,7 +360,6 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       }
       const failed = await test.service.archiveRemoteFor(record.localSessionId)
       assert.equal(failed.kind, 'failed')
-      assert.equal(test.service.forgeArchiveReceipt(record.localSessionId), undefined)
       assert.ok(test.service.mirrorFor(record.localSessionId), 'failed remote archive keeps the local mirror')
       assert.equal(test.sessions.has(record.localSessionId), true)
       assert.equal(test.service.takeNotices()[0]?.kind, 'remoteArchiveFailed')
@@ -399,16 +367,10 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       const result = await test.service.archiveRemoteFor(record.localSessionId)
       assert.equal(result.kind, 'archived')
       assert.deepEqual(test.remoteArchived, [parent.sessionId])
-      assert.deepEqual(test.service.forgeArchiveReceipt(record.localSessionId), { hostId: 'host-test', remoteSessionId: parent.sessionId })
-      // Receipts for another host remain; this host's are forgotten.
-      test.service.forgetForgeArchiveReceipts('other-host')
-      assert.ok(test.service.forgeArchiveReceipt(record.localSessionId))
-      test.service.forgetForgeArchiveReceipts('host-test')
-      assert.equal(test.service.forgeArchiveReceipt(record.localSessionId), undefined)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('Settings workspace archive also makes cleanup routable', async () => {
+  it('Settings workspace archive removes the local shadow too', async () => {
     const t = harness()
     try {
       t.setRemote([parent])
@@ -419,7 +381,6 @@ describe('mirror materialization triggered by Forge draft opens', () => {
       const result = await t.service.archiveWorkspaceSession('host-test', parent.sessionId)
       assert.equal(result.archived, true)
       assert.deepEqual(t.remoteArchived, [parent.sessionId])
-      assert.deepEqual(t.service.forgeArchiveReceipt(record.localSessionId), { hostId: 'host-test', remoteSessionId: parent.sessionId })
       assert.equal(t.service.mirrorFor(record.localSessionId), undefined)
     } finally { await t.service.dispose(); await t.ctx.fiber.dispose() }
   })

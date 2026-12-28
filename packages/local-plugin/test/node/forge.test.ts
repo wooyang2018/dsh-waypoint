@@ -460,14 +460,14 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
       controller.abort()
       await assert.rejects(pending, (error: any) => !isForgeUnavailableError(error))
       await closed
-      // Native cancellation: no synthetic frames, no cancelWorktree/stopCreation sent.
+      // Native cancellation: no synthetic frames and no extra worktree calls sent.
       const streamController = new AbortController()
       const iterable = test.panels.watch('local-mirror-id', 'changesLens', { request: { page: 1 } }, streamController.signal)
       assert.deepEqual((await iterable.next()).value, { frame: 1 })
       streamController.abort()
       assert.equal((await iterable.next()).done, true)
       assert.deepEqual(wire.calls.map(call => (call.body as ForgePanelRequest).method), ['refresh', 'changesLens'])
-      assert.equal(wire.calls.some(call => (call.body as ForgePanelRequest).method === 'cancelWorktree' || (call.body as ForgePanelRequest).method === 'stopCreation'), false)
+      assert.equal(wire.calls.some(call => ['cancelWorktree', 'stopCreation', 'worktreeCleanup'].includes((call.body as ForgePanelRequest).method as string)), false)
     } finally { await wire.close() }
   })
 

@@ -56,7 +56,7 @@ describe('native workspace registry removal', () => {
       await f.service.sync()
       await f.service.sync()
       assert.equal(registry.list().length, 0)
-      await access(row.path)
+      await access(registry.environments.mainDirectory(row.defaultEnvironmentId))
       assert.equal(f.sessions.has(sessionId), false, 'the shadow Session is deleted, not archived')
       assert.equal(f.agents.size, 0)
       assert.equal(f.effects.cancellations, 0)

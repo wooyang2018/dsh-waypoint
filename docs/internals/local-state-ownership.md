@@ -130,7 +130,7 @@
 
 协作者的运行内表：`ApprovalBridge` 的待审批与在途审批映射、提问 bridge 的等待表、`GoalActivationBridge` 的订阅与映射、`ClientClaimState` 的 `#visibleSessions`（`VISIBLE_SESSION_TTL_MS` 5 秒）、`#notices`（`NOTICE_TTL_MS` 60 秒，上限 `MAX_PENDING_NOTICES` 5）、`#openSessions`（60 秒，上限 8）；`WorkspaceAttribution` 的 `#mintedPaths`（上限 `MINTED_PATH_LIMIT` 1024，最旧优先淘汰）、`#sessionHosts`、`#routingMisses`（上限 `ROUTING_MISS_LIMIT` 512）；`#lastResolved` 只在 `LAST_RESOLVED_TTL_MS`（5 秒）内回答最近一次 sandbox policy 解析属于哪个会话，超出即丢弃。`WorkspaceAttribution` 的读取全为只读，退役记录的副作用留在拥有它的服务里。
 
-Forge 与受管套件的三张表也都只在内存里，且**不是** worktree 或面板状态的副本：镜像服务的 `#forgeArchiveReceipts` 只保存「本地会话 id → 所属主机与远端 id」的延迟回执路由，远端归档已确认、准备删除影子前写入，只服务归档后的 `worktreeCleanup` 查询，主机断开（`dsh-waypoint/host-disconnected`）或适配器停用时清空，不写日志、不发远端、不落盘；`RemoteHostsService` 的 `#forgeCycles`（`ManagedBundleEnableCoordinator`，`remote/bundle-enable.ts`）只记当前连接周期各主机的 `autoProvision` 结果、各受管套件（`forge`、`timeline`）的 ensure 状态、服务端台账 `manually-disabled` 与共享的 `restartUsed`，健康 tick、自动重连（属于同一显式周期）、断开或进程退出时按周期清零或丢弃；适配器本身不缓存面板帧。面板的 `worktree`、进度、失败与 `retention` 状态不在本地，每次 `follow` 是对远端原生控制器的新订阅（[sessions.md](sessions.md) §8、[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)）。
+Forge 与受管套件的表也都只在内存里，且**不是** worktree 或面板状态的副本：`RemoteHostsService` 的 `#forgeCycles`（`ManagedBundleEnableCoordinator`，`remote/bundle-enable.ts`）只记当前连接周期各主机的 `autoProvision` 结果、各受管套件（`forge`、`timeline`）的 ensure 状态、服务端台账 `manually-disabled` 与共享的 `restartUsed`，健康 tick、自动重连（属于同一显式周期）、断开或进程退出时按周期清零或丢弃；适配器本身不缓存面板帧。面板的 `worktree`、进度、失败与 `retention` 状态不在本地，每次 `follow` 是对远端原生控制器的新订阅（[sessions.md](sessions.md) §8、[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)）。
 
 远端 agent 的协作者同样只在远端进程内存：`packages/remote-agent/src/approvals.ts` 的 `ApprovalBridge` 维护 `#pending`、`#streams` 与事件订阅，`packages/remote-agent/src/questions.ts` 的 `QuestionBridge` 维护 `#pending`、`#expired`、`#streams`。它们不写入本地镜像日志，重启后由 DSH 当前进程的 pending 表重新认领；诊断回调不构成持久状态。
 
@@ -145,7 +145,7 @@ Forge 与受管套件的三张表也都只在内存里，且**不是** worktree 
 - 锚点目录本身（空目录）；
 - 端口转发（只在内存里，重连或重启失效）；
 - 终端会话归远端 DSH 原生终端控制器；本地只保存可重建的 `environment` 缓存，以及 `stateDir/owned-terminals.json` 的归属记录，供安全开关跨重启清理本插件创建的终端。
-- Forge 面板与 worktree 状态由远端 DSH 的原生 `forgePanel` / `worktrees` 持有：waypoint 不在本地保留工作树清单、阶段、阻塞、请求或 `ForgePanelState` 快照；镜像草稿的远端物化走 `PendingBlankSession` 单飞，不产生本地 worktree 记录。与 Forge 有关的本地状态只有上节的 `#forgeArchiveReceipts` 延迟回执路由与 `#forgeCycles` 当前连接周期状态，二者都只活在进程内。`mirrors.json` 不保存 Forge 字段；`plugin:client-ui-forge/worktree`、`plugin:worktree/created` / `entered` 是远端日志记录的重放投影。
+- Forge 面板与 worktree 状态由远端 DSH 的原生 `forgePanel` / `worktrees` 持有：waypoint 不在本地保留工作树清单、阶段、阻塞、请求或 `ForgePanelState` 快照；镜像草稿的远端物化走 `PendingBlankSession` 单飞，不产生本地 worktree 记录。与 Forge 有关的本地状态只有 `#forgeCycles` 当前连接周期状态，只活在进程内。`mirrors.json` 不保存 Forge 字段；`plugin:client-ui-forge/worktree`、`plugin:worktree/created` / `entered` 是远端日志记录的重放投影。
 
 ## 3. 重建：seed 是一次有损投影
 
@@ -229,7 +229,6 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 | 归档 | **远端先** | `remote/archive.ts` → `archiveRemoteFor` 先请求远端归档，成功后才 `#deleteShadow`；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机 `updateQueue`；`createMirrorInbox` 的 mutator 全答否，读远端后刷新 |
 | Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`；`RemoteForgePanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
-| 归档后的 worktree 清理回执 | **只转发** | `#forgeArchiveReceipts` 只做 id 路由；`worktreeCleanup(localId, revision)` 发往原远端 id，原生结论原样回来，不在本地猜清理时机或合成结果 |
 
 两个写表遵循同一个判据：**失败后不留下一个自称成功却无人能修的状态。** 重命名本地先写会让侧栏立刻改而远端保留原名，且本地标题会在下一次重建丢失；所以本地只重放远端 `session/title`。本机标题服务的早退是上层入口检查，`Session.append` 的专用重放授权是下层写入边界，两者都不生成标题回执。
 
@@ -275,7 +274,6 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 | 可见性与通知 TTL | `ClientClaimState` | 通知过期丢弃，可见性过期关闭 token 流 | 缩小 | 保留；丢的只是瞬时提示或订阅，不把被拒操作伪装成成功 |
 | `lastResolved`（5 秒） | `WorkspaceAttribution` | 路径属主退回到静态归属规则 | 缩小 | 保留；只在 5 秒内辅助裁决同一会话的归属，过期不猜 |
 | `#forgeCycles`（当前连接周期） | `remote/bundle-enable.ts`、`RemoteHostsService.#forgeCycles` | 本周期内 `forge` 或 `timeline` 的 ensure 结果可能已陈旧，例如服务端台账后来显示 `manually-disabled`；下一次显式连接或手动 Reconnect 更新，不缓存上次 `ready` | 缩小（只在连接周期内限制原生委托与套件 ensure 的可用性，不放宽原生网关权限或工作树状态） | 保留：每主机每连接周期一份，包含各套件状态与共享的 `restartUsed`；断开/移除/退出即丢弃，不落盘；卫生 tick、自动重连复用本周期；服务端 `managed-bundles.json` 台账是用户手动关闭的权威 |
-| `#forgeArchiveReceipts`（延迟回执映射） | `mirror/service.ts` | 影子已删，本地不再能解析该归档会话的远端 id | 不适用（不是缓存答案，只路由一次清理查询） | 保留：只含归档确认后的 id 映射，只服务 `worktreeCleanup`，随断开或适配器停用清空，不落盘 |
 
 远端归档集合、权限三项与队列当前值不缓存为本地权威：归档与权限每趟同步/按 overlay 策略取得，队列每次可见时向主机读并存 `runtime.pending`，断连时回落到投影（§4.7）。代价是缺数据时 UI 更空、更慢，但显示的是可证明的值。
 
