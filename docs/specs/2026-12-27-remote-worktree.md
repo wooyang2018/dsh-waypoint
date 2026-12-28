@@ -172,7 +172,7 @@ ForgePanelMethod = FORGE_PANEL_METHODS 中的 name
 ForgePanelRequest = { method: ForgePanelMethod; args: Readonly<Record<string, JsonValue>> }
 ForgePanelFailure = { code: string; message: string; details?: JsonValue }
 ForgePanelOutcome  = { ok: true; value?: JsonValue } | { ok: false; error: ForgePanelFailure }
-ForgeEnsureResult =
+ManagedBundleEnsureResult =
   | { status: 'ready'; changed: boolean }
   | { status: 'restart-required'; changed: boolean; restartReason: string }
   | { status: 'unavailable'; changed: boolean; reason: ForgeUnavailableReason; message: string }
@@ -200,8 +200,7 @@ ForgeUnavailableReason =
    `{ ok: false, error }`。首帧后原生流异常、原生流结束或请求关闭就是结束该响应，不写自定义错误帧、不重试、不转成成功终态。
    协议客户端的异步生成器识别两类 200 响应，首帧前原生失败抛出带 `code` / `message` / `details` 的 `ForgePanelNativeFailure`（或等价具名错误，由本地适配器读取），
    成功后只逐帧产出 JSON。取消 `signal` 必须中止 HTTP 请求，从而关闭 agent 响应、中止传到原生网关的 `signal`，最终释放原生 follower。
-3. `POST ${AGENT_API_PREFIX}/forge/ensure`，请求体 `{}`，服务方法 `ensureForgeBundle(): Promise<ForgeEnsureResult>`。只做第 7 节的远端原生查询与协调，不重启自己。
-   它是连接期由本地 waypoint 驱动的维护操作，不进入 `FORGE_PANEL_METHODS`，浏览器不直接调用原生 `pluginManager`。
+3. `POST ${AGENT_API_PREFIX}/bundles/ensure`，请求体 `{ "bundle": "forge" | "timeline" }`，服务方法 `ensureManagedBundle(bundle): Promise<ManagedBundleEnsureResult>`；本规格中 Forge 使用 `{ "bundle": "forge" }`。它是连接期由本地 waypoint 驱动的维护操作，不进入 `FORGE_PANEL_METHODS`，浏览器不直接调用原生 `pluginManager`。它只做第 7 节的远端原生查询与协调，不重启自己；受管清单、Timeline 按需 reconcile 和手动关闭台账的统一说明见 [configuration.md](../usage/configuration.md) 与 [protocol.md](../internals/protocol.md)。
 
 客户端 `packages/protocol/src/client.ts` 为前两条提供公开方法，仍只有一个经过认证的 HTTP 通道与一套超时、取消、SSE 解码；新增的方法不暴露通用
 gateway 透传、任意 URL、任意服务名或任意 backend 方法。路线都归属一个远端 Session id；`worktreeCleanup` 的归档特例是唯一允许已不在活动镜像表中的 id。
@@ -271,8 +270,8 @@ ensure 结果为 `ready`；为假时要求健康能力 `forge.panel` 已广告�
 默认不在 `web` profile 的选中集合；其 `cordis.patch.yml` 引入 worktree、tool-worktree、forge 驱动、forge-session 与 forge-panel 等行。
 waypoint 不执行 `pnpm add`、不编辑远端 profile 文件、不逐个选内部行。官方包缺失、版本不兼容或平台不满足时原生状态说明不可用，waypoint 只报告。
 
-远端 `packages/remote-agent/src/forge.ts` 的 `ensureForgeBundle()` 只调用当前进程中存活的原生 `pluginManager`（namespace `pluginManager`，
-来自 `@deepseek-ai/dsh-plugin-manager` 官方 bundle）公开方法：`listBundles({ names: [FORGE_BUNDLE] })` 与 `setBundleEnabled(name, true)`。
+远端 `packages/remote-agent/src/bundles.ts` 的 `ManagedBundleEnsurer.ensure('forge')` 只调用当前进程中存活的原生 `pluginManager`（namespace `pluginManager`，
+来自 `@deepseek-ai/dsh-plugin-manager` 官方 bundle）公开方法：`listBundles({ names: [FORGE_BUNDLE] })`、`setBundleEnabled(name, true)` 与可选只读 `listPlugins()`。
 `pluginManager` 不存在时返回 `manager-unavailable`。它依靠原生方法校验、profile 文件锁、manifest 保存和热重载，不手写 `dsh.profile.bundles`。
 这是不需要 Session 的维护调用，agent 直接取存活服务；有没有浏览器 owner peer 由 Forge 桥自己的 `available()` 判断。
 
@@ -280,8 +279,8 @@ waypoint 不执行 `pnpm add`、不编辑远端 profile 文件、不逐个选内
 
 1. `listBundles` 中目标为未安装、非官方/不可选或不兼容、原生报错：不改写，返回 `unavailable`（`bundle-missing` / `bundle-incompatible` /
    `native-failed` 并带原消息摘要）。`enabled` 只说明 manifest 选中，不说明服务运行。
-2. 目标已启用且 `NativeForgeBridge.available()` 为真、原生 `ctx.get('worktrees')` 已存在：返回 `{ status: 'ready', changed: false }`。
-   这是每次连接重入的幂等快路，不调用 `setBundleEnabled`，不写 manifest，不触发重载。
+2. 目标已启用、`NativeForgeBridge.available()` 为真、原生 `ctx.get('worktrees')` 已存在，且台账没有被用户手动关闭的记录：返回 `{ status: 'ready', changed: false }`。
+   这是每次连接重入的幂等快路，不调用 `setBundleEnabled`，不写 manifest，不触发重载。若用户经原生 Plugins 页把 Forge 套件或必需行（`forge-session`、`forge-panel`、`worktree`）关闭，远端台账记 opt-out，之后返回 `{ status: 'manually-disabled', changed: false, site, message }` 且不再调用 setter；用户重新打开后下一次核对回到 `ready`。台账位置与丢失/损坏边界见 [configuration.md](../usage/configuration.md)。
 3. 否则调用一次原生 `setBundleEnabled(name, true)`，让原生代码决定是否需要选择、保存或重载；已选中但服务未活时同样交给它协调。
    原生抛错或 `ChangeResult.application` 为 `failed`、`cancelled`、`overridden` 时返回 `unavailable`，`reason: 'native-failed'`，
    `changed` 取原生 `changed`，`message` 取原原因，不吞掉也不自行保存 profile。
@@ -297,7 +296,7 @@ waypoint 不执行 `pnpm add`、不编辑远端 profile 文件、不逐个选内
 时机在现有 `#doConnect` 完成 health、`#reconcileAgentVersion` 与 `#reconcileModelEnvironment` 之后、报告连接成功之前。每个主机的授权取实际生效的
 `#autoProvisionFor(record)`（主机记录覆盖全局），不是只看全局键。
 
-**`autoProvision` 生效值为真时**，每次连接都执行一次 `ensureForgeBundle()`，无论上次结果如何，即使用户在远端手工关闭，本连接也会重新确保。
+**`autoProvision` 生效值为真时**，每次连接都执行一次 Forge 的 `/bundles/ensure` 检查；默认关闭且未被用户手动关闭的套件会被确保启用；若用户已在远端原生 Plugins 页把 Forge 关闭（或关闭其必需行），远端台账返回 `manually-disabled`，本连接**不会**重新启用它，也不重启。
 
 - `ready`：记该主机本连接周期 Forge 处于可用状态，普通连接照常。已启用且运行良好的幂等快路不写、不重启。
 - `restart-required`：套件的原生协调已保存状态。只有现有方式确实能自动启动或重启远端（`remoteStart` 为 `systemd` 或 `nohup`）时，
@@ -309,11 +308,13 @@ waypoint 不执行 `pnpm add`、不编辑远端 profile 文件、不逐个选内
 - `unavailable`：记录原因，不再次自动重启，不重装 agent，不清洗远端 profile。例如 `bundle-missing`、`native-failed`、`runtime-missing`、
   `manager-unavailable` 或 `restart-required` 但无法重启。原因是可操作的：套件缺失/不兼容、原生应用失败摘要、服务未运行需看远端日志等。
 
+`manually-disabled` 与 `unavailable` 一样只限制本连接的镜像 Forge 委托，不使 host 连接失败；Forge 委托返回 `waypoint/forge-unavailable`，message 说明是用户关闭还是原生原因。
+
 以上任一非 `ready` 结果都**不使 host 连接失败**：普通镜像、文件、终端与其他工具继续用。它们的后果只是本连接镜像的 Forge 委托不可用：
 `follow` 和其他被委托方法回 `waypoint/forge-unavailable`，`details.reason: 'ensure-not-ready'`，message 说明刚才的原因，提示重连会再次尝试。
 check 失败时不物化草稿。新连接的 ensure 重新核对，不缓存上次 ready；若前次失败但本次原生已可用，即恢复。
 
-**`autoProvision` 生效值为假时**，协调器不调用 `ensureForgeBundle()`、不写远端 manifest、不触发任何因 Forge 而起的重启，也不卸载或改变已有选中。
+**`autoProvision` 生效值为假时**，协调器不调用 `/bundles/ensure`、不写远端台账或 manifest、不触发任何因受管套件而起的重启，也不卸载或改变已有选中。
 镜像委托只由健康能力 `forge.panel` 与实际调用决定：远端已启用且原生运行的 Forge、worktree 与工具照常可用；未启用时调用得到
 `waypoint/forge-unavailable`，message 告诉用户远端未启用 Forge 或没有可用配置，可考虑在远端启用或为该主机开启自动 provision 后重连。
 远端已有但只保存未生效（正在等外部重启）的状态也按此：不自动重启，调用失败并说明。
@@ -369,7 +370,7 @@ check 失败时不物化草稿。新连接的 ensure 重新核对，不缓存上
 - 新路线与现有 agent HTTP API 同源，使用同一认证令牌、主机归属检查、协议版本门与请求体限额；不新增旁路端口、未经认证的 SSE 或浏览器到远端的直接连接。
   Forge 原生调用用 agent 已持有的 owner peer 与原生网关的权限判定，本地适配器不自行扩大可访问 Session。
 - 只允许 `FORGE_PANEL_METHODS` 中的名称与类别；路线首参为单个镜像的远端 id；禁止顶层 `sessionId` 参数覆盖、任意 namespace、任意原生服务或任意 URL。
-  `ensureForgeBundle` 只协调一个固定的官方套件名，不接受调用者指定 bundle、包名或命令。
+  `/bundles/ensure` 只协调 `MANAGED_REMOTE_BUNDLES` 登记的精确受管键；不接受调用者指定任意包名、安装或命令。
 - 两类用户数据不混写：原生结果与失败只流经新信封；本地不把远端内容写 `plugin:*`，不把本地 Session 记录发给远端原生控制器来“模拟”远端日志。
 - 日志只记主机 id、方法名、阶段与原生错误码/消息摘要，不记认证令牌、私钥、完整 prompt 或结构化 Forge 请求体；SSE 响应不缓存（`no-store`）。
   敏感内容由原生 Forge 自己的可见性规则约束，waypoint 不新增持久副本。
@@ -382,9 +383,9 @@ check 失败时不物化草稿。新连接的 ensure 重新核对，不缓存上
 | 子系统 | 改动与落点 |
 |---|---|
 | `protocol` | 新增 `src/forge.ts`（方法表、信封类型与运行时校验、`ForgePanelNativeFailure` 或等价错误）；`routes.ts` 加三条路线与解析；`client.ts` 加 `callForgePanel`、`watchForgePanel` 与 ensure 调用；`hostInfo` 能力类型加入 `forge.panel`；协议导出清单随生成检查更新。 |
-| `remote-agent` | 新增 `src/forge.ts`（`NativeForgeBridge`、`ensureForgeBundle` 及原生结果分类）；`service.ts` 持有桥、实现路线与能力广告；`http.ts` 处理 JSON 信封与首拉先于响应头的帧流；不改 `POST_BODY_LIMITS` 默认上限，不扩 `remote/fs` 类似适配。 |
+| `remote-agent` | 新增 `src/forge.ts`（`NativeForgeBridge`）与 `src/bundles.ts`（`ManagedBundleEnsurer`、原生结果分类与手动关闭台账）；`service.ts` 持有桥与 ensurer、实现路线与能力广告；`http.ts` 处理 JSON 信封与首拉先于响应头的帧流；不改 `POST_BODY_LIMITS` 默认上限，不扩 `remote/fs` 类似适配。 |
 | 本地适配 | 新增 `remote/forge.ts`（`RemoteForgePanels`：调协议客户端、可用性、原生失败形状与 `waypoint/forge-unavailable`）；新增 `remote/forge-controller.ts`（`installRemoteForgeController` 方法补丁）；`index.ts` 安装并在注销时恢复；`mirror/service.ts` 加 `remoteSessionForForgePanel` 并复用 `materializeBlank`；`remote/archive.ts` 交回执映射。 |
-| 连接启用 | 新增 `remote/forge-enable.ts`（或 `RemoteDevelopmentService` 内同职责协调器）：连接成功前按主机 `autoProvision` 调 ensure、维护本连接周期一次重启授权、持久化仅限本连接的 Forge 结果与原因；`service.ts` 的 `#doConnect`、现有远端重启路径与显式/自动重连入口配合，使重启、断线和 health tick 的周期归属正确。不改 SSH 发现、安装器或远端 unit 生成。 |
+| 连接启用 | 新增 `remote/bundle-enable.ts`（统一 `ManagedBundleEnableCoordinator`；`remote/forge-enable.ts` 仅作旧类名兼容导出）：连接成功前按主机 `autoProvision` 调 `/bundles/ensure`、维护本连接周期各受管套件共用的一次重启授权、保存仅限本连接的 Forge 结果与原因并尊重远端 `manually-disabled` 台账；`service.ts` 的 `#doConnect`、现有远端重启路径与显式/自动重连入口配合，使重启、断线和 health tick 的周期归属正确。不改 SSH 发现、安装器或远端 unit 生成。 |
 | 移除拒绝 | 删除 `client/mirror-worktree-refusal.ts`、其在 `client/index.tsx` 的 `forgeFace` 安装与 `client/locale.ts` 的相关键；移除 `client/` 对应测试。保留并更名/注释 `remote/worktree.ts` 的服务端安全网职责，测试断言其正常路径不触发。 |
 | 原生服务侧不改 | 不改 rc5 官方 Forge、worktree、tool-worktree、plugin-manager 或 HMR 源码/包；不增加对它们内部类的复制或 fork。 |
 | 测试与工具 | 新协议与桥单测、`packages/local-plugin/test/node/` 的适配/物化/启用/归档测试、更新替身与测试删除；新 `scripts/check/check-forge-surface.mjs` 与测试，接根 `pretypecheck`；真实主机场景按第 12 节新增或扩展 `scripts/acceptance/scenarios/` 与驱动。 |
@@ -404,7 +405,7 @@ check 失败时不物化草稿。新连接的 ensure 重新核对，不缓存上
 
 | # | 场景与操作 | 必须观察到的证据 | 证明的规则 |
 |---|---|---|---|
-| A1 | 全新临时 `web` profile，`autoProvision: true` 连接 | 远端原生 `pluginManager.listBundles` 显示官方 Forge bundle 选中；Forge/工作树服务存活；manifest 经原生保存；记录是否重启及其次数。断开重连同周期/新周期幂等，不再写与重启。用户在远端原生 Plugins 关闭套件后下一次重连被自动重新启用。 | §7.1–7.2 启用、幂等与每次连接确保、一次授权 |
+| A1 | 全新临时 `web` profile，`autoProvision: true` 连接 | 远端原生 `pluginManager.listBundles` 显示官方 Forge bundle 选中；Forge/工作树服务存活；manifest 经原生保存；记录是否重启及其次数。断开重连同周期/新周期幂等，不再写与重启。用户在远端原生 Plugins 关闭套件后，下一次重连得到 `manually-disabled`、不调用 setter、不重启，原生页重新打开后才恢复 `ready`。 | §7.1–7.2 启用、幂等与每次连接确保、一次授权 |
 | A2 | `autoProvision: false`，远端未启用；以及远端已启用运行后关闭自动 provision | 前者远端 manifest 字节不变、无重启、普通镜像/终端正常，镜像 Forge 显示明确未启用原因且不创建远端草稿；后者已启用的原生 worktree/面板照常使用，原生关闭不被 waypoint 重新打开或卸载。 | §7.2 授权边界，无本地 fallback |
 | A3 | 远端原生明确报 `restart-required` 的路径（无 HMR 或真实返回该结果），开启 `autoProvision`；另测 `remoteStart: 'none'` 与重启后仍失败 | 仅对受管启动执行一次重启，同一连接周期自动重连不再重启，第二次仍不可用显示原因；`none` 不执行重启只提示；重启后可用时正常委托。 | §7.1–7.2 有界重启、周期与失败 |
 | B1 | 真实 SSH 主机上镜像一个临时 Git 仓库，新建镜像草稿仅打开会话页让原生 Forge 挂载，不发送提示；随后输入一条提示 | 打开即出现唯一真实远端 Session 且本地 Session id 不变、本地无新文件/目录/Git 记录；提示只投递一次、仍归属同一远端 Session；若远端不可用/无能力，不物化并看到可操作失败。 | §6 物化触发、单飞与能力前置 |
@@ -440,7 +441,7 @@ check 失败时不物化草稿。新连接的 ensure 重新核对，不缓存上
 
 ## 13. 依赖、假设、待证明项与未决
 
-**已作出的决定。** 方案 A 的整面板 Session 作用域委托；镜像草稿随 Forge 面板挂载物化；`autoProvision` 生效值为真时每连接确保远端官方 Forge 套件且每连接周期最多一次有界自动重启；
+**已作出的决定。** 方案 A 的整面板 Session 作用域委托；镜像草稿随 Forge 面板挂载物化；`autoProvision` 生效值为真时每连接确保远端受管官方可选套件（Forge 与按条件时的 Timeline）且每连接周期所有受管套件共用最多一次有界自动重启；手动关闭优先，见统一策略 [configuration.md](../usage/configuration.md)；
 保留原生归档清理真实删除并回传结果。用户还要求此实现彻底、只描述最终实现，不保留兼容分支或历史叙述。
 
 **依赖与假设。**

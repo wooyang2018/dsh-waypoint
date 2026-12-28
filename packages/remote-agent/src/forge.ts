@@ -19,17 +19,14 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import {
-  FORGE_BUNDLE,
   RemoteProtocolError,
   forgePanelMethod,
   isForgeJsonValue,
   isForgePanelRequest,
-  type ForgeEnsureResult,
   type ForgePanelFailure,
   type ForgePanelMethodSpec,
   type ForgePanelOutcome,
   type ForgePanelRequest,
-  type ForgeUnavailableReason,
   type JsonValue,
 } from '@dsh-waypoint/protocol'
 
@@ -56,11 +53,6 @@ interface NativeConnectionLike {
   readonly browserPeer: PeerScope | undefined
 }
 
-interface NativePluginManagerLike {
-  listBundles(options?: { readonly names?: readonly string[] }): Promise<unknown>
-  setBundleEnabled(name: string, enabled: boolean): Promise<unknown>
-}
-
 interface BridgeServices {
   readonly gateway: NativeGatewayLike
   readonly peer: PeerScope
@@ -82,23 +74,6 @@ function nativeFailureOf(error: unknown): ForgePanelFailure | undefined {
     message,
     ...candidate.details === undefined ? {} : { details: candidate.details as ForgePanelFailure['details'] },
   }
-}
-
-function summaryOf(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === 'object' && error !== null) {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string' && message !== '') return message
-  }
-  return String(error)
-}
-
-function unavailable(reason: ForgeUnavailableReason, changed: boolean, message: string): ForgeEnsureResult {
-  return { status: 'unavailable', changed, reason, message }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function forgeWireArgs(sessionId: string, args: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -249,92 +224,6 @@ export class NativeForgeBridge {
       throw new RemoteProtocolError({ code: 'internal', message: `native forgePanel/${spec.name} returned a value that cannot cross the wire` })
     }
     return { kind: 'value', value }
-  }
-
-  /**
-   * Ensure the installed official Forge bundle is selected and actually serving
-   * in this process. The manager's own list/set methods own selection, locking,
-   * manifest saving and reload. No restart happens here; a `restart-required`
-   * answer is for the authorized connection coordinator.
-   */
-  async ensureBundle(): Promise<ForgeEnsureResult> {
-    const manager = this.#ctx.get('pluginManager') as unknown as NativePluginManagerLike | undefined
-    if (manager === undefined || typeof manager.listBundles !== 'function' || typeof manager.setBundleEnabled !== 'function') {
-      return unavailable('manager-unavailable', false, 'the remote DSH profile has no running plugin manager')
-    }
-    let listed: unknown
-    try {
-      listed = await manager.listBundles({ names: [FORGE_BUNDLE] })
-    } catch (error) {
-      return unavailable('native-failed', false, `native plugin manager could not list ${FORGE_BUNDLE}: ${summaryOf(error)}`)
-    }
-    if (!Array.isArray(listed)) {
-      return unavailable('native-failed', false, 'native plugin manager returned an invalid bundle list')
-    }
-    const entry = listed.find(item => isRecord(item) && item.name === FORGE_BUNDLE) as Record<string, unknown> | undefined
-    if (entry === undefined) {
-      return unavailable('bundle-missing', false, `${FORGE_BUNDLE} is not installed with this DSH release`)
-    }
-    if (entry.enabled === true && this.#ready()) {
-      return { status: 'ready', changed: false }
-    }
-    const problem = entry.error
-    if (problem !== undefined) return this.#refusal(entry, false, problem)
-    if (entry.availability === 'missing') {
-      return unavailable('bundle-missing', false, `${FORGE_BUNDLE} files are missing from this DSH installation`)
-    }
-    let settled: unknown
-    try {
-      settled = await manager.setBundleEnabled(FORGE_BUNDLE, true)
-    } catch (error) {
-      return unavailable('native-failed', false, `native plugin manager refused to enable ${FORGE_BUNDLE}: ${summaryOf(error)}`)
-    }
-    if (!isRecord(settled)) {
-      return unavailable('native-failed', false, 'native plugin manager returned an invalid change result')
-    }
-    const changed = settled.changed === true
-    if (settled.application === 'failed' || settled.application === 'overridden' || settled.application === 'cancelled') {
-      return this.#refusal(entry, changed, settled.error ?? { code: settled.application })
-    }
-    if (settled.application === 'restart-required') {
-      const restartReason = typeof settled.restartReason === 'string' && settled.restartReason !== ''
-        ? settled.restartReason
-        : 'native reload requires a restart'
-      return { status: 'restart-required', changed, restartReason }
-    }
-    if (settled.application !== 'applied') {
-      return unavailable('native-failed', changed, `native plugin manager returned unknown application state ${JSON.stringify(settled.application)}`)
-    }
-    if (this.#ready()) return { status: 'ready', changed }
-    return unavailable(
-      'runtime-missing',
-      changed,
-      'the native manager accepted the change but the Forge panel or its worktree service is not serving yet; restart the remote DSH or inspect its logs',
-    )
-  }
-
-  #ready(): boolean {
-    return this.available() && this.#ctx.get('worktrees') !== undefined
-  }
-
-  /** Classify a native management error without losing whether it is about the bundle itself. */
-  #refusal(entry: Record<string, unknown>, changed: boolean, problem: unknown): ForgeEnsureResult {
-    const code = isRecord(problem) && typeof problem.code === 'string' ? problem.code : undefined
-    const diagnostic = isRecord(problem) && typeof problem.diagnostic === 'string' && problem.diagnostic !== ''
-      ? problem.diagnostic
-      : undefined
-    const reason = code === 'incompatible-version' || code === 'unsupported-platform' || code === 'not-bundle'
-      || entry.availability === 'missing'
-      ? 'bundle-incompatible'
-      : 'native-failed'
-    const base = diagnostic ?? (code === 'incompatible-version'
-      ? `${FORGE_BUNDLE} is not compatible with the running DSH release`
-      : code === 'unsupported-platform'
-        ? `${FORGE_BUNDLE} does not support this remote platform`
-        : code === 'not-bundle'
-          ? `${FORGE_BUNDLE} is not an installable bundle`
-          : code !== undefined ? `native plugin manager rejected ${FORGE_BUNDLE} (${code})` : `native plugin manager could not enable ${FORGE_BUNDLE}`)
-    return unavailable(reason, changed, base)
   }
 
   /** Static diagnostic for the capability and callers: no profile is touched. */

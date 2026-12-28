@@ -88,13 +88,13 @@
 
 | 键 | 默认值 | 作用 | 何时改 |
 |---|---|---|---|
-| `autoProvision` | `true` | 发现不到 agent 时是否自己装 DSH 与 agent；发现已安装但未运行时是否自动重启。**它同时是该主机连接期是否由插件代为确保官方 Forge 套件的授权**：生效值为真时每次连接都会调用远端 agent 的 `/forge/ensure`，经原生 `pluginManager` 选择安装自带的官方 `@deepseek-ai/dsh-experimental-forge-bundle`；原生回答 `restart-required` 时按 `remoteStart` 每显式连接周期最多自动重启一次。为假时不调用 ensure、不写远端 profile、不触发因 Forge 而起的重启 | 一台必须人工维护的主机：关掉它，插件只连不管（不装也不重启，也不代为确保 Forge 套件）。这是“人工维护”的受支持做法，比反复重装靠谱；远端已启用的官方 Forge 仍照常使用 |
+| `autoProvision` | `true` | 发现不到 agent 时是否自己装 DSH 与 agent；发现已安装但未运行时是否自动重启。**它同时是该主机连接期是否由插件代为启用受管官方可选套件的授权**：生效值为真时每次新连接调用远端 agent 的 `/bundles/ensure`，由原生 `pluginManager` 启用安装自带的受管套件（Forge；本地 profile 组合 Timeline 时也包括 Timeline）。原生回答 `restart-required` 时按 `remoteStart` 每显式连接周期最多自动重启一次，预算由所有受管套件共用。为假时不调用 ensure、不写远端 profile、不触发因套件而起的重启 | 一台必须人工维护的主机：关掉它，插件只连不管（不装也不重启，也不代为启用受管套件）。这是“人工维护”的受支持做法；远端已启用的套件仍照常使用 |
 | `remoteDshHome` | `~/.dsh` | 远端 DSH home | 远端用独立的 home（测试环境、多账户）时 |
 | `remoteGlobalPrefix` | `''` → `npm prefix -g` | 拥有 `dsh` 与 `pnpm` 的 npm 全局前缀 | npm 写不了默认前缀时，设为你拥有的目录（如 `~/npm-global`）。**没有回退位置** |
 | `remotePnpmVersion` | `11.21.0` | 装到远端的 pnpm 版本 | pnpm 上游有影响你工作流的变更时；一般不必动 |
 | `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
 | `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |
-| `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none`。`systemd` 与 `nohup` 也允许连接期 Forge 启用遇到原生 `restart-required` 时使用既有重启路径执行一次有界重启；`none` 不代为启动或重启，只报告需手动重启的原因 |
+| `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none`。`systemd` 与 `nohup` 也允许连接期受管套件启用遇到原生 `restart-required` 时使用既有重启路径执行一次有界重启；`none` 不代为启动或重启，只报告需手动重启的原因 |
 | `provisionTimeoutMs` | `600000`（60 000–1 800 000） | `ensureInstalled` 一次调用的总预算：目录准备、上传、bootstrap 脚本与等待 agent 就绪共用同一个截止时刻 | 极慢链路上首次装 DSH 时调大（默认预算同时覆盖安装脚本与等待 agent 两段）；调大它不如修网络 |
 
 `remoteStart` 的三个值差别很实际：
@@ -107,16 +107,28 @@
 
 `autoProvision: false` 的语义常被读反：它不是“不装任何东西”，而是“发现不到或发现未运行时都不自动安装/重启”。一次已经成功的安装仍然会被手动 **Reinstall remote agent** 替换——那个按钮是显式的。
 
-### Forge 套件启用与连接周期
+### 受管官方套件启用与连接周期
 
-官方套件 `@deepseek-ai/dsh-experimental-forge-bundle` 由远端安装的 DSH 自带，默认不在 `web` profile 的选中集合里。**没有新增配置键**：是否由 waypoint 代为确保，只看该主机生效的 `autoProvision`（主机记录覆盖全局）。在 `autoProvision` 生效值为真时，每次新连接在健康、agent 版本与模型环境对账之后、报告已连接之前调用一次 `/forge/ensure`：
+waypoint 只为显式登记的**受管可选套件**代为确保远端启用。它们都由远端安装的 DSH 自带，打包在官方 `OPTIONAL_BUNDLES` 中，默认不在 `web` profile 的选中集合里；**没有新增配置键**，是否授权自动启用只看该主机生效的 `autoProvision`（主机记录覆盖全局）。协议里的 `MANAGED_REMOTE_BUNDLES`（`packages/protocol/src/bundles.ts`）是唯一的受管清单：
 
-- 远端已经启用且原生 Forge 桥（原生 `forgePanel`、`typertGateway`、owner peer）与 `worktrees` 服务都活着：直接 `ready`，不调用 `setBundleEnabled`、不写 manifest、不重启；
-- 未启用、只选中但服务没运行或原生正在热加载：由远端原生 `pluginManager.setBundleEnabled` 决定选择、保存与重载，waypoint 不手改 profile 文件、不在远端 `pnpm add`；原生返回 `applied` 但服务仍缺时报 `unavailable`（`runtime-missing`），不自行重启；
-- 原生返回 `restart-required`：只有 `remoteStart` 为 `systemd` 或 `nohup` 时才用既有重启脚本重启远端一次，授权按**连接周期**计（从一次显式 Connect / Reconnect 或首次 provision 连接开始，同一次重启和它引起的自动重连仍属于该周期）。周期内已用过唯一一次自动重启后再次遇到 `restart-required`、或重启失败/脚本失败，就停止并在后续 Forge 调用里给出 `ensure-not-ready` 的可操作原因；手动 Reconnect 或下一次显式连接是新周期，可再授权一次。`remoteStart: none` 不代为重启，直接报告需手动重启；
-- 原生管理器缺失、套件缺失/不兼容或原生报错，返回 `unavailable` 并记录 `reason`（`manager-unavailable`、`bundle-missing`、`bundle-incompatible`、`native-failed`、`runtime-missing`）与原生消息摘要。任何非 `ready` 结果都不使主机连接失败：普通镜像、文件、终端仍可用，只有镜像的 Forge 委托以 `waypoint/forge-unavailable`（`details.reason: 'ensure-not-ready'`）说明刚才的原因，提示重连再检查。health tick 不调用 ensure、不形成新周期；连接故障引发的自动重连仍属同一显式周期，会再次核对 ensure 但不会因此获得第二次重启授权。
+| 受管键 | 官方套件 | 何时由 waypoint 确保 |
+|---|---|---|
+| `forge` | `@deepseek-ai/dsh-experimental-forge-bundle` | `autoProvision` 生效值为真时，每次显式连接与自动重连尝试在健康、agent 版本与模型环境对账之后、报告连接前检查；Forge 使用手动关闭优先的原生台账 |
+| `timeline` | `@deepseek-ai/dsh-timeline` | 同上，且**仅当本地 Host 当前组合了 `timeline` 服务**（用户本地启用了时间线 UI）；此外本地镜像会话经 `/timeline/edit` 转发时，缺 `session.timeline` 能力或远端报 `timeline/unavailable` 会触发一次按需 reconcile，成功后仅重试原编辑一次；按需路径不重启远端 |
 
-`autoProvision` 生效值为假时，连接期协调器不调用 ensure、不写远端 manifest、不触发因 Forge 而起的重启，也不卸载或改变远端已有选择；镜像的 Forge 委托只由健康能力 `forge.panel` 与实际原生调用决定。已启用并运行的官方套件照常可用；未启用时调用得到 `waypoint/forge-unavailable`，消息提示远端未启用/没有可用配置，或在远端启用套件、为本主机开启 `autoProvision` 后重连。结果只活在本次连接内，连接断开或移除主机即清除；启用的选择由远端原生管理器永久保存在远端 profile，远端自己的 Web UI 也会看到该官方套件被选中，waypoint 不撤销它。
+其余 `OPTIONAL_BUNDLES` 与按需目录（语音/朗读/自动审查/分享、Office 帧转发、会话搜索、Ralph、终端、徽章、会话标题、翻译、inspector、插件市场、tool-worktree、auto-resume、connectors、exec-host 等）**不自动启用**：它们有独立产品面、云额度、模型副作用或平台限制，未被 waypoint 配置或请求隐式打开。新增受管套件只能是显式代码与测试改动；协议路线不接受任意包名、安装或卸载。
+
+**原生所有权与手动关闭。** 远端 agent 的 `ManagedBundleEnsurer`（`packages/remote-agent/src/bundles.ts`）每次动态读取存活的原生 `pluginManager`，只调用 `listBundles({ names: [name] })`、`setBundleEnabled(name, true)` 与可选的 `listPlugins()`；它不手改 `dsh.profile.bundles`、不在远端 `pnpm add`、不调用 `setPluginEnabled`。原生管理器负责校验、文件锁、保存和热重载。由于原生 `listBundles()` 只报当前 `enabled`、无法区分“默认关闭”与“被用户关闭”，远端 agent 在 `$DSH_HOME/waypoint-agent/managed-bundles.json`（原子写、0600、随 `agent.json` 同目录）维护受管套件上次观察到的选中状态与用户的主动关闭，并跟随原生 `plugin-manager/changed` 事件：
+
+- 用户经远端原生 Plugins 页把某受管套件从已启用关掉，或把其必需插件行关掉 → 台账记上主动关闭；之后每次 ensure 直接返回 `manually-disabled`（`site: 'bundle'` 或 `'row'`），**不调用 `setBundleEnabled`、不写 profile、不重启**；本地 Timeline 编辑以 `timeline/unavailable`（`details.reason: 'manually-disabled'`）返回，Forge 以 `waypoint/forge-unavailable` 返回可操作原因。用户重新在原生页打开后，下一次核对见其已启用，回到 `ready`。waypoint 自己 in-flight 的写入不会被观察器误当成用户关闭。
+- 若 agent 重启后看到台账里上次为已启用、原生现在未选中，也视为用户曾关闭，返回 `manually-disabled`；默认从未启用的套件没有该记录，才可由授权确保。
+- **边界**：若 `$DSH_HOME/waypoint-agent` 台账被删除/重装，或有人完全在 agent 未运行时手改远端 profile，原生 manifest 本身不再保留“曾被手动关闭”的证据，下一次有授权的连接可能再次启用；要绝对禁止自动改动，请把该主机的 `autoProvision` 设为 `false`。台账损坏或无法保存时返回 `unavailable`（`preferences-unreadable`），在确认能持久记录选择之前不调用 setter。
+
+**判定顺序与结果。** 一次 ensure 依次：(1) 台账 opt-out 检查；(2) `listBundles`，套件缺失或原生已报不兼容/不支持/不可安装时返回 `unavailable`（`manager-unavailable`、`bundle-missing`、`bundle-incompatible`、`native-failed`）；(3) 已 `enabled` 且对应服务就绪（Forge：原生面板桥三服务 + `worktrees`；Timeline：`timeline.edit` 为函数）时直接 `ready`，不调用 setter、不写 manifest、不重启；已启用但必需行被用户关闭时返回 `manually-disabled`；未就绪但已选中则交给原生 setter 协调重载；(4) 未启用且未 opt-out 时调用一次原生 `setBundleEnabled(name, true)`，`failed`/`cancelled`/`overridden`/非法结果映射为具名 `unavailable`，`restart-required` 原样携带原生原因，`applied` 后立即检查就绪，服务仍缺返回 `runtime-missing`；(5) 写回台账中实际选中状态。
+
+**本地连接协调与一次有界重启。** `ManagedBundleEnableCoordinator`（`packages/local-plugin/src/remote/bundle-enable.ts`；`remote/forge-enable.ts` 仅保留旧类名兼容导出）在每次连接尝试按固定顺序 `forge` → `timeline`（仅本地组合 timeline 时）调用协议客户端 `ensureManagedBundle`。`ready` 直接继续；`unavailable` 与 `manually-disabled` 只限制相应功能，**不使整台主机连接失败**，普通镜像、文件、终端仍可用。`restart-required` 且 `remoteStart` 为 `systemd`/`nohup` 时使用既有远端重启路径执行一次自动重启；预算按**显式连接周期**且**所有受管套件共用一次**：一次显式 Connect/Reconnect 或首次 provision 开启新周期，该重启后的自动重连、连接故障引发的自动重连与同周期后续套件的 `restart-required` 都不能再重启，仅返回 `blockedBy: 'used'`；脚本失败记 `blockedBy: 'failed'` 并保留失败信息到本周期结束。`remoteStart: 'none'` 不代为重启，返回 `blockedBy: 'none'`；health tick 不调用 ensure；断开/移除主机清除本地周期与结果。按需 Timeline 路径见 `ensureOnDemand`：每周期每套件最多一次、并发请求合流，遇 `restart-required` 不在用户请求中途重启，只返回 `timeline/unavailable` 并保留原因供下次显式连接重试。
+
+`autoProvision` 生效值为假时，协调器不调用 `/bundles/ensure`、不写远端台账或 manifest、不触发因受管套件而起的重启，也不卸载或关闭远端已有选择；已启用并运行的套件照常可用。Timeline 在本地无原生 UI 组合时不会被连接期自动启用；这不妨碍远端已有 Timeline 与镜像投影，也不改动用户本地 profile。
 
 ### 2.4 模型凭据
 

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { AGENT_ROUTES, FORGE_BUNDLE, forgePanelCallPath, forgePanelWatchPath, type ForgeEnsureResult } from '@dsh-waypoint/protocol'
+import { bundlesEnsurePath, forgePanelCallPath, forgePanelWatchPath, type ManagedBundleEnsureResult } from '@dsh-waypoint/protocol'
 import { RemoteAgentService } from '../src/service.ts'
 import { handleAgentRequest } from '../src/http.ts'
 import { asForgePanelRequest, NativeForgeBridge } from '../src/forge.ts'
@@ -171,90 +171,6 @@ describe('NativeForgeBridge service presence and owner-peer calls', () => {
   })
 })
 
-describe('ensureForgeBundle uses the native manager result without restarting or editing profile files', () => {
-  function manager(options: {
-    list?: () => Promise<unknown>
-    set?: (name: string, enabled: boolean) => Promise<unknown>
-  }) {
-    const calls: string[] = []
-    return {
-      calls,
-      value: {
-        listBundles: async (query?: unknown) => { calls.push(`list:${JSON.stringify(query)}`); return await (options.list === undefined ? [{ name: FORGE_BUNDLE, enabled: false, availability: 'installation', official: true }] : await options.list()) },
-        setBundleEnabled: async (name: string, enabled: boolean) => {
-          calls.push(`set:${name}:${String(enabled)}`)
-          return await (options.set === undefined ? { changed: true, application: 'restart-required', restartReason: 'no-hmr' } : await options.set(name, enabled))
-        },
-      },
-    }
-  }
-  async function ensured(m: ReturnType<typeof manager>, ready = false): Promise<{ result: ForgeEnsureResult, calls: string[] }> {
-    const gateway = { invoke: async () => undefined, stream: async () => (async function* () {})() }
-    const ctx = context({ gateway, manager: m.value, worktrees: ready })
-    const agent = await service(ctx)
-    try { return { result: await agent.forge.ensureBundle(), calls: m.calls } } finally { await agent.dispose() }
-  }
-
-  it('fast-paths an enabled bundle whose native services already serve, without calling the setter', async () => {
-    const m = manager({ list: async () => [{ name: FORGE_BUNDLE, enabled: true, availability: 'installation', official: true }] })
-    const gateway = { invoke: async () => undefined, stream: async () => (async function* () {})() }
-    const ctx = context({ gateway, manager: m.value, worktrees: true })
-    const agent = await service(ctx)
-    try {
-      assert.deepEqual(await agent.forge.ensureBundle(), { status: 'ready', changed: false })
-      assert.deepEqual(m.calls, [`list:{"names":["${FORGE_BUNDLE}"]}`])
-    } finally { await agent.dispose() }
-  })
-
-  it('asks the manager to enable an unselected bundle and reports restart-required without restarting', async () => {
-    const m = manager({ set: async () => ({ changed: true, application: 'restart-required', restartReason: 'no-hmr' }) })
-    const { result, calls } = await ensured(m)
-    assert.deepEqual(result, { status: 'restart-required', changed: true, restartReason: 'no-hmr' })
-    assert.deepEqual(calls, [`list:{"names":["${FORGE_BUNDLE}"]}`, `set:${FORGE_BUNDLE}:true`])
-  })
-
-  it('does not trust enabled alone: selected but not serving goes through the native setter', async () => {
-    const m = manager({ list: async () => [{ name: FORGE_BUNDLE, enabled: true, availability: 'installation', official: true }], set: async () => ({ changed: false, application: 'restart-required', restartReason: 'host-module' }) })
-    const { result, calls } = await ensured(m)
-    assert.deepEqual(result, { status: 'restart-required', changed: false, restartReason: 'host-module' })
-    assert.equal(calls.length, 2)
-  })
-
-  it('reports runtime-missing when an applied answer left no live Forge panel or worktree service', async () => {
-    const m = manager({ set: async () => ({ changed: true, application: 'applied' }) })
-    const { result } = await ensured(m, false)
-    assert.equal(result.status, 'unavailable')
-    if (result.status === 'unavailable') {
-      assert.equal(result.reason, 'runtime-missing')
-      assert.match(result.message, /not serving yet/i)
-    }
-  })
-
-  it('classifies missing, incompatible and native failures with actionable reasons', async () => {
-    const reasonOf = async (m: ReturnType<typeof manager>) => {
-      const { result, calls } = await ensured(m)
-      assert.equal(result.status, 'unavailable')
-      return { reason: result.status === 'unavailable' ? result.reason : '', message: result.status === 'unavailable' ? result.message : '', calls }
-    }
-    const missing = await reasonOf(manager({ list: async () => [] }))
-    assert.equal(missing.reason, 'bundle-missing')
-    assert.equal(missing.calls.length, 1)
-    const incompatible = await reasonOf(manager({ set: async () => ({ changed: false, application: 'failed', error: { code: 'incompatible-version', diagnostic: 'requires rc5' } }) }))
-    assert.equal(incompatible.reason, 'bundle-incompatible')
-    assert.equal(incompatible.message, 'requires rc5')
-    const platform = await reasonOf(manager({ list: async () => [{ name: FORGE_BUNDLE, enabled: false, availability: 'installation', official: true, error: { code: 'unsupported-platform' } }] }))
-    assert.equal(platform.reason, 'bundle-incompatible')
-    assert.equal(platform.calls.length, 1, 'a bundle already refused by the list is not handed to the setter')
-    const failed = await reasonOf(manager({ set: async () => { throw new Error('lock busy') } }))
-    assert.equal(failed.reason, 'native-failed')
-    assert.match(failed.message, /lock busy/)
-    const none = await reasonOf({ calls: [], value: undefined as never })
-    assert.equal(none.reason, 'manager-unavailable')
-    const noList = await reasonOf({ calls: [], value: { listBundles: 1, setBundleEnabled: 1 } as never })
-    assert.equal(noList.reason, 'manager-unavailable')
-  })
-})
-
 describe('HTTP Forge routes', () => {
   it('commits a JSON refusal for a failed first pull, SSE frames after a successful first pull, and keeps errors and invalid bodies as waypoint failures', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-forge-http-'))
@@ -320,11 +236,15 @@ describe('HTTP Forge routes', () => {
       assert.equal(replaced.status, 400)
       const unknown = await post(forgePanelWatchPath('s1'), { method: 'providerHosts', args: {} })
       assert.equal(unknown.status, 400)
-      const ensured = await post(AGENT_ROUTES.forgeEnsure, {})
+      const ensured = await post(bundlesEnsurePath(), { bundle: 'forge' })
       assert.equal(ensured.status, 200)
-      const ensureBody = await ensured.json() as { ok: boolean, data: ForgeEnsureResult }
+      const ensureBody = await ensured.json() as { ok: boolean, data: ManagedBundleEnsureResult }
       assert.equal(ensureBody.ok, true)
       assert.equal(ensureBody.data.status === 'unavailable' && ensureBody.data.reason, 'bundle-missing')
+      const unknownBundle = await post(bundlesEnsurePath(), { bundle: 'arbitrary-plugin' })
+      assert.equal(unknownBundle.status, 400)
+      const packageName = await post(bundlesEnsurePath(), { bundle: '@deepseek-ai/dsh-timeline' })
+      assert.equal(packageName.status, 400)
     } finally {
       server.closeAllConnections?.()
       await new Promise<void>(resolve => server.close(() => resolve()))

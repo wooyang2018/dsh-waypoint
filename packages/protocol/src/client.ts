@@ -61,18 +61,22 @@ import {
   terminalWatchPath,
   forgePanelCallPath,
   forgePanelWatchPath,
-  forgeEnsurePath,
+  bundlesEnsurePath,
   AGENT_ROUTES,
 } from './routes.ts'
 import {
   ForgePanelNativeFailure,
-  isForgeEnsureResult,
   isForgePanelOutcome,
   isForgePanelWatchRefusal,
-  type ForgeEnsureResult,
   type ForgePanelOutcome,
   type ForgePanelRequest,
 } from './forge.ts'
+import {
+  isManagedBundleEnsureResult,
+  type ManagedBundleEnsureRequest,
+  type ManagedBundleEnsureResult,
+  type ManagedBundleId,
+} from './bundles.ts'
 import { parseSseStream } from './sse.ts'
 import type {
   RemoteCatalogRequest,
@@ -1505,12 +1509,13 @@ export class RemoteAgentClient {
     }
   }
 
-  /** Read or reconcile the official Forge bundle through the remote native manager. */
-  async ensureForgeBundle(signal?: AbortSignal): Promise<ForgeEnsureResult> {
+  /** Read or reconcile one managed optional bundle through the remote native manager. */
+  async ensureManagedBundle(bundle: ManagedBundleId, signal?: AbortSignal): Promise<ManagedBundleEnsureResult> {
+    const body: ManagedBundleEnsureRequest = { bundle }
     return await this.#request(
-      forgeEnsurePath(),
-      isForgeEnsureResult,
-      { method: 'POST', body: {}, ...(signal === undefined ? {} : { signal }) },
+      bundlesEnsurePath(),
+      isManagedBundleEnsureResult,
+      { method: 'POST', body, ...(signal === undefined ? {} : { signal }) },
     )
   }
 

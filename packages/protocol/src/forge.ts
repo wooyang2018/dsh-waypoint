@@ -18,8 +18,10 @@
 
 import type { JsonValue } from './types.ts'
 
+import { MANAGED_REMOTE_BUNDLES } from './bundles.ts'
+
 /** Official bundle that supplies the remote worktree service and Forge panel. */
-export const FORGE_BUNDLE = '@deepseek-ai/dsh-experimental-forge-bundle'
+export const FORGE_BUNDLE = MANAGED_REMOTE_BUNDLES.forge
 
 /** One native `forgePanel` method forwarded for a mirrored Session. */
 export interface ForgePanelMethodSpec {
@@ -133,23 +135,10 @@ export class ForgePanelNativeFailure extends Error {
 }
 
 /** Why the remote could not offer or enable its native Forge bundle. */
-export type ForgeUnavailableReason =
-  | 'manager-unavailable'
-  | 'bundle-missing'
-  | 'bundle-incompatible'
-  | 'native-failed'
-  | 'runtime-missing'
+export type ForgeUnavailableReason = import('./bundles.ts').ManagedBundleUnavailableReason
 
-/** Result of one remote `ensureForgeBundle` request. */
-export type ForgeEnsureResult =
-  | { readonly status: 'ready'; readonly changed: boolean }
-  | { readonly status: 'restart-required'; readonly changed: boolean; readonly restartReason: string }
-  | {
-    readonly status: 'unavailable'
-    readonly changed: boolean
-    readonly reason: ForgeUnavailableReason
-    readonly message: string
-  }
+/** Result of one remote Forge bundle reconciliation. */
+export type ForgeEnsureResult = import('./bundles.ts').ManagedBundleEnsureResult
 
 /** Every JSON value that can cross the wire unchanged. */
 export function isForgeJsonValue(value: unknown): value is JsonValue {
@@ -213,24 +202,6 @@ export function isForgePanelWatchRefusal(value: unknown): value is ForgePanelWat
     && isForgePanelFailure((value as { error?: unknown }).error)
 }
 
-const FORGE_UNAVAILABLE_REASONS: readonly ForgeUnavailableReason[] = [
-  'manager-unavailable', 'bundle-missing', 'bundle-incompatible', 'native-failed', 'runtime-missing',
-]
-
-/** Guard for the remote native bundle reconciliation answer. */
-export function isForgeEnsureResult(value: unknown): value is ForgeEnsureResult {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (typeof record.changed !== 'boolean') return false
-  if (record.status === 'ready') return record.changed === true || record.changed === false
-  if (record.status === 'restart-required') {
-    return typeof record.restartReason === 'string' && record.restartReason !== ''
-  }
-  return record.status === 'unavailable'
-    && typeof record.reason === 'string'
-    && (FORGE_UNAVAILABLE_REASONS as readonly string[]).includes(record.reason)
-    && typeof record.message === 'string'
-}
 
 /** Why a waypoint capability check refused a Forge panel operation. */
 export type ForgeWaypointUnavailableReason =

@@ -13,7 +13,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { ForgeUnavailableReason } from '@dsh-waypoint/protocol'
+import type { ManagedBundleUnavailableReason } from '@dsh-waypoint/protocol'
 
 /** Languages the plugin dictionaries and these messages support. */
 export type ForgeCopyLanguage = 'zh' | 'en'
@@ -32,6 +32,8 @@ const EN = {
     'The remote native plugin manager could not enable Forge: {message}',
   'ensure.runtime-missing':
     'The remote native plugin manager accepted Forge, but its panel or worktree service is not running yet. Restart the remote DSH or inspect its logs, then reconnect. Native report: {message}',
+  'ensure.preferences-unreadable':
+    'The remote managed-bundle preferences could not be read or saved, so Forge was not enabled automatically. Restore permissions on the remote DSH home, then reconnect. Native report: {message}',
   'ensure.restart-required-none':
     'Forge was enabled on the remote host, but the remote DSH must be restarted before it serves Forge. This profile does not start or restart the remote automatically (remoteStart is none); restart it manually and reconnect. Native reason: {reason}',
   'ensure.restart-required-used':
@@ -61,6 +63,8 @@ const ZH: Record<ForgeCopyTemplate, string> = {
   'ensure.native-failed': '远端原生插件管理器未能启用 Forge：{message}',
   'ensure.runtime-missing':
     '远端原生插件管理器已接受 Forge，但它的面板或工作树服务尚未运行。请重启远端 DSH 或查看其日志，然后重新连接。原生报告：{message}',
+  'ensure.preferences-unreadable':
+    '无法读取或保存远端托管套件的偏好，因此没有自动启用 Forge。请恢复远端 DSH home 的权限后重新连接。原生报告：{message}',
   'ensure.restart-required-none':
     '已在远端主机启用 Forge，但远端 DSH 需要重启后才会提供 Forge。当前配置不会自动启动或重启远端（remoteStart 为 none）；请手动重启后重新连接。原生原因：{reason}',
   'ensure.restart-required-used':
@@ -117,7 +121,7 @@ export function forgeCopy(
 /** Render the actionable explanation for one native ensure reason. */
 export function ensureUnavailableCopy(
   language: ForgeCopyLanguage,
-  reason: ForgeUnavailableReason,
+  reason: ManagedBundleUnavailableReason,
   message: string,
 ): string {
   return forgeCopy(language, `ensure.${reason}` as ForgeCopyTemplate, { message })

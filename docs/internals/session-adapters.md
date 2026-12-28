@@ -453,6 +453,17 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 
 最后一格是这一节唯一不能由前几格替代的：前三格都从路由或服务实例进去，而「用户敲 `/` 时看到的那个菜单」是浏览器里的一次渲染。它们分开失败，所以也分开断言。
 
+
+
+### 镜像 Timeline 的按需确保与错误映射
+
+本地 profile 启用了原生 `dsh-timeline` 时，连接期协调器会按 [configuration.md](../usage/configuration.md) 的受管套件策略确保远端 Timeline；若连接时未启用或稍后才就绪，转发桥也做一次按需补救。`HostTimelinePort.ensureTimeline`（`packages/local-plugin/src/index.ts` 经 `service.ensureManagedBundleOnDemand(hostId, 'timeline')` 提供）只在**已确认镜像已实体化、非草稿**的请求上、且有效 `autoProvision` 为真时调用：
+
+- 若健康能力缺 `session.timeline`，桥先 `ensureTimeline`，返回 `ready` 后才向远端发原编辑；返回 `not-managed` 时保持原能力缺失的 `timeline/unavailable`（`details.reason: 'capability'`）。
+- 若首次转发回 `ok:false, code:'timeline/unavailable'`，桥调用一次 `ensureTimeline`；`ready` 时**只重试一次**原 payload，每次仍只把 `sessionId` 替换为远端 id；其余 `ok:false` 原样返回。
+- 远端台账回答 `manually-disabled` 时返回 `timeline/unavailable`，`details.reason: 'manually-disabled'` 与 `details.site: 'bundle'|'row'`，不再发送第二次编辑、不调用 setter 覆盖用户选择。`unavailable`（`native-unavailable`、`restart-required`、`transport`）各自带原因；按需路径不在请求中途重启远端，`restart-required` 结果保留到该周期，下一次显式连接由连接协调器决定是否使用新周期的一次重启。
+- 协调器按连接周期对每套件最多一次按需 ensure，并发请求合流；失败后同周期重复点击不会反复调用远端。非镜像会话完全不经过这条路径，仍走本地原生 handler；草稿仍按原规则拒绝；任何失败都不回退为本地影子写。
+
 #### mirror 的 `/permission` 目录仍然来自本地 Host
 
 `/permission` 的**当前值**来自会话级 `permissions` 投影：`installProjectionOverlay`（`packages/local-plugin/src/remote/projection-bridge.ts`）为镜像会话把 `plan`、`permissions`、`timeline` 换成远端 Host 的权威值，所以输入框里的权限标记与远端一致。**可选预设列表**仍是另一回事：rc5 的 `permissionPresets.catalog()` 是一个**进程级、不带 Session 参数**的 Remote 方法（`dsh-permission-presets/src/index.ts`），客户端 `PermissionCatalogDirectory` 是整个浏览器进程共享的一份（`dsh-client-ui-permission-presets/src/client/catalog.ts`），而它的实例是一个局部 `const`（`index.ts`），没有公开的服务槽可供插件按镜像 Session 替换。因此：

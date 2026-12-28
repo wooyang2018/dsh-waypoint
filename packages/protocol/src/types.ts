@@ -245,6 +245,8 @@ export type AgentCapability =
    * editable today.
    */
   | 'forge.panel'
+  /** Accepts POST /bundles/ensure for the managed optional bundles; native availability is answered per call. */
+  | 'bundles.ensure'
   /**
    * The agent admits prompt `file` parts into its own attachment store.
    *

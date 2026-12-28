@@ -300,16 +300,28 @@ export {
   terminalWatchPath,
   forgePanelCallPath,
   forgePanelWatchPath,
-  forgeEnsurePath,
+  bundlesEnsurePath,
 } from './routes.ts'
 export type { AgentRoute } from './routes.ts'
+
+export {
+  MANAGED_REMOTE_BUNDLES,
+  asManagedBundleEnsureRequest,
+  isManagedBundleEnsureRequest,
+  isManagedBundleEnsureResult,
+} from './bundles.ts'
+export type {
+  ManagedBundleEnsureRequest,
+  ManagedBundleEnsureResult,
+  ManagedBundleId,
+  ManagedBundleUnavailableReason,
+} from './bundles.ts'
 
 export {
   FORGE_BUNDLE,
   FORGE_PANEL_METHODS,
   ForgePanelNativeFailure,
   forgePanelMethod,
-  isForgeEnsureResult,
   isForgeJsonValue,
   isForgePanelFailure,
   isForgePanelOutcome,
