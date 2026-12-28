@@ -4,11 +4,21 @@
  * Independent from the per-PR suites and runs only against a throwaway
  * `/tmp/waypoint-pressure-*` home. The receiving host's DSH concurrency is
  * raised for this profile only by a test-owned provisioner overlay appended to
- * `--patch`; neither the plugin defaults nor the installer write it. All child
- * model replies stay open on a loopback scripted endpoint reached through the
- * plugin's own reverse proxy, so the probe consumes no provider credential.
+ * `--patch`; neither the plugin defaults nor the installer write it. Each child
+ * gets a short scripted bash tool call that stays pending in its real shell.
+ * This host has no workspace-write sandbox backend, so the probe first requests
+ * the built-in full-access permission on its isolated parent through the normal
+ * command route. DSH captures that prospective permission for delegated
+ * children. It has no effect on the operator's profile, and the shell only
+ * calls the harmless test `sleep`. The model HTTP response finishes while the
+ * real child's tool stays running. The scripted endpoint is reached through the
+ * plugin's own reverse proxy, so the probe
+ * consumes no provider credential. If the host's default npm mirror returns
+ * truncated metadata, this probe alone may route its SSH calls through a POSIX
+ * wrapper giving npm a fresh cache and the public registry; neither the host's
+ * npm configuration nor the shipping installer is changed.
  */
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -17,6 +27,7 @@ import { resolveConfig, type ResolvedConfig } from '../src/config.ts'
 import { RemoteHostsService } from '../src/service.ts'
 import { RemoteProvisioner, findAgentTarball } from '../src/remote/provisioner.ts'
 import type { ParsedSshTarget } from '../src/ssh/target.ts'
+import type { AgentCapability } from '@dsh-waypoint/protocol'
 
 const target = process.argv[2]
 if (target === undefined) {
@@ -27,6 +38,7 @@ const sshTarget: string = target
 const ROOT = `/tmp/waypoint-pressure-${String(Date.now())}-${String(process.pid)}`
 const WORKSPACE = `${ROOT}/workspace`
 const COUNT = 256
+const RUNNER = `wp-pressure-${String(process.pid)}`
 const cleanup: (() => Promise<void> | void)[] = []
 let failures = 0
 
@@ -96,7 +108,9 @@ class ProbeProvisioner extends RemoteProvisioner {
 interface ScriptedFacts {
   active: number
   heldStreams: unknown[]
-  byModel: Record<string, { requests: number, aborted: number, held: number }>
+  toolCalls: number
+  toolResults: number
+  byModel: Record<string, { requests: number, toolCalls: number, toolResults: number, completed: number, aborted: number, held: number, tools: string }>
 }
 interface ScriptedEndpoint {
   port: number
@@ -105,6 +119,32 @@ interface ScriptedEndpoint {
   release(): Promise<number>
   abort(model?: string): number
   close(): Promise<void>
+}
+
+/**
+ * This run's SSH client only forwards to the real client. The bootstrap is the
+ * plugin's own script; a test-only npm source keeps the run out of the host's
+ * user npm configuration and cache while reproducing install/mirror failures.
+ */
+async function probeSshClient(dir: string, real: string): Promise<string> {
+  if (process.platform === 'win32') return real
+  const client = join(dir, 'probe-ssh')
+  if (process.env.WP_PRESSURE_NPM_SOURCE !== 'public') return real
+  await writeFile(client, [
+    '#!/bin/sh',
+    'for arg in "$@"; do',
+    '  case "$arg" in',
+    '    bash\\ -s)',
+    // Replace only npm invocations in this script; never export these overrides
+    // into the background DSH process or touch the user's ~/.npmrc and cache.
+    `      exec bash -c 'npm() { env -u npm_config_cache npm_config_cache=${ROOT}/dshwp-npm-cache npm_config_registry=https://registry.npmjs.org/ command npm "$@"; }; eval "$(cat)"' ;;`,
+    '  esac',
+    'done',
+    `exec ${JSON.stringify(real)} "$@"`,
+    '',
+  ].join('\n'), 'utf8')
+  await chmod(client, 0o755)
+  return client
 }
 
 async function main(): Promise<void> {
@@ -116,7 +156,20 @@ async function main(): Promise<void> {
   cleanup.push(() => scripted.close())
   // No provider key is passed: the host's model URL points to this test peer
   // through the local tunnel, authenticated with only the plugin's per-host token.
-  scripted.arm({ anchor: '', title: 'Pressure title', reply: 'WP-PRESSURE-RELEASED', toolCalls: [], hold: true })
+  // The parent's explicit full-access permission is captured by DSH delegation
+  // before the child starts. Approval is pinned to never for delegated children;
+  // this command is not an escalation request from an already-started child.
+  scripted.arm({
+    anchor: '', title: 'Pressure title', reply: 'WP-PRESSURE-RELEASED',
+    toolCalls: [{
+      toolId: 'toolu_pressure_sleep', toolName: 'bash',
+      toolInput: {
+        command: `bash -c 'exec -a ${RUNNER}-child sleep 600'`,
+        description: 'Hold this real child activation while its unconfined test command runs',
+      },
+    }],
+    hold: false,
+  })
   const port = 48_500 + (process.pid % 700)
   const stateDir = await mkdtemp(join(tmpdir(), 'dshwp-pressure-e2e-'))
   cleanup.push(() => rm(stateDir, { recursive: true, force: true }))
@@ -125,7 +178,7 @@ async function main(): Promise<void> {
     autoProvision: true,
     reconnect: false,
     connectTimeoutMs: 20_000,
-    // This probe measures retention with 256 streams held; it is not a health
+    // This probe measures retention with 256 real child executions pending; it is not a health
     // check latency test. Keep the supported slow-monitor setting so the
     // periodic read cannot tear down the fixture during that pressure window.
     healthIntervalMs: 600_000,
@@ -136,6 +189,7 @@ async function main(): Promise<void> {
     mirrorLocalProviders: false,
     credentialProxyUpstream: `http://127.0.0.1:${scripted.port}/v1`,
     credentialProxyRemotePort: port,
+    sshBinary: await probeSshClient(stateDir, 'ssh'),
   })
   const provisioner = new ProbeProvisioner(config, [
     { id: 'subagent', config: { maxActiveSubagents: 260, maxDepth: 1 } },
@@ -169,11 +223,24 @@ async function main(): Promise<void> {
   const workspaces = await client.listWorkspaces()
   const workspace = workspaces.find(entry => entry.path === WORKSPACE)
     ?? await client.createWorkspace({ path: WORKSPACE, title: 'waypoint pressure e2e' })
+  // Only this throwaway profile's parent receives the built-in full-access
+  // preset through the ordinary slash command. Native DSH captures it for each
+  // new delegated child; no sandbox backend is installed on this host. No key,
+  // operator state, production profile, or deployment default is switched.
   const parent = (await client.createSession({ workspaceId: workspace.workspaceId })).sessionId
+  const permission = await client.executeCommand({ sessionId: parent, line: '/permission danger-full-access' })
+  check('the throwaway parent accepted the native full-access test permission', permission.kind === 'settled' && permission.result.kind === 'success', JSON.stringify(permission))
+  const setPermission = await client.snapshotSession(parent)
+  const modeRecord = setPermission.events.filter(event => event.type === 'sandbox/mode').at(-1)
+  process.stdout.write(`  info  parent permission evidence: ${JSON.stringify(modeRecord)}\n`)
   cleanup.push(async () => { await client.archiveSession(parent).catch(() => {}) })
   const children: string[] = []
   try {
-    await fillAndPress(service, scripted, added.id, parent, children)
+    const wanted: readonly AgentCapability[] = ['session.command', 'subagent.start', 'subagent.control']
+    check('the host composes command execution and child control for this pressure probe',
+      wanted.every(capability => health.capabilities.includes(capability)),
+      health.capabilities.join(','))
+    await fillAndPress(service, client, scripted, added.id, parent, children)
   } finally {
     try {
       const view = service.view(added.id)
@@ -187,9 +254,8 @@ async function main(): Promise<void> {
       const ps = await remoteBash(`ps -eo pid,ppid,rss,stat,args | grep '${ROOT}' | grep -v grep | sed -E 's/token=[A-Za-z0-9_-]+/token=REDACTED/g' | cut -c1-260 || true`)
       process.stdout.write(`  info  isolated process before cleanup:\n${ps}\n`)
     } catch { /* diagnostic only */ }
-    // Tear down the owned profile only after its client connections are dropped.
-    // `scripted.close` and `proxy` socket resets release the held model turns;
-    // then the isolated nohup PID is stopped and both temporary directories go.
+    // Stop the isolated nohup PID, then remove the throwaway directories. The
+    // scripted endpoint holds no model work; test tool processes are stopped here.
     try { await scripted.close() } catch { /* already closed */ }
     try { await service.remove(added.id) } catch { /* best effort once the run ends */ }
     try { await service.dispose() } catch { /* may already be disposed */ }
@@ -203,17 +269,31 @@ async function main(): Promise<void> {
 
 async function fillAndPress(
   service: RemoteHostsService,
+  client: ReturnType<RemoteHostsService['agentFor']>,
   scripted: ScriptedEndpoint,
   hostId: string,
   parent: string,
   children: string[],
 ): Promise<void> {
+  const runnerCount = async (): Promise<number> => {
+    const count = await remoteBash(`ps -eo args= | awk '$1 == "${RUNNER}-child" { n += 1 } END { print n + 0 }'`)
+    return Number(count.trim())
+  }
+  void client
+  const totalToolCalls = (facts: ScriptedFacts): number => Object.values(facts.byModel).reduce((sum, model) => sum + model.toolCalls, 0)
+  const settledBefore = async (): Promise<number> => {
+    let settled = 0
+    for (const childId of children) {
+      const observed = await service.observeRemoteSubagent(hostId, parent, childId)
+      if (observed.state !== 'running') settled += 1
+    }
+    return settled
+  }
   process.stdout.write(`  info  filling ${String(COUNT)} real activations under one parent\n`)
   const fillStarted = Date.now()
-  // Keep the pressure a retained-working-set test, not a startup burst. Give
-  // DSH's single event loop a bounded batch to publish each child's first
-  // model request before adding the next batch; all earlier requests stay held.
-  const BATCH = 4
+  // Bound startup bursts: prove the real shell is pending for small cohorts
+  // before growing to the retained working set. Start earlier requests without
+  // waiting; only the small readiness polls are serialized.
   for (let index = 0; index < COUNT; index += 1) {
     const started = await service.startRemoteSubagent(hostId, parent, {
       label: `Pressure ${String(index + 1)}`,
@@ -222,32 +302,34 @@ async function fillAndPress(
       prompt: [{ type: 'text', text: `Pressure child ${String(index + 1)} stays on a held scripted response.` }],
     })
     children.push(started.childId)
-    if (children.length % BATCH === 0) {
-      const readyDeadline = Date.now() + 30_000
-      let ready = scripted.requests()
-      while (Date.now() < readyDeadline && ready.active < children.length) {
-        await new Promise(resolve => setTimeout(resolve, 30))
-        ready = scripted.requests()
+    if (index === 0 || index === 3 || index === 15) {
+      const readyDeadline = Date.now() + 60_000
+      let readyCount = 0
+      while (Date.now() < readyDeadline && readyCount < children.length) {
+        await new Promise(resolve => setTimeout(resolve, 250))
+        readyCount = await runnerCount()
       }
-      if (ready.active < children.length) {
-        process.stdout.write(`  info  batch ${String(children.length)} did not all reach the provider: ${JSON.stringify(ready.byModel)}\n`)
-      }
+      process.stdout.write(`  info  cohort ${String(children.length)}: running_tools=${String(readyCount)} scripted=${JSON.stringify(scripted.requests().byModel)}\n`)
     }
     if ((index + 1) % 32 === 0) process.stdout.write(`  info  started ${String(index + 1)} / ${String(COUNT)} activations\n`)
   }
-  process.stdout.write(`  info  all starts accepted in ${String(Date.now() - fillStarted)}ms; waiting for held model streams\n`)
+  process.stdout.write(`  info  all starts accepted in ${String(Date.now() - fillStarted)}ms; waiting for real child tools\n`)
   const deadline = Date.now() + 180_000
   let facts = scripted.requests()
-  while (Date.now() < deadline && (facts.active < COUNT || facts.heldStreams.length < COUNT)) {
+  let runningTools = await runnerCount()
+  while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 500))
     facts = scripted.requests()
+    runningTools = await runnerCount()
+    if (runningTools === COUNT && totalToolCalls(facts) >= COUNT && facts.active === 0) break
   }
-  check('all scripted child model replies have reached the provider through the tunnel and remain held',
-    facts.active === COUNT && facts.heldStreams.length === COUNT,
-    JSON.stringify({ active: facts.active, heldStreams: facts.heldStreams.length, byModel: facts.byModel }))
-  const observations = await Promise.all(children.map(childId => service.observeRemoteSubagent(hostId, parent, childId)))
-  check('every retained receipt reports its real activation as running', observations.every(item => item.state === 'running'),
-    JSON.stringify(observations.filter(item => item.state !== 'running').slice(0, 3)))
+  check('every child returned a real tool call and its model HTTP response has finished',
+    totalToolCalls(facts) >= COUNT && facts.active === 0 && facts.heldStreams.length === 0,
+    JSON.stringify({ active: facts.active, toolCalls: totalToolCalls(facts), byModel: facts.byModel, tools: runningTools }))
+  check('all 256 real shell tool executions are pending on the host', runningTools === COUNT, `runningTools=${String(runningTools)}`)
+  const settledAtFull = await settledBefore()
+  check('every retained receipt reports its real activation as running', settledAtFull === 0,
+    `not-running=${String(settledAtFull)}`)
   const before = await service.sessions(hostId, undefined, true)
   const idsBefore = before.sessions.map(session => session.sessionId).sort()
   const factsBefore = scripted.requests()
@@ -260,46 +342,57 @@ async function fillAndPress(
     JSON.stringify({ code: refused?.details?.remoteCode, reason: refused?.details?.reason, message: refused instanceof Error ? refused.message : String(refused) }))
   const after = await service.sessions(hostId, undefined, true)
   const idsAfter = after.sessions.map(session => session.sessionId).sort()
-  const factsAfter = scripted.requests()
+  facts = scripted.requests()
   check('the refused start neither reached the provider nor created a catalog Session',
-    factsAfter.active === COUNT
-      && factsAfter.heldStreams.length === factsBefore.heldStreams.length
-      && JSON.stringify(factsAfter.byModel) === JSON.stringify(factsBefore.byModel)
+    facts.toolResults === 0 && facts.active === 0 && facts.heldStreams.length === 0
+      && JSON.stringify(facts.byModel) === JSON.stringify(factsBefore.byModel)
+      && await runnerCount() === COUNT
       && JSON.stringify(idsAfter) === JSON.stringify(idsBefore),
-    JSON.stringify({ active: factsAfter.active, provider: factsAfter.byModel,
+    JSON.stringify({ active: facts.active, provider: facts.byModel,
       before: idsBefore.length, after: idsAfter.length }))
   const oldest = await service.observeRemoteSubagent(hostId, parent, children[0]!)
   check('the oldest running handle is still observable while the table is full', oldest.state === 'running', JSON.stringify(oldest))
   await service.disposeRemoteSubagent(hostId, parent, children[0]!)
-  const releaseDeadline = Date.now() + 15_000
-  let freed = scripted.requests()
-  while (Date.now() < releaseDeadline && freed.active >= COUNT) {
-    await new Promise(resolve => setTimeout(resolve, 100))
-    freed = scripted.requests()
+  let released = await service.observeRemoteSubagent(hostId, parent, children[0]!)
+  while (released.state === 'running' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200))
+    released = await service.observeRemoteSubagent(hostId, parent, children[0]!)
   }
-  check('releasing one running receipt propagates cancellation and frees real capacity',
-    freed.active === COUNT - 1 && freed.heldStreams.length === COUNT - 1,
-    JSON.stringify({ active: freed.active, held: freed.heldStreams.length, byModel: freed.byModel }))
+  const freedTools = await runnerCount()
+  check('releasing one running receipt settles the activation and cancels its real tool execution',
+    released.state === 'settled' && released.result?.stopReason === 'aborted' && freedTools === COUNT - 1,
+    JSON.stringify({ released, runningTools: freedTools }))
   const replacement = await service.startRemoteSubagent(hostId, parent, {
     label: 'Pressure replacement', provider: 'spawn', delivery: 'caller',
     prompt: [{ type: 'text', text: 'Pressure replacement after one release.' }],
   })
   check('a start succeeds in the freed slot', replacement.childId !== '' && !children.includes(replacement.childId), replacement.childId)
   children.push(replacement.childId)
-  const replacementSeen = Date.now() + 30_000
-  let afterRelease = scripted.requests()
-  while (Date.now() < replacementSeen && afterRelease.active < COUNT) {
+  const replacementSeen = Date.now() + 60_000
+  let afterReleaseTools = 0
+  while (Date.now() < replacementSeen) {
     await new Promise(resolve => setTimeout(resolve, 250))
-    afterRelease = scripted.requests()
+    afterReleaseTools = await runnerCount()
+    if (afterReleaseTools === COUNT) break
   }
-  check('the replacement reaches the provider and is held as the 256th live activation',
-    afterRelease.active === COUNT && afterRelease.heldStreams.length === COUNT,
-    JSON.stringify({ active: afterRelease.active, held: afterRelease.heldStreams.length }))
+  facts = scripted.requests()
+  check('the replacement reaches the provider and stays running as the 256th real shell activation',
+    afterReleaseTools === COUNT && totalToolCalls(facts) >= COUNT + 1 && facts.active === 0,
+    JSON.stringify({ runningTools: afterReleaseTools, toolCalls: totalToolCalls(facts), active: facts.active }))
+  const evicted = await service.observeRemoteSubagent(hostId, parent, children[0]!).then(
+    value => `observed:${value.state}`, (error: unknown) => {
+      const failure = error as { code?: string; details?: { remoteCode?: string } }
+      return `remote:${String(failure.details?.remoteCode)} local:${String(failure.code)}`
+    })
+  check('the replacement evicts the oldest terminal receipt and leaves only its tombstone',
+    evicted === 'remote:subagent/unknown-child local:agent/error', evicted)
+  const stillTerminal = await service.observeRemoteSubagent(hostId, parent, children[1]!)
   const duplicate = await service.disposeRemoteSubagent(hostId, parent, children[0]!)
     .then(() => 'accepted', (error: unknown) => error)
-  check('repeating dispose on the already released receipt is accepted', duplicate === 'accepted', String(duplicate))
-  check('the tombstoned disposal did not release another running activation', scripted.requests().active === COUNT,
-    JSON.stringify({ active: scripted.requests().active }))
+  check('repeating dispose on the tombstoned receipt is accepted', duplicate === 'accepted', String(duplicate))
+  check('the tombstoned disposal did not release another running activation',
+    await runnerCount() === COUNT && stillTerminal.state === 'running',
+    JSON.stringify({ runningTools: await runnerCount(), sibling: stillTerminal.state }))
   const snapshot = await service.sessions(hostId, undefined, true)
   check('the catalog contains the parent and all 256 real children',
     snapshot.sessions.some(session => session.sessionId === parent)
@@ -308,6 +401,5 @@ async function fillAndPress(
   const newest = await service.observeRemoteSubagent(hostId, parent, replacement.childId)
   check('the replacement is still running after the duplicate dispose', newest.state === 'running', JSON.stringify(newest))
 }
-
 await main().catch((error: unknown) => { failures += 1; console.error(error) })
   .finally(() => { process.exit(failures === 0 ? 0 : 1) })

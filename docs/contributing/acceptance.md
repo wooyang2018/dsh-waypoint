@@ -396,6 +396,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 | `command-attachments.e2e.ts` | 字节经真实 loopback 跳、走已发布的命令运行时 |
 | `session-fork.e2e.ts` | 由主机自己的 DSH 在要求的边界切出的 fork，以及 DSH 的拒绝码活着过线 |
 | `subagent-start.e2e.ts` | 一个会话转发的子 agent 在主机上真的存在、落在正确的目录，且 `dispose()` 关掉一个**已完成**的子 agent 是合法的释放 |
+| `subagent-pressure.e2e.ts` | 单独在一次性 native3 上验证 256 个真实运行子代理保有回执、创建前容量拒绝、运行释放与终态淘汰墓碑（不是每 PR 套件） |
 | `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` |
 | `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
 
@@ -437,6 +438,17 @@ node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-targ
 SUBAGENT_START_E2E_MODEL=1 DEEPSEEK_API_KEY=… node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
 ```
 
+### 运行中回执、创建前容量拒绝与墓碑，端到端
+
+`packages/local-plugin/test-e2e/subagent-pressure.e2e.ts` 验证真实主机上保有 256 个仍在运行的激活时回执不淘汰、再启动在创建前拒绝、释放最老的真实执行后可再启动，以及替换成功后的终态淘汰和墓碑。它不属于每 PR 套件，也绝不是 `pnpm test` 的一部分。
+
+探针从正常的 `RemoteHostsService.connect/provision` 装这个 checkout 构建的 agent；只在一次性的 `/tmp/waypoint-pressure-*` profile 里，以测试自有的 `ProbeProvisioner` overlay 将上界调到 260，不改安装器默认值或插件 256。每个真实子代理拿到短脚本 bash 调用，模型 HTTP 响应已经完成而子代理的真实 `sleep` 仍阻塞。native3 没有 workspace-write 沙盒，测试先在一次性父会话经 `POST /commands/execute` 执行原生 `/permission danger-full-access`，只影响这个无文件改动的隔离测试父会话；DSH 创建子代理时会把父会话的明确权限投影给子代理。它不是生产推荐预设，也不回答子代理的审批或物化权限。
+
+```sh
+node --import tsx packages/local-plugin/test-e2e/subagent-pressure.e2e.ts <ssh-target>
+```
+
+不需要真实模型密钥，脚本模型流只经本插件反向代理与临时请求计数。若该机 npm 默认镜像确实返回截断元数据，可仅对探针的一次插件安装尝试换测试 npm 源和独立缓存；变量 `WP_PRESSURE_NPM_SOURCE=public` 只经由测试自己的 SSH wrapper 替代本次编排里的 `npm` 调用，不写宿主用户的 npm 配置，不改变持久 DSH 的运行环境，也不会手装 DSH。安装仍由 `RemoteProvisioner` 走正常插件编排，不手装 DSH。成功输出包括满载专属拒绝 `RECEIPT_LIMIT_REACHED`、工具进程与 catalog 不增、释放使真实执行取消、重复释放墓碑不误伤别的运行句柄；结束时只清理该次探针的 PID、测试工具和执行根目录。
 ### 跨边界的命令附件，端到端
 
 `packages/local-plugin/test-e2e/command-attachments.e2e.ts` 是「带附件的命令」的验收运行。这个仓库里每个单元测试都在边界的某一侧打桩，而有趣的失败恰好藏在那里，所以这个脚本把两边都装配成真的，并让字节过一跳真实的 loopback HTTP：已发布的 `CommandRuntime`、已发布的 `FileUploads` 暂存表与 `LocalAttachmentStore`、真实的 `installRemoteCatalog` adapter、真实的 `RemoteAgentClient`，以及真实的 `POST /commands/execute` handler。
