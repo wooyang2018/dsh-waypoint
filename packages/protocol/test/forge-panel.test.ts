@@ -17,11 +17,11 @@ import {
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
-  forgeEnsurePath,
+  bundlesEnsurePath,
+  isManagedBundleEnsureResult,
   forgePanelCallPath,
   forgePanelMethod,
   forgePanelWatchPath,
-  isForgeEnsureResult,
   isForgeJsonValue,
   isForgePanelOutcome,
   isForgePanelRequest,
@@ -51,10 +51,11 @@ describe('the mirrored Forge method table', () => {
   it('routes call and watch under the Session path plus the fixed bundle check', () => {
     assert.equal(forgePanelCallPath('a/b'), `${AGENT_ROUTES.sessions}/a%2Fb/forge-panel/call`)
     assert.equal(forgePanelWatchPath('s1'), `${AGENT_ROUTES.sessions}/s1/forge-panel/watch`)
-    assert.equal(forgeEnsurePath(), AGENT_ROUTES.forgeEnsure)
+    assert.equal(bundlesEnsurePath(), AGENT_ROUTES.bundlesEnsure)
+    assert.equal(bundlesEnsurePath(), '/dsh-waypoint-agent/api/v1/bundles/ensure')
     assert.deepEqual(matchAgentRoute(new URL(forgePanelCallPath('s1'), 'http://x').pathname), { kind: 'forge-panel-call', sessionId: 's1' })
     assert.deepEqual(matchAgentRoute(new URL(forgePanelWatchPath('s 1'), 'http://x').pathname), { kind: 'forge-panel-watch', sessionId: 's 1' })
-    assert.deepEqual(matchAgentRoute(forgeEnsurePath()), { kind: 'forge-ensure' })
+    assert.deepEqual(matchAgentRoute(bundlesEnsurePath()), { kind: 'bundles-ensure' })
     assert.equal(matchAgentRoute(`${AGENT_ROUTES.sessions}/s1/forge-panel/other`), undefined)
     assert.equal(FORGE_BUNDLE, '@deepseek-ai/dsh-experimental-forge-bundle')
   })
@@ -88,13 +89,18 @@ describe('Forge request and result guards', () => {
     assert.equal(isForgePanelOutcome({ ok: true, value: () => {} }), false)
   })
 
-  it('validates the three ensure statuses and the bounded reasons', () => {
-    assert.equal(isForgeEnsureResult({ status: 'ready', changed: false }), true)
-    assert.equal(isForgeEnsureResult({ status: 'restart-required', changed: true, restartReason: 'no-hmr' }), true)
-    assert.equal(isForgeEnsureResult({ status: 'unavailable', changed: true, reason: 'bundle-missing', message: 'not shipped' }), true)
-    assert.equal(isForgeEnsureResult({ status: 'unavailable', changed: false, reason: 'unsupported-platform', message: 'x' }), false)
-    assert.equal(isForgeEnsureResult({ status: 'restart-required', changed: true, restartReason: '' }), false)
-    assert.equal(isForgeEnsureResult({ status: 'ready' }), false)
+  it('validates ready, restart-required, manually-disabled and unavailable bundle answers', () => {
+    assert.equal(isManagedBundleEnsureResult({ status: 'ready', changed: false }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'restart-required', changed: true, restartReason: 'no-hmr' }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'unavailable', changed: true, reason: 'bundle-missing', message: 'not shipped' }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'unavailable', changed: false, reason: 'preferences-unreadable', message: 'x' }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'manually-disabled', changed: false, site: 'bundle', message: 'off by user' }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'manually-disabled', changed: false, site: 'row', message: 'row off' }), true)
+    assert.equal(isManagedBundleEnsureResult({ status: 'manually-disabled', changed: true, site: 'bundle', message: 'x' }), false)
+    assert.equal(isManagedBundleEnsureResult({ status: 'manually-disabled', changed: false, site: 'cell', message: 'x' }), false)
+    assert.equal(isManagedBundleEnsureResult({ status: 'unavailable', changed: false, reason: 'unsupported-platform', message: 'x' }), false)
+    assert.equal(isManagedBundleEnsureResult({ status: 'restart-required', changed: true, restartReason: '' }), false)
+    assert.equal(isManagedBundleEnsureResult({ status: 'ready' }), false)
   })
 })
 
@@ -200,11 +206,12 @@ describe('RemoteAgentClient Forge routes', () => {
     assert.deepEqual(bad, [])
   })
 
-  it('round-trips every ensure status and sends an empty object', async () => {
+  it('round-trips every ensure status and sends the chosen managed bundle key', async () => {
     const answers: unknown[] = [
       { status: 'ready', changed: false },
       { status: 'restart-required', changed: true, restartReason: 'no-hmr' },
-      { status: 'unavailable', changed: true, reason: 'runtime-missing', message: 'Forge panel did not register' },
+      { status: 'manually-disabled', changed: false, site: 'bundle', message: 'turned off in remote DSH' },
+      { status: 'unavailable', changed: true, reason: 'runtime-missing', message: 'Timeline did not register' },
     ]
     let body: unknown
     let url = ''
@@ -216,10 +223,11 @@ describe('RemoteAgentClient Forge routes', () => {
       res.end(answer.body)
     }
     const client = new RemoteAgentClient({ baseUrl, token })
-    assert.deepEqual(await client.ensureForgeBundle(), { status: 'ready', changed: false })
-    assert.deepEqual(await client.ensureForgeBundle(), { status: 'restart-required', changed: true, restartReason: 'no-hmr' })
-    assert.deepEqual(await client.ensureForgeBundle(), { status: 'unavailable', changed: true, reason: 'runtime-missing', message: 'Forge panel did not register' })
-    assert.deepEqual(body, {})
-    assert.equal(url, forgeEnsurePath())
+    assert.deepEqual(await client.ensureManagedBundle('timeline'), { status: 'ready', changed: false })
+    assert.deepEqual(await client.ensureManagedBundle('forge'), { status: 'restart-required', changed: true, restartReason: 'no-hmr' })
+    assert.deepEqual(await client.ensureManagedBundle('timeline'), { status: 'manually-disabled', changed: false, site: 'bundle', message: 'turned off in remote DSH' })
+    assert.deepEqual(await client.ensureManagedBundle('forge'), { status: 'unavailable', changed: true, reason: 'runtime-missing', message: 'Timeline did not register' })
+    assert.deepEqual(body, { bundle: 'forge' })
+    assert.equal(url, bundlesEnsurePath())
   })
 })

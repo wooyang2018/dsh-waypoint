@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { after, describe, it } from 'node:test'
-import { PROTOCOL_VERSION, forgeEnsurePath, type ForgeEnsureResult } from '@dsh-waypoint/protocol'
+import { PROTOCOL_VERSION, bundlesEnsurePath, type ManagedBundleEnsureResult } from '@dsh-waypoint/protocol'
 import { ForgeEnableCoordinator } from '../../src/remote/forge-enable.ts'
 import { bundledAgentVersion } from '../../src/remote/provisioner.ts'
 import type { RemoteProvisioner } from '../../src/remote/provisioner.ts'
@@ -24,7 +24,7 @@ let saved: (() => void) | undefined
 after(() => saved?.())
 
 interface WireOptions {
-  readonly answer: (() => Promise<ForgeEnsureResult> | ForgeEnsureResult) | ForgeEnsureResult
+  readonly answer: (() => Promise<ManagedBundleEnsureResult> | ManagedBundleEnsureResult) | ManagedBundleEnsureResult
   readonly healthCapabilities?: string[]
 }
 
@@ -47,8 +47,14 @@ async function forgeWire(options: Partial<WireOptions> = {}) {
       json({ path: '/?token=fixture-token' })
       return
     }
-    if (request.method === 'POST' && request.url === forgeEnsurePath()) {
-      for await (const _chunk of request) { /* consume request */ }
+    if (request.method === 'POST' && request.url === bundlesEnsurePath()) {
+      let body = ''
+      for await (const chunk of request) body += String(chunk)
+      if (JSON.parse(body).bundle !== 'forge') {
+        response.statusCode = 400
+        response.end(JSON.stringify({ ok: false, protocolVersion: PROTOCOL_VERSION, error: { code: 'request/invalid', message: 'unexpected bundle' } }))
+        return
+      }
       ensures.push(health)
       try { json(await (typeof answer === 'function' ? answer() : answer)) } catch (error) {
         response.statusCode = 503
@@ -102,11 +108,16 @@ function provisionerDouble(calls: string[], restart: () => Promise<void> = async
 
 describe('ForgeEnableCoordinator', () => {
   const log = { warn() {} }
-  const client = (ensureForgeBundle: () => Promise<ForgeEnsureResult>) => ({ ensureForgeBundle })
+  const client = (ensure: () => Promise<ManagedBundleEnsureResult>) => ({
+    ensureManagedBundle: async (bundle: 'forge' | 'timeline') => {
+      if (bundle !== 'forge') throw new Error('forge-only fixture does not expect timeline')
+      return await ensure()
+    },
+  })
 
   it('does no ensure when effective autoProvision is false and rechecks every fresh cycle', async () => {
     let calls = 0
-    const ensure = async (): Promise<ForgeEnsureResult> => { calls += 1; return { status: 'ready', changed: false } }
+    const ensure = async (): Promise<ManagedBundleEnsureResult> => { calls += 1; return { status: 'ready', changed: false } }
     const manager = new ForgeEnableCoordinator({ remoteStart: 'systemd', log })
     assert.deepEqual(await manager.enter('h', false, true, client(ensure), async () => { assert.fail('never restart') }), { kind: 'continue' })
     assert.equal(calls, 0)
@@ -121,7 +132,7 @@ describe('ForgeEnableCoordinator', () => {
 
   it('keeps the one native ensure observation per automatic attempt and records each failure without throwing', async () => {
     const manager = new ForgeEnableCoordinator({ remoteStart: 'systemd', log })
-    let result: ForgeEnsureResult = { status: 'unavailable', changed: false, reason: 'runtime-missing', message: 'forged native reason' }
+    let result: ManagedBundleEnsureResult = { status: 'unavailable', changed: false, reason: 'runtime-missing', message: 'forged native reason' }
     let calls = 0
     const ready = async () => { calls += 1; return result }
     assert.equal((await manager.enter('a', true, true, client(ready), async () => {})).kind, 'continue')
@@ -138,7 +149,7 @@ describe('ForgeEnableCoordinator', () => {
   it('does not restart with remoteStart none, on a spent same-cycle authorization, or for unavailable results', async () => {
     let restarts = 0
     const restart = async () => { restarts += 1 }
-    const result: ForgeEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
+    const result: ManagedBundleEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
     const none = new ForgeEnableCoordinator({ remoteStart: 'none', log })
     assert.deepEqual(await none.enter('h', true, true, client(async () => result), restart), { kind: 'continue' })
     assert.equal(restarts, 0)
@@ -162,7 +173,7 @@ describe('ForgeEnableCoordinator', () => {
 
   it('preserves a failed restart and never spends a second one for the same cycle, even if the retry reports native unavailable', async () => {
     let restarts = 0
-    let result: ForgeEnsureResult = { status: 'restart-required', changed: false, restartReason: 'host-module' }
+    let result: ManagedBundleEnsureResult = { status: 'restart-required', changed: false, restartReason: 'host-module' }
     const manager = new ForgeEnableCoordinator({ remoteStart: 'nohup', log })
     assert.deepEqual(await manager.enter('h', true, true, client(async () => result), async () => {
       restarts += 1
@@ -209,7 +220,7 @@ describe('Forge enablement through the real connection lifecycle', () => {
   })
 
   it('autoProvision false never calls ensure; true keeps ordinary connection available with a native-unavailable reason', async () => {
-    const result: ForgeEnsureResult = { status: 'unavailable', changed: false, reason: 'native-failed', message: 'native manager refused' }
+    const result: ManagedBundleEnsureResult = { status: 'unavailable', changed: false, reason: 'native-failed', message: 'native manager refused' }
     const wire = await forgeWire({ answer: result })
     const f = await hostServiceFixture({ config: { autoProvision: true }, modelSource: 'direct', agentStub: wire.agentStub, autoProvision: false })
     try {
@@ -249,7 +260,7 @@ describe('Forge enablement through the real connection lifecycle', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     let entered!: () => void
     const waiting = new Promise<void>(resolve => { entered = resolve })
-    let result: ForgeEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
+    let result: ManagedBundleEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
     const wire = await forgeWire({ answer: async () => { entered(); await gate; return result } })
     const calls: string[] = []
     let current = liveAt(wire.url)
@@ -285,7 +296,7 @@ describe('Forge enablement through the real connection lifecycle', () => {
   it('performs at most one authorized restart per explicit cycle and recovers a ready fresh listener', async () => {
     let restarts = 0
     const calls: string[] = []
-    let answer: ForgeEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
+    let answer: ManagedBundleEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
     const oldWire = await forgeWire({ answer: () => answer })
     const newWire = await forgeWire({ answer: { status: 'ready', changed: false } })
     let current = liveAt(oldWire.url)
@@ -370,7 +381,7 @@ describe('Forge enablement through the real connection lifecycle', () => {
   it('a failed restart spends authorization, keeps an ordinary reconnect without a second restart, and preserves the failure state', async () => {
     const callCounts = { restart: 0 }
     let discoveryCalls = 0
-    let answer: ForgeEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
+    let answer: ManagedBundleEnsureResult = { status: 'restart-required', changed: true, restartReason: 'no-hmr' }
     const wire = await forgeWire({ answer: () => answer })
     const live = liveAt(wire.url)
     const f = await hostServiceFixture({

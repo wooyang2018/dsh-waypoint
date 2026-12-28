@@ -112,7 +112,8 @@ import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
 import type { ForgeAvailability } from './remote/forge.ts'
-import { ForgeEnableCoordinator } from './remote/forge-enable.ts'
+import { ManagedBundleEnableCoordinator, type OnDemandEnsureOutcome } from './remote/bundle-enable.ts'
+import type { ManagedBundleId } from '@dsh-waypoint/protocol'
 import { outdatedAgent } from './remote/namespace-policy.ts'
 import { decideReconnect, isAwaitingReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
@@ -401,6 +402,8 @@ export interface RemoteHostsServiceOptions {
    * stay the shipped ones.
    */
   readonly discover?: typeof discoverAgent
+  /** Whether the local Host composes the optional Timeline service; defaults to false (no local timeline UI). */
+  readonly localTimeline?: () => boolean
 }
 
 /**
@@ -608,18 +611,21 @@ export class RemoteHostsService {
   readonly #nodeRuns = new Set<string>()
   readonly #manualDisconnect = new Set<string>()
   readonly #upgrades = new Set<string>()
-  /** Per-host native Forge reconciliation for the current connection cycle. */
-  readonly #forgeCycles: ForgeEnableCoordinator
+  /** Per-host native managed-bundle reconciliation for the current connection cycle. */
+  readonly #forgeCycles: ManagedBundleEnableCoordinator
+  /** Reads whether this local Host composes the optional Timeline service. */
+  readonly #localTimeline: () => boolean
   #disposed = false
 
   constructor(ctx: Context, config: ResolvedConfig, options: RemoteHostsServiceOptions = {}) {
     this.ctx = ctx
     this.config = config
     this.#store = new HostStore(`${config.stateDir}/hosts.json`)
-    this.#forgeCycles = new ForgeEnableCoordinator({
+    this.#forgeCycles = new ManagedBundleEnableCoordinator({
       remoteStart: config.remoteStart,
       log: ctx.logger,
     })
+    this.#localTimeline = options.localTimeline ?? (() => false)
     this.#preferences = new PreferencesStore(`${config.stateDir}/preferences.json`)
     this.#localDshVersion = options.localDshVersion ?? resolveLocalDshVersion()
     this.#provisioner = options.provisioner ?? new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
@@ -2928,19 +2934,17 @@ export class RemoteHostsService {
       // Forge is attempted only for a host whose effective autoProvision is
       // true, after the existing reconciles and before the host is connected.
       // Non-ready does not fail the connection; it only limits Forge calls.
-      if (this.#autoProvisionFor(this.#requireRecord(id))) {
-        const entitlement = await this.#forgeCycles.enter(
-          id,
-          true,
-          freshCycle,
-          client,
-          async () => await this.#restartForForge(id, started),
-        )
-        if (entitlement.kind === 'restarted' || entitlement.kind === 'restart-failed') {
-          return await this.#doConnect(id, false)
-        }
-      } else {
-        await this.#forgeCycles.enter(id, false, freshCycle, client, async () => {})
+      const managed: ManagedBundleId[] = this.#localTimeline() ? ['forge', 'timeline'] : ['forge']
+      const entitlement = await this.#forgeCycles.reconcile(
+        id,
+        this.#autoProvisionFor(this.#requireRecord(id)),
+        freshCycle,
+        client,
+        managed,
+        async () => await this.#restartForForge(id, started),
+      )
+      if (entitlement.kind === 'restarted' || entitlement.kind === 'restart-failed') {
+        return await this.#doConnect(id, false)
       }
       // The child is running and the agent answered: from here the resources are
       // real, so a dispose that happened while they were being built must close
@@ -3449,6 +3453,35 @@ export class RemoteHostsService {
    * authorization in this connection cycle. The restarted agent publishes its
    * fresh endpoint; the reconnecting caller then discovers it normally.
    */
+  /**
+   * Reconcile one managed bundle on demand for a forwarded feature request.
+   * Never restarts the host inside a user request; the connection-time cycle
+   * owns restarts. A connected host without a coordinator returns not-managed.
+   */
+  async ensureManagedBundleOnDemand(hostId: string, bundle: ManagedBundleId): Promise<OnDemandEnsureOutcome> {
+    if (this.#connected(hostId) === undefined) {
+      return { status: 'unavailable', reason: 'transport', message: 'the remote host is not connected' }
+    }
+    const client = this.#clients.get(hostId)
+    if (client === undefined) return { status: 'unavailable', reason: 'transport', message: 'the remote host is not connected' }
+    if (!this.supportsAgent(hostId, 'bundles.ensure')) {
+      return { status: 'unavailable', reason: 'native-unavailable', message: 'the remote agent does not support managed remote bundles; reinstall or update the remote agent' }
+    }
+    const outcome = await this.#forgeCycles.ensureOnDemand(hostId, bundle, { ensureManagedBundle: async id => await client.ensureManagedBundle(id) })
+    // The agent's health document is a snapshot. After a successful native
+    // enable, update this connection's live capability so the next forwarded
+    // call passes the gate that previously reported the service missing.
+    const entry = this.#runtime.get(hostId)
+    if (entry?.hostInfo !== undefined && outcome.status === 'ready') {
+      const capability = bundle === 'timeline' ? 'session.timeline' : 'forge.panel'
+      const next = this.#forgeCycles.applyOnDemandHealth(entry.hostInfo, bundle, capability, outcome)
+      if (next != null && next !== entry.hostInfo) {
+        this.#runtime.set(hostId, { ...entry, hostInfo: next })
+      }
+    }
+    return outcome
+  }
+
   async #restartForForge(id: string, tunnel: Tunnel): Promise<void> {
     const record = this.#requireRecord(id)
     const target = parseSshTarget(record.sshTarget)

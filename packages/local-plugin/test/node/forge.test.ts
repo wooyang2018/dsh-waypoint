@@ -13,10 +13,10 @@ import {
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
-  forgeEnsurePath,
+  bundlesEnsurePath,
   forgePanelCallPath,
   forgePanelWatchPath,
-  type ForgeEnsureResult,
+  type ManagedBundleEnsureResult,
   type ForgePanelFailure,
   type ForgePanelOutcome,
   type ForgePanelRequest,
@@ -38,7 +38,7 @@ type Handler = (request: ForgePanelRequest, sessionId: string, response: ServerR
 async function agentDouble(options: {
   readonly call?: Handler
   readonly watch?: Handler
-  readonly ensure?: () => Promise<ForgeEnsureResult>
+  readonly ensure?: (bundle?: string) => Promise<ManagedBundleEnsureResult>
   readonly capabilities?: readonly string[]
 } = {}) {
   const calls: CallRecord[] = []
@@ -66,8 +66,9 @@ async function agentDouble(options: {
     let raw = ''
     for await (const chunk of request) raw += String(chunk)
     const body = JSON.parse(raw) as unknown
-    if (request.url === forgeEnsurePath()) {
-      const answer = await (options.ensure?.() ?? Promise.resolve({ status: 'ready' as const, changed: false }))
+    if (request.url === bundlesEnsurePath()) {
+      const requested = (body as { bundle?: string }).bundle
+      const answer = await (options.ensure?.(requested) ?? Promise.resolve({ status: 'ready' as const, changed: false }))
       send(answer)
       return
     }
@@ -355,7 +356,8 @@ describe('local Forge adapter, real protocol client to a loopback agent', () => 
       assert.equal(materialized, 0)
       assert.deepEqual(mirrors.materializations, [])
       assert.equal(wire.calls.length, 0)
-      assert.equal(await wire.client.ensureForgeBundle().then(result => result.status), 'ready')
+      assert.equal(await wire.client.ensureManagedBundle('timeline').then(result => result.status), 'ready')
+      assert.deepEqual(await wire.client.ensureManagedBundle('forge'), { status: 'ready', changed: false })
     } finally { await wire.close() }
   })
 

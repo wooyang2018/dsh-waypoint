@@ -92,7 +92,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
    * one on the installers below and on `RemoteMirrorService`.
    */
   const platform: NodeJS.Platform = process.platform
+  // The optional Timeline service may be mounted after this plugin in the
+  // same profile. Read it at connect time instead of snapshotting presence
+  // during apply, so a delayed Timeline still makes the remote eligible.
+  let localTimeline = false
   const service = new RemoteHostsService(ctx, resolved, {
+    localTimeline: () => localTimeline || (ctx.get('timeline') as unknown !== undefined),
     resolveModelKey: async () => {
       try {
         const resolvedKey = await ctx.credentials.resolve(credentialRef(resolved.modelCredentialRef))
@@ -329,7 +334,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // `connection.authentication`.
   ctx.inject(['webServer', 'connection.authentication'], child => {
     child.effect(
-      () => installHttpGuard(child, mirrors, service),
+      () => installHttpGuard(child, mirrors, {
+        agentFor: hostId => service.agentFor(hostId),
+        supportsAgent: (hostId, capability) => service.supportsAgent(hostId, capability),
+        ensureTimeline: async hostId => await service.ensureManagedBundleOnDemand(hostId, 'timeline'),
+      }),
       'dsh-waypoint: mirrored HTTP route guard',
     )
   })
@@ -360,6 +369,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // owning host. Installed through the same instance-method mechanism as the
   // other adapters; a profile without Timeline is a no-op.
   ctx.inject(['timeline'], child => {
+    localTimeline = true
+    child.effect(
+      () => () => { localTimeline = false },
+      'dsh-waypoint: local Timeline presence',
+    )
     child.effect(
       () => installMirrorTimelineStorageGate(child, mirrors),
       'dsh-waypoint: mirrored Timeline storage gate',

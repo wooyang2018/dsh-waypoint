@@ -87,7 +87,7 @@
 | 尝试 | 结果 |
 |---|---|
 | 用单测或替身原生网关宣称 Forge 面板与 worktree 可用 | 不是：只证明表内方法映射、失败重建、可用性门与协调器分类；原生网关权限与原生 UI 行为未由此证明 |
-| 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/forge/ensure`，不观察官方套件选择或原生 Forge 面板 |
+| 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/bundles/ensure`，不观察官方套件选择或原生 Forge 面板 |
 | 直接跑真实主机会话 | 未做：`native3` 目标只读取过版本，没有运行任何场景或截图；rc5 真实 UI 的 Forge 面板仍待完整验证 |
 
 **验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生开关创建/失败/停止/重试/撤回、模型工具 `worktree_enter` / `worktree_exit`、目录删除后的原生恢复、归档清理的清除/保留/失败与影子删除后的回执，以及本地非镜像会话回归。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
@@ -178,6 +178,8 @@
 - 本地也在隔离 profile 启用了 timeline，并设 `reportsEnabled: true`、`intervalMs: 60000`、`reminderIterations: 1`；等待 70 s 后远端与本地 JSONL 都未新增 `plugin:timeline/report|request|failure`（远端 `reportsEnabled` 关闭、本轮没有真实模型请求，因此只证明「本地 60 s 报告周期没有在镜像会话上产生本地报告」，不是「远端报告功能全流程」）。
 - 这次试验同时抓到并修复了一个**只有真机才暴露**的缺陷：`installHttpGuard` 原先装在插件根作用域，真实 rc5 Host 的 `connection.admit()` 在 Cordis 代理上抛出 `cannot get property "connection.authentication" without inject`，`admitOwner` 吞掉后所有镜像 HTTP 请求都落回 stock 路由（单测直接调 listener 的双桩看不到）。修法是把 guard 装到同时注入 `webServer` 与 `connection.authentication` 的 child 作用域，并新增 `http-guard-wiring` 测试钉住接线形状。
 
+**2026-12-28 追加**：本轮在一次性远端 home 上实机验证了受管 Timeline 的按需自动启用（默认关闭 → `/timeline/edit` 触发 ensure → import/priority 成功，远端 JSONL 有 `plugin:timeline/*` 且 pid 未变）以及原生 Plugins 页手动关闭/重新打开与台账联动；详见 `reports/rc5-verify.md` 与「受管官方套件的自动启用与手动关闭」条目。
+
 **仍未自动化/未在真机 UI 上验证**：浏览器里的时间线侧栏面板交互（通过按钮而不是直接 HTTP RPC）、PlanChip 与权限当前值的像素/aria 断言、远端报告定时器在有模型轮次时真正生成 report 且不重复、真机报告周期下的 `timeline/request|failure` 负向断言；以及 `open-in-app` 拒绝的 UI 提示。
 
 试过并失败的路径：
@@ -197,6 +199,64 @@
 3. 面板改优先级、暂停/继续、加一条讨论 → 比对远端会话日志和本地镜像 Session 的 JSONL：远端有新记录、本地无 `plugin:timeline/*`；
 4. 等过一个本应触发报告的间隔 → 本地仍无 `plugin:timeline/report|request|failure`，远端没有因本地 arm 产生的重复报告；
 5. PlanChip、权限当前值、时间线面板显示与远端一致；再切换到一个本机会话确认本地 timeline 功能未受影响。
+
+
+#### 受管官方套件的自动启用与手动关闭（真实主机证据与剩余边界）
+
+**用户看到的行为**：`autoProvision` 生效值为真时，连接期由远端原生 `pluginManager` 确保受管官方套件（Forge；本地组合 Timeline 时也包括 Timeline）；镜像 `/timeline/edit` 在远端未启用时按需 ensure 并重试一次，而不是直接报 `timeline/unavailable`。用户经远端原生 Plugins 页手动关闭的套件保持关闭，后续请求返回 `timeline/unavailable`（`details.reason: 'manually-disabled'`）或 Forge 的 `waypoint/forge-unavailable`，不调用 setter、不重启；重新打开后恢复。
+
+**已经由真实主机证明的部分**（`native3` 一次性 `/tmp/waypoint-rc5-managed-20261228`，rc5 0.3.0-rc.5，当前构建 agent `2.2.3-dev-20261228-055353-kgom`，隔离本地 Host；证据在 `test-results/rc5-verify/`，详见 `reports/rc5-verify.md`）：
+
+- 首次连接 `autoProvision: true`：远端 manifest 由原生管理器选中 `@deepseek-ai/dsh-experimental-forge-bundle`，台账记 `forge.enabled=true` 与三个必需行 true；本地未组合 Timeline 时连接期不主动启用 Timeline。
+- 远端 Timeline 默认关闭时，经本地 `/timeline/edit` 的 `import` 触发按需 ensure，原生选中 `@deepseek-ai/dsh-timeline` 后同一请求重试成功（`ok:true`），随后 `priority` 成功；远端 session JSONL 出现 `plugin:timeline/import`、`import-ready`、`priority`，`data.sessionId` 为远端 id；远端 DSH pid 未变（HMR `applied`，未重启）。
+- 用 Playwright 操作一次性远端 DSH 原生 Web UI 的 Plugins 页：`Enable Timeline` true→false 后远端 manifest 移除 Timeline，agent 台账记 `timeline:{enabled:false, optedOut:true}`；再次连接 `autoProvision: true` 时 manifest 不变、台账保持 opt-out、镜像 `/timeline/edit` 返回 `timeline/unavailable` 且 `details:{reason:'manually-disabled', site:'bundle'}`，pid 未变。随后在原生 UI 的 Experimental plugins → More 中把 `Enable Timeline` false→true，台账清掉 `optedOut` 并记 `timeline.enabled=true`、`timeline-experimental` 行 true；再次连接后 `import` 返回 `ok:true`。
+- `autoProvision: false` 且远端已启用 Timeline：连接前后远端 manifest 字节相同、台账未变，已启用的 Timeline 编辑仍成功。
+
+**仍未在真实主机验证的边界**（由单测覆盖，不声称实机成立）：
+
+| 边界 | 当前证据 |
+|---|---|
+| 本地 profile 组合 Timeline 时连接期自动启用 Timeline（本轮实际走的是按需 ensure） | 协调器单测 + 代码路径；真实主机只证了 Forge 连接期启用与 Timeline 按需启用 |
+| `autoProvision: false` 且远端 Timeline 未启用时保持未启用、不调用 ensure | 单测；真实主机只证了已启用状态不被改动 |
+| 原生 `restart-required` 的真实主机路径、一次有界重启预算、重启失败保留、`remoteStart: none` | 单测；本轮 Forge/Timeline 均 HMR `applied`，未触发重启 |
+| 行级手动关闭（`setPluginEnabled` 关闭 `timeline-experimental` 或 Forge 必需行）的真实 UI 路径 | `ManagedBundleEnsurer` 单测；未在真实 Plugins 页逐行点击 |
+| 台账损坏/不可写、旧 agent 无 `bundles.ensure` 的真实主机路径 | 单测；未单独实机重跑 |
+
+**人工验收怎么做**：在一次性远端 home 上按 `reports/rc5-verify.md` 的脚本流程连接隔离本地 Host；在远端原生 Plugins 页关闭/重新打开 Timeline 或 Forge，观察 manifest、`$DSH_HOME/waypoint-agent/managed-bundles.json` 与镜像 `/timeline/edit` 的结果；再分别用 `autoProvision: false` 与无 HMR/`remoteStart: none` 的 profile 验证负向与重启边界。
+
+#### Electron 主进程 URL 策略与桌面 URL 入口
+
+**用户看到的行为**：普通转写 Markdown 左键点击 remote loopback 链接时，Desktop 有 `browser` 页签类型且侧栏承载当前会话则打开转发侧栏，Web 或不可承载时走窗口兜底；地址栏手输、右键「在侧栏打开」、`onOpenRequested` 与 Browser 内部导航不转发。
+
+**已有证据**：客户端点击捕获、`opensOwnTab` 忽略 `target="_blank"`、loopback 解析与转发交付由 `packages/local-plugin/test/client/` 与 `test/node/` 单测覆盖；[port-forwarding.md](../internals/port-forwarding.md) 已把不转发入口列为架构边界。`%TEMP%\rc5app` 只有 `dsh-desktop-host` 包目录，没有 Electron main/preload 源码；本轮未解包安装版 `app.asar` 的 Electron main，也未启动隔离 DSH Desktop。
+
+**仍未验证**：真实 rc5 Electron 主进程的 `setWindowOpenHandler`/`will-navigate`/外部打开策略、是否存在公开插件钩子，以及真实桌面里普通链接、`window.open`、手输地址、右键/`onOpenRequested` 的实际去向。**登记为缺口**，不把客户端单测当作 Electron 主进程证据。
+
+**人工验收怎么做**：用隔离 `DSH_HOME` 与 Electron `--user-data-dir` 启动安装版 rc5 Desktop，连接一次性远端主机；分别点击普通转写链接、在地址栏输入 remote loopback URL、右键「在侧栏打开」、从页面 `window.open`，记录实际窗口/侧栏/外部浏览器去向，并与 [port-forwarding.md](../internals/port-forwarding.md) 的边界对照。
+
+#### `/api/file` 真机媒体读取与 50 MiB 边界
+
+**用户看到的行为**：镜像会话里的远端图片/媒体引用经本地 Host 的 `/api/file` 取到远端字节并渲染；32–50 MiB 的远端文件不被 32 MiB 旧上限截断，超过 50 MiB 有具名拒绝；远端绝对路径与相对 workspace 路径的来源符合预期。
+
+**已有证据**：`packages/local-plugin/src/remote/fs.ts` 的聚合上限已对齐 rc5 默认 `attachments.imageLimits.maxImageBytes`（50 MiB），`remote-fs` 单测覆盖分页聚合与上限；本轮未在真实 rc5 Host 上请求 `/api/file`，未验证 `?path=` 绝对远端路径、`ctx.fs` 来源、32–50 MiB 区间与 >50 MiB 拒绝的真实响应。
+
+**登记为缺口**：需要真实 rc5 Host + 当前 agent 的请求级证据（状态码、字节数/摘要、拒绝码），以及真实镜像会话 UI 中远端生成图片的渲染证据。**人工验收怎么做**：在一次性远端 home 生成小图与 32–50 MiB 边界文件，经隔离本地 Host 的 `/api/file` 请求并比对字节；再在镜像会话中显示远端 markdown 图片，检查浏览器网络响应与渲染。
+
+#### 冷镜像 `@` 与 rc5 原生冷会话候选对照
+
+**用户看到的行为**：镜像会话打开 `@` 菜单时，热会话显示远端候选并插入远端引用；冷会话不因打开菜单而 resume 远端，候选为空（或与 rc5 原生冷会话行为一致）。
+
+**已有证据**：`packages/remote-agent/src/file-references.ts` 只用 `ctx.agents.get`，冷会话不 resume、返回 `[]`；[session-adapters.md](../internals/session-adapters.md) 已记录该有意限制；相关单测覆盖热/冷分支。本轮未在真实 rc5 Host 上造冷会话并对照原生 resolver 是否可只读给出候选或会 resume。
+
+**登记为缺口**：真实主机对照未做；若 rc5 原生可在不 resume 时给出候选，需要按公开只读 resolver 适配；若原生也只能 resume，则保持无副作用空候选并保留文档限制。**人工验收怎么做**：在一次性远端 home 创建带文件引用的持久化会话，保持未 resume；分别调用原生候选路径与 waypoint `/session-reference-candidates`，检查响应与远端 JSONL/agent 状态；再在真实 UI 中打开热/冷镜像的 `@` 菜单。
+
+#### `plugin:plan-mode` narration 的真实主机重放核对
+
+**用户看到的行为**：镜像会话切换 plan mode 时，对话里出现一条来自远端的 plan-mode narration；本地不另写第二条，也不丢这条通知。
+
+**已有证据**：`packages/local-plugin/src/mirror/events.ts` 已把 `plan-mode` 移出 `INJECTED_CONTEXT_SOURCES`；`packages/local-plugin/test/node/mirror-timeline-and-reference.test.ts` 断言远端 `source:{kind:'plan-mode',form:'notice'}` 作为可见对话重放一次。本轮未在真实 rc5 Host 上切换 `/plan` 并对照远端/本地 JSONL 与本地 plan 服务活动。
+
+**登记为缺口**：真实主机重放与“是否本地补写”未验证。**人工验收怎么做**：在一次性远端 home 的镜像会话经 `/plan` 或原生控件切换 plan mode，抓远端 JSONL 的 plan-mode notice seq/source、本地 shadow 持久化与上送事件、本地 plan 服务日志，确认恰好一条且无本地合成记录；反向切换重复一次。
 
 ## 这张表和别处的关系
 

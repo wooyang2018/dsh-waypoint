@@ -34,7 +34,24 @@ export interface HostTimelinePort {
   agentFor(hostId: string): Pick<RemoteAgentClient, 'timelineEdit'>
   /** Whether the connected agent advertises one capability. */
   supportsAgent?(hostId: string, capability: 'session.timeline'): boolean
+  /**
+   * Reconcile Timeline on the owning host when the agent lacks the capability
+   * or reports `timeline/unavailable`. Present only when the local plugin has
+   * the connection coordinator wired.
+   */
+  ensureTimeline?(hostId: string): Promise<TimelineEnsureOutcome>
 }
+
+/** Outcome of one on-demand remote Timeline reconcile. */
+export type TimelineEnsureOutcome =
+  | { readonly status: 'ready' }
+  | { readonly status: 'not-managed' }
+  | { readonly status: 'manually-disabled'; readonly site: 'bundle' | 'row'; readonly message: string }
+  | {
+    readonly status: 'unavailable'
+    readonly reason: 'restart-required' | 'native-unavailable' | 'transport' | 'route-missing'
+    readonly message: string
+  }
 
 /** Result of routing one decoded Timeline edit. */
 export type TimelineEditOutcome =
@@ -99,18 +116,51 @@ export async function forwardTimelineEdit(
   const forwarded: Record<string, unknown> = { ...payload, sessionId: mirror.remoteSessionId }
   let result: RemoteTimelineEditResult
   try {
-    if (hosts.supportsAgent !== undefined && !hosts.supportsAgent(mirror.hostId, TIMELINE_CAPABILITY)) {
-      return {
-        kind: 'answered',
-        result: failure(
-          'timeline/unavailable',
-          'The remote agent does not offer Timeline edits (its host composes no writable Timeline); update the remote agent or enable Timeline on that host.',
-          { reason: 'capability' },
-        ),
+    const missingCapability = hosts.supportsAgent !== undefined && !hosts.supportsAgent(mirror.hostId, TIMELINE_CAPABILITY)
+    if (missingCapability) {
+      const ensured = await hosts.ensureTimeline?.(mirror.hostId)
+      if (ensured?.status === 'manually-disabled') {
+        return { kind: 'answered', result: failure('timeline/unavailable', ensured.message, { reason: 'manually-disabled', site: ensured.site }) }
+      }
+      if (ensured?.status === 'ready') {
+        // The coordinator confirmed the native bundle serves now; call the
+        // route once (the edited payload is not sent before this check).
+      } else {
+        return {
+          kind: 'answered',
+          result: failure(
+            'timeline/unavailable',
+            ensured?.status === 'unavailable'
+              ? ensured.message
+              : 'The remote agent does not offer Timeline edits (its host composes no writable Timeline); update the remote agent or enable Timeline on that host.',
+            { reason: ensured === undefined ? 'capability' : ensured.status === 'not-managed' ? 'not-managed' : ensured.reason },
+          ),
+        }
       }
     }
     const client = hosts.agentFor(mirror.hostId)
     result = await client.timelineEdit(forwarded, signal)
+    if (result.ok === false && result.error.code === 'timeline/unavailable') {
+      const ensured = await hosts.ensureTimeline?.(mirror.hostId)
+      if (ensured?.status === 'ready') {
+        // One retry only. The remote saw no edit on the refused first attempt.
+        result = await client.timelineEdit(forwarded, signal)
+      } else if (ensured !== undefined) {
+        return {
+          kind: 'answered',
+          result: failure(
+            'timeline/unavailable',
+            ensured.status === 'unavailable' || ensured.status === 'manually-disabled' ? ensured.message : result.error.message,
+            {
+              reason: ensured.status === 'manually-disabled' ? 'manually-disabled'
+                : ensured.status === 'not-managed' ? 'not-managed'
+                  : ensured.reason,
+              ...ensured.status === 'manually-disabled' ? { site: ensured.site } : {},
+            },
+          ),
+        }
+      }
+    }
   } catch (error: unknown) {
     return { kind: 'answered', result: normalizeTimelineFailure(error) }
   }

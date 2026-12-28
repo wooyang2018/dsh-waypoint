@@ -34,6 +34,7 @@ import {
   negotiateProtocol,
   parseCursorQuery,
   parseProtocolHeader,
+  isManagedBundleEnsureRequest,
   type ApiFailure,
   type ApiSuccess,
   type RemoteTerminalInputWindow,
@@ -86,6 +87,7 @@ import { parseBearer, tokensEqual } from './auth.ts'
 import { entry, type RouteHandlers } from './handler-table.ts'
 import { asForgePanelRequest, type NativeForgeBridge } from './forge.ts'
 import type { ForgePanelRequest } from '@dsh-waypoint/protocol'
+import type { ManagedBundleEnsureRequest } from '@dsh-waypoint/protocol'
 import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
@@ -392,9 +394,13 @@ const AGENT_HANDLERS = {
         service.terminals.retain(sessionId, route.terminalId, signal))
     },
   }),
-  'forge-ensure': entry('forge-ensure', {
-    POST: async (_route, _body, { service, res }) => {
-      sendJson(res, await service.forge.ensureBundle())
+  'bundles-ensure': entry('bundles-ensure', {
+    POST: async (_route, body, { service, res }) => {
+      if (!isManagedBundleEnsureRequest(body)) {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be { bundle } for a managed bundle key' })
+      }
+      const request: ManagedBundleEnsureRequest = body
+      sendJson(res, await service.bundles.ensure(request.bundle))
     },
   }),
   'forge-panel-call': entry('forge-panel-call', {
