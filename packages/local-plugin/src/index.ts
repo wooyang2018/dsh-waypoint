@@ -115,6 +115,16 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     'dsh-waypoint: tunnel and mirror lifecycle',
   )
 
+  // Install mirror ownership before the first host-store or connection await,
+  // then bring each service up in dependency order: the mirror loads its
+  // workspace bindings and subscribes before hosts can connect, hosts then load
+  // the registry and start auto-connect, terminals load their owned records, and
+  // the first sync reconciles whatever is already connected.
+  await mirrors.start()
+  await service.start()
+  await terminals.start()
+  await mirrors.sync()
+
   // Every Host adapter is selected and installed from the single Surface
   // Manifest through one generic executor. The executor owns service
   // injection, stock-contract checks, lifecycle and restore; typed handlers
