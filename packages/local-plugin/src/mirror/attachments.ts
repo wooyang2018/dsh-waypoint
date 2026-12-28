@@ -19,7 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PromptContentPart, RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
-import { isOutdatedAgent, outdatedAgent } from '../remote/namespace-policy.ts'
+import { isOutdatedAgent, outdatedAgent } from '../remote/surface-manifest.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import type { RemoteHostsService } from '../service.ts'

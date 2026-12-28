@@ -78,7 +78,7 @@ export const LITERAL_SITES = [
     patterns: [/WP_PROVISION_DSH \?\? '([^']+)'/u],
   },
   {
-    file: join('packages', 'local-plugin', 'src', 'remote', 'namespace-policy.ts'),
+    file: join('packages', 'local-plugin', 'src', 'remote', 'surface-manifest.ts'),
     what: 'the prose pin above `HOST_REMOTE_NAMESPACES`',
     patterns: [/namespaces a DSH `([^`]+)` host exposes/u],
   },

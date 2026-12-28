@@ -28,7 +28,7 @@ import {
   policyFor,
   type MirroredPolicy,
   type RefusedEndpoint,
-} from './namespace-policy.ts'
+} from './surface-manifest.ts'
 
 /** The minimal mirror lookup this guard needs to tell a mirror from a local target. */
 export interface SurfaceEnforcementMirrors {

@@ -274,7 +274,7 @@ describe('sessionReferenceResolver candidates for a mirrored Session', () => {
   })
 
   it('keeps the namespace policy as delegate (the mirrored branch is the instance adapter)', async () => {
-    const { policyFor } = await import('../../src/remote/namespace-policy.ts')
+    const { policyFor } = await import('../../src/remote/surface-manifest.ts')
     assert.equal(policyFor('sessionReferenceResolver'), 'delegate')
     assert.equal(policyFor('sessionReferenceResolver', 'candidates'), 'delegate')
   })

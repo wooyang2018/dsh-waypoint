@@ -82,7 +82,7 @@ import {
   MAX_FORWARDED_FILE_MB,
   assertForwardedPromptBudget,
 } from '../limits.ts'
-import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { outdatedAgent } from '../remote/surface-manifest.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { mirrorPlacement } from './subagent-identity.ts'
 import { classifyDirectory, relativeBelowAnchor, remoteRootContains } from './anchor-path.ts'

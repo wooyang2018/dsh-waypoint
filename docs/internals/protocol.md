@@ -587,7 +587,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - **队列是那条例外。** 另外四项都是「转发一次写、重放它追加的事件」；队列不行，因为它当前的状态里有一部分还没有事件可以重放。所以除 `GET /pending` 外，snapshot 还可在 `includePending=1` 时把这次远端读取合并进同一轮询；`pending` 缺省表示未请求或读取失败，不表示空队列（空队列是显式的空数组）。它有三条纪律：合并读取失败只省略字段，独立读取失败只记 debug，都不影响跟随（新鲜度可以丢，追赶不能停）；写永远不本地落（一个只在本地成功的编辑，正是它要消除的分叉）；本地的每次读取代次保证迟到的旧响应不能覆盖新答复。
 - **打不开的 job 流要大声失败。** 第一帧在 SSE 头写出之前就被拉取，所以"这台主机没有 job controller"或"没有这个 job"是 JSON 失败；一条打开了又没发帧就关掉的 SSE 会读成"job 已结束"。
 - **job id 是外来的。** `jobId` 指名远端 registry 里的一个 job，由被转发的名单本身携带。kill 一个**不**转发：任务控制需要一条拥有 id 映射的路由，而一个错的 id 可能停掉无关的进程。
-- **未分类的命名空间会被宣告。** 本地插件读自己的 `typert` registry，把自己分类表没覆盖的命名空间记进日志，于是一次长出新的 Remote 表面的 DSH 升级在启动时可见，而不是静默默认成本地。分类本身在 `packages/local-plugin/src/remote/namespace-policy.ts`。
+- **未分类的命名空间会被宣告。** 本地插件读自己的 `typert` registry，把自己分类表没覆盖的命名空间记进日志，于是一次长出新的 Remote 表面的 DSH 升级在启动时可见，而不是静默默认成本地。分类本身在 `packages/local-plugin/src/remote/surface-manifest.ts`。
 
 ## 15. 工作区注册由拥有者写
 

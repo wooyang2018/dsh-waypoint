@@ -45,9 +45,9 @@
 
 第三条是这一整套分类存在的理由。它特别难发现，因为没有错误、没有警告、也没有"待同步"标记——一次成功的本地写入，UI 立刻反映，用户以为事情做完了。它在几天后某次重建时才消失。
 
-`packages/local-plugin/src/remote/namespace-policy.ts` 把这套分类**写成数据**：每个 Remote 命名空间一条，外加每个与其命名空间默认策略不同的操作一条。各 `remote/` 适配器是已分类路由的执行侧；`packages/local-plugin/src/remote/surface-enforcement.ts` 的 `installSurfaceEnforcement` 是未接管与失效态的兜底。它读取活着的 Typert 描述符的 `service`、`implementation` 与参数元数据：对 `forward`/`refuse` 端点和可证明寻址的未分类操作，只在目标会话属于镜像或无法排除镜像时 fail-closed；已证明的本地目标照常走原方法，`delegate` 与 `local-view` 不拦截。`replaceMethods` 为识别适配器认领维护认领记录，适配器正常接管时 guard 透明，适配器失效或卸载后 guard 重新生效；服务和描述符晚到、替换或卸载时按 Cordis 通知与 Typert 订阅重扫。全新命名空间仍由启动告警点名，而未分类的 Agent/会话寻址操作即使策略表未登记也会在该命名空间仍安全可判定的镜像调用上具名拒绝。
+`packages/local-plugin/src/remote/surface-manifest.ts` 把这套分类**写成数据**：每个 Remote 命名空间一条，外加每个与其命名空间默认策略不同的操作一条。各 `remote/` 适配器是已分类路由的执行侧；`packages/local-plugin/src/remote/surface-enforcement.ts` 的 `installSurfaceEnforcement` 是未接管与失效态的兜底。它读取活着的 Typert 描述符的 `service`、`implementation` 与参数元数据：对 `forward`/`refuse` 端点和可证明寻址的未分类操作，只在目标会话属于镜像或无法排除镜像时 fail-closed；已证明的本地目标照常走原方法，`delegate` 与 `local-view` 不拦截。`replaceMethods` 为识别适配器认领维护认领记录，适配器正常接管时 guard 透明，适配器失效或卸载后 guard 重新生效；服务和描述符晚到、替换或卸载时按 Cordis 通知与 Typert 订阅重扫。全新命名空间仍由启动告警点名，而未分类的 Agent/会话寻址操作即使策略表未登记也会在该命名空间仍安全可判定的镜像调用上具名拒绝。
 
-策略词只有四个（`MirroredPolicy`，`packages/local-plugin/src/remote/namespace-policy.ts`）：
+策略词只有四个（`MirroredPolicy`，`packages/local-plugin/src/remote/surface-manifest.ts`）：
 
 | 策略 | 含义 |
 |---|---|
@@ -63,13 +63,13 @@
 
 ### 运行时的告警与强制兜底
 
-分类的运行期告警由 `reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts`）负责：它读本机活着的 `typert` 注册表，保留接收者是 Agent 的描述符，并点名任何表里没见过的命名空间——于是一个后续版本里出现的、以 Agent 为接收者的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/namespace-policy.ts`）点名的是一**个操作**，它出现在表确实覆盖的命名空间里——同一层遗漏的下一层。
+分类的运行期告警由 `reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts`）负责：它读本机活着的 `typert` 注册表，对 Agent、Session/请求 id 与直接寻址的所有描述符，点名任何清单里没见过的命名空间——于是后续版本里出现的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/surface-manifest.ts`）点名的是一**个操作**，它出现在清单已覆盖的命名空间里——同一层遗漏的下一层。
 
-强制兜底由 `installSurfaceEnforcement`（`packages/local-plugin/src/remote/surface-enforcement.ts`）执行，安装于 `packages/local-plugin/src/index.ts` 的 `apply()`。它不猜服务键：`job` 解析到 `jobController`、`session` 解析到 `sessionController`、`toolResults` 解析到 `sessionToolResults`，`implementation` 别名优先于线上 `method`。它从描述符参数（lookup、参数名、JSON Schema 的身份字段）与调用实参提取目标，再问镜像注册表；`mirrors.mirrorFor` 未命中的本地目标以及已由适配器认领的槽位都透明委托。对 `forward` 失效调用与未分类端点使用 `mirror/unsupported` 具名失败（未分类带 `error.mirrorUnclassifiedOperation`）；声明拒绝走 `MIRRORED_REFUSALS`/`mirrorRefusal`；空流端点在镜像目标上返回结束的迭代器而不是抛错。描述符订阅及 `internal/service` 事件触发补扫；`replaceMethods` 的认领通知让 guard 只在没有适配器接管且槽位仍由 guard 持有时判定。
+强制兜底由 `installSurfaceEnforcement`（`packages/local-plugin/src/remote/surface-enforcement.ts`）执行，经 `surface-manifest.ts` 的 `host/surface-enforcement` 行由 `surface-executor.ts` 安装。它不猜服务键：`job` 解析到 `jobController`、`session` 解析到 `sessionController`、`toolResults` 解析到 `sessionToolResults`，`implementation` 别名优先于线上 `method`。它从描述符参数（lookup、参数名、JSON Schema 的身份字段）与调用实参提取目标，再问镜像注册表；`mirrors.mirrorFor` 未命中的本地目标以及已由适配器认领的槽位都透明委托。对 `forward` 失效调用与未分类端点使用 `mirror/unsupported` 具名失败（未分类带 `error.mirrorUnclassifiedOperation`）；声明拒绝走 `MIRRORED_REFUSALS`/`mirrorRefusal`；空流端点在镜像目标上返回结束的迭代器而不是抛错。描述符订阅及 `internal/service` 事件触发补扫；`replaceMethods` 的认领通知让 guard 只在没有适配器接管且槽位仍由 guard 持有时判定。
 
 ### 统一 Surface Manifest
 
-镜像会话触碰的不止 Typert Gateway：本机 HTTP 路由、Session 投影、可选 Forge 控制器的面板方法、受管可选套件，以及进程内的标题/时间线写入边界都在分类之外。`packages/local-plugin/src/remote/surface-manifest.ts` 的 `buildSurfaceManifest` 把这些表面汇成一份可查询的行表（`surface`：`gateway`/`http`/`projection`/`forge`/`managed-bundle`/`write-boundary`；每行有 `policy` 与实现它的 `handler`）：Gateway 行由 `MIRRORED_NAMESPACE_POLICY`、`MIRRORED_METHOD_POLICY` 展开，HTTP 行来自 `ENTRY_HTTP_POLICY`，投影行来自 `MIRRORED_PROJECTION_POLICY`，Forge 行来自 `FORGE_PANEL_METHODS`，受管套件行来自 `MANAGED_REMOTE_BUNDLES`，写入边界来自标题服务/标题写入/时间线守卫的必选清单。`manifestGaps` 报告缺行或无 handler 的行，`index.ts` 在启动时告警；`surface-manifest.test.ts` 把这六类与权威表逐项对账，并枚举安装树中所有真实生成描述符（Agent、Session、直接寻址）验证每个命名空间与操作都被分类。
+镜像会话触碰的不止 Typert Gateway：本机 HTTP 路由、Session 投影、可选 Forge 控制器的面板方法、受管可选套件，以及进程内的标题/时间线写入边界都在分类之外。`packages/local-plugin/src/remote/surface-manifest.ts` 现在是分类与注册的唯一来源：Gateway 策略（`MIRRORED_NAMESPACE_POLICY`、`MIRRORED_METHOD_POLICY`、`MIRRORED_REFUSALS`、`ENDED_STREAM_ENDPOINTS`）、本机 HTTP 入口策略（`ENTRY_HTTP_POLICY` 与路径常量）和投影策略（`MIRRORED_PROJECTION_POLICY` 与 owner/kind）都住在该文件，不再有 `namespace-policy.ts`/`projections-policy.ts` 双表。`buildSurfaceManifest` 汇成一份可查询的行表（`surface`：`gateway`/`http`/`projection`/`forge`/`managed-bundle`/`write-boundary`/`host-service`；每行有 `policy`、说明原因或归属的 `reason`/`handler`）。Forge 行来自协议表 `FORGE_PANEL_METHODS`，受管套件行来自 `MANAGED_REMOTE_BUNDLES`，写入边界来自标题服务/标题写入/时间线守卫的必选清单。可执行 Host 适配器行的 `install` 规格（服务、契约方法/签名、告警、路由状态、effect 标签）由 `packages/local-plugin/src/remote/surface-executor.ts` 的 `installSurfaceExecutor` 统一安装；`SURFACE_HANDLERS` 里只放领域翻译实现，`index.ts` 只调用一次执行器。`manifestGaps` 报告缺行或无 handler 的行，启动时告警；`surface-manifest.test.ts` 对账各表并枚举安装树中所有真实生成描述符（Agent、Session、直接寻址）验证每个命名空间与操作都被分类。
 
 **非 Gateway 边界的失败方向。** `installHttpGuard`（`packages/local-plugin/src/remote/http-guard.ts`）对受守路由先认证：`connection` 缺失、`admit` 抛错或认证子服务注入不可用都返回 503，被拒/非 owner 返回其 401/403，**不再**落回原装下载、编辑或打开处理器；只有认证为本地 owner 且解析出确定本地目标（本地 Session、草稿、本机路径）才 `next()` 并重放 body。畸形 URL/JSON/缺失 `sessionId` 直接给出明确 HTTP 或 RPC 400，不再交原装验证。投影方面，`host-process-only`（`plan`、`permissions`、`timeline`）在远端读取失败、旧 agent 或超时时从镜像结果中**剥离**而不是返回本地 fold，未知投影键同样剥离；`durable-replay` 与 `local-view` 仍由本地权威。Forge 面板的原生控制器缺某方法时不再 `continue` 跳过：镜像调用照常转发给远端 Host，本地调用按原装缺失方法一样抛 `TypeError`。
 

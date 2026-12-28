@@ -16,7 +16,7 @@ import {
   remoteNamespaceInventory,
   unclassifiedNamespaces,
   uncoveredEndpoints,
-} from '../../src/remote/namespace-policy.ts'
+} from '../../src/remote/surface-manifest.ts'
 import { reportUnclassifiedNamespaces } from '../../src/remote/namespaces.ts'
 import { REQUIRED_SUBAGENT_METHODS } from '../../src/remote/patch-contract.ts'
 import { LocalError } from '../../src/errors.ts'

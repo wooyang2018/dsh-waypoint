@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { policyFor } from '../../src/remote/namespace-policy.ts'
+import { policyFor } from '../../src/remote/surface-manifest.ts'
 import { mirroredNamespaceFixture } from '../support/mirrored-namespace-fixture.ts'
 
 /**

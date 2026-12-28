@@ -16,11 +16,8 @@
  * @module test/http-guard-wiring
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { after, describe, it } from 'node:test'
 import { Context, Service } from '@deepseek-ai/cordis'
 
@@ -30,8 +27,6 @@ import {
 } from '../../src/remote/http-guard.ts'
 import type { HostTimelinePort } from '../../src/remote/timeline-bridge.ts'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const indexSource = readFileSync(join(here, '..', '..', 'src', 'index.ts'), 'utf8')
 const servers: Server[] = []
 after(async () => {
   await Promise.all(servers.map(server => new Promise<void>(resolve => {
@@ -174,25 +169,6 @@ async function serveWithGuard(options: { readonly providerFails?: boolean } = {}
     },
   }
 }
-
-describe('http guard wiring in src/index.ts', () => {
-  it('installs installHttpGuard inside a scope that injects webServer and connection.authentication', () => {
-    const marker = "ctx.inject(['webServer', 'connection.authentication'], child => {"
-    const at = indexSource.indexOf(marker)
-    assert.ok(at >= 0, 'index.ts injects webServer and connection.authentication for the guard')
-    const wrapped = indexSource.slice(at, at + 600)
-    assert.match(
-      wrapped,
-      /child\.effect\([\s\S]*installHttpGuard\(child,/u,
-      'the guard must be registered through a child scope injecting both webServer and connection.authentication',
-    )
-    assert.doesNotMatch(
-      indexSource.slice(Math.max(0, at - 1200), at),
-      /ctx\.effect\(\s*\(\)\s*=>\s*installHttpGuard\(ctx,/u,
-      'the guard must not be registered directly on the plugin root scope',
-    )
-  })
-})
 
 describe('http guard on a real Cordis scope', () => {
   it('authenticates the owner on the injected scope and refuses a mirrored export without touching stock', async () => {

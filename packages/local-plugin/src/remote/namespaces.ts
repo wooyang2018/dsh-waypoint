@@ -4,7 +4,7 @@
  * Every service in this Host that is addressed by an `Agent` accepts the mirror's
  * façade: it is registered in the local `agents` registry, which is precisely why
  * the conversation renders. The service then reads and writes *this* machine's
- * state on behalf of a Session that runs somewhere else. `namespace-policy.ts`
+ * state on behalf of a Session that runs somewhere else. `surface-manifest.ts`
  * holds the classification; this module is the enforcement.
  *
  * Three shapes of adapter appear here, and each is installed the same way every
@@ -36,7 +36,7 @@ import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRou
 import type { ForwardOutcome } from '../mirror/types.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
-import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
+import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './surface-manifest.ts'
 import {
   checkPatchContract,
   checkReplacementShape,
@@ -1484,7 +1484,7 @@ function pathOwnerOf(mirrors: PathAttributionPort, path: string): string | undef
  * table misses.
  *
  * The table is data precisely so a new namespace is a decision; this is the runtime
- * half of that, and `namespace-policy.test.ts` is the other. It warns instead of
+ * half of that, and `surface-manifest.test.ts` is the other. It warns instead of
  * throwing at startup: an unclassified namespace is a release drift that needs a
  * policy decision, not a reason to refuse boot. At call time the descriptor-driven
  * `installSurfaceEnforcement` refuses addressable mirror operations in that

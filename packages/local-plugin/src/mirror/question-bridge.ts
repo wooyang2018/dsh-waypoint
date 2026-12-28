@@ -23,7 +23,7 @@ import { QuestionWaits } from './question-waits.ts'
 import type { MirrorRecord, MirrorRuntime, QuestionWait } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
-import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { outdatedAgent } from '../remote/surface-manifest.ts'
 
 /** What the bridge reads from the mirror, as closures because it holds no state. */
 export interface QuestionBridgeDeps {

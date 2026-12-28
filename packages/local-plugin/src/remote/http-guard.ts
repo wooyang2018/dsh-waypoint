@@ -54,62 +54,8 @@ import { forwardTimelineEdit } from './timeline-bridge.ts'
 import type { MirrorPathSource } from '../mirror/path-owner.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
-
-/** Absolute pathname of rc5's generic Connection RPC Timeline edit endpoint. */
-export const TIMELINE_EDIT_PATH = '/timeline/edit'
-/** Absolute pathname of rc5's native open-in-app launcher endpoint. */
-export const OPEN_IN_APP_OPEN_PATH = '/open-in-app/open'
-/** Absolute pathname of rc5's Session Markdown transcript export (Copy as Markdown), a GET/HEAD exact Fetch route on `/api`. */
-export const SESSION_MARKDOWN_PATH = '/api/session.markdown'
-/** Absolute pathname of rc5's Session-log ZIP download, another GET/HEAD exact Fetch route on /api. */
-export const SESSION_EXPORT_PATH = '/api/session.export'
-
-/**
- * Minimal entry policy table for the HTTP routes this guard owns.
- *
- * It is data so the final policy document can be assembled from one place:
- * every entry names the exact method and path the guard matches, who may reach
- * the decision, and whether a mirrored operation is forwarded to the owning host
- * or refused locally. Routes absent from this table never enter the mirror
- * decision and fall through to the stock WebServer dispatch.
- */
-export const ENTRY_HTTP_POLICY = [
-  {
-    method: 'POST',
-    path: TIMELINE_EDIT_PATH,
-    audience: 'owner',
-    disposition: 'forward',
-    target: 'remote Timeline storage through the remote agent timelineEdit route',
-    note: 'Only the envelope endpoint `/timeline/edit` is matched. The route requires an authenticated local owner: unavailable or failing authentication is a 503, a refusal is its 401/403 and never falls through. Once admitted, a materialised mirrored Session is forwarded with its remote Session id; a draft is refused and nothing is written to the local mirror. A proven local Session reaches the local Timeline route with its body replayed; malformed payloads answer a named RPC failure and never reach stock.',
-  },
-  {
-    method: 'POST',
-    path: OPEN_IN_APP_OPEN_PATH,
-    audience: 'owner',
-    disposition: 'mirror-refuse',
-    target: 'local desktop launcher for local paths; refused for mirrored paths',
-    note: 'Only an authenticated local owner reaches this decision; unavailable/refused authentication answers 401/403/503 without stock. A path inside a mirrored workspace (anchor, claimed remote root or minted remote path) is refused with a remote-host message. A valid local path falls through to the stock launcher with its body replayed; a malformed body answers a 400 directly.',
-  },
-  {
-    method: 'GET/HEAD',
-    path: SESSION_EXPORT_PATH,
-    audience: 'owner',
-    disposition: 'mirror-refuse',
-    target: 'local Session-log ZIP read; refused for materialised mirrors',
-    note: 'The exact Fetch route is registered under the /api prefix route like the Markdown copy, so it still passes through webserver/request first. The guard requires the authenticated owner first; unavailable/refused authentication answers 401/403/503 without stock. A materialised mirror (query sessionId with a non-empty remote id) is refused with the remote-host message; deleting locally the ZIP that would name a shadow log the remote owns. Local Sessions, drafts and unknown ids fall through untouched; a missing or invalid sessionId is a 400.',
-  },
-  {
-    method: 'GET/HEAD',
-    path: SESSION_MARKDOWN_PATH,
-    audience: 'owner',
-    disposition: 'mirror-refuse',
-    target: 'local Session transcript read for Copy as Markdown; refused for materialised mirrors',
-    note: 'The exact Fetch route is served under the `/api` prefix route, so it still passes through `webserver/request` first. The guard requires the authenticated owner first; unavailable/refused authentication answers 401/403/503 without stock. A materialised mirror (query `sessionId` with a non-empty remote id) is refused with a remote-host message; local Sessions, drafts and unknown ids fall through untouched; a missing or invalid sessionId is a 400.',
-  },
-] as const
-
-/** One entry of {@link ENTRY_HTTP_POLICY}. */
-export type EntryHttpPolicy = (typeof ENTRY_HTTP_POLICY)[number]
+import { ENTRY_HTTP_POLICY, OPEN_IN_APP_OPEN_PATH, SESSION_EXPORT_PATH, SESSION_MARKDOWN_PATH, TIMELINE_EDIT_PATH, type EntryHttpPolicy } from './surface-manifest.ts'
+export { ENTRY_HTTP_POLICY, OPEN_IN_APP_OPEN_PATH, SESSION_EXPORT_PATH, SESSION_MARKDOWN_PATH, TIMELINE_EDIT_PATH, type EntryHttpPolicy }
 
 /** Cap for the `/timeline/edit` request body, matching Connection's default RPC body cap. */
 const MAX_TIMELINE_BODY_BYTES = 300 * 1024 * 1024

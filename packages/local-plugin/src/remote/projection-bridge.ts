@@ -8,7 +8,7 @@
  * `follow` opening snapshot, and the unary `session.projections` read. A
  * mirrored Session's local `sessionProjections` registry only folds the replayed
  * local log; some keys (`plan`, `permissions`, `timeline` — see
- * `projections-policy.ts`) are owned by the process that runs the conversation
+ * `surface-manifest.ts`) are owned by the process that runs the conversation
  * or are mounted only inside its Agent preset. This bridge reads those keys from
  * the remote agent's `sessionProjections` route and overlays them on every local
  * export face while leaving every other key, and every non-mirror Session,
@@ -39,7 +39,7 @@
 import type { RemoteAgentClient } from '@dsh-waypoint/protocol'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
-import { mirroredProjectionKind, overlayKeys } from './projections-policy.ts'
+import { mirroredProjectionKind, overlayKeys } from './surface-manifest.ts'
 
 /** The host-registry slice used for remote projection reads. */
 export interface HostProjectionPort {

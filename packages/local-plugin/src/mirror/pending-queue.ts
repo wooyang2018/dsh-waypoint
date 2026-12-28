@@ -19,7 +19,7 @@
 
 import type { RemoteQueueMutationRequest, RemoteSessionPending } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { outdatedAgent } from '../remote/surface-manifest.ts'
 
 /** What the bridge needs from the mirror, as closures: it owns no state. */
 export interface PendingQueueDeps {

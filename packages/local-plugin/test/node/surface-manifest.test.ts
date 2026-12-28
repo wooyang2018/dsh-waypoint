@@ -18,7 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, it } from 'node:test'
 import { MANAGED_REMOTE_BUNDLES, FORGE_PANEL_METHODS } from '@dsh-waypoint/protocol'
 
-import { buildSurfaceManifest, manifestGaps, manifestGatewayRow, surfaceManifestCoverage, type SurfaceManifestRow } from '../../src/remote/surface-manifest.ts'
+import { ENTRY_HTTP_POLICY, buildSurfaceManifest, manifestGaps, manifestGatewayRow, surfaceManifestCoverage, type SurfaceManifestRow } from '../../src/remote/surface-manifest.ts'
+import { SURFACE_HANDLERS } from '../../src/remote/surface-executor.ts'
 import {
   MIRRORED_METHOD_POLICY,
   MIRRORED_NAMESPACE_POLICY,
@@ -29,9 +30,8 @@ import {
   unclassifiedNamespaces,
   uncoveredEndpoints,
   type LiveRemoteDescriptor,
-} from '../../src/remote/namespace-policy.ts'
-import { ENTRY_HTTP_POLICY } from '../../src/remote/http-guard.ts'
-import { MIRRORED_PROJECTION_POLICY } from '../../src/remote/projections-policy.ts'
+} from '../../src/remote/surface-manifest.ts'
+import { MIRRORED_PROJECTION_POLICY } from '../../src/remote/surface-manifest.ts'
 import { REQUIRED_TITLE_SERVICE_METHODS } from '../../src/remote/title-service-guard.ts'
 import { LOCAL_TITLE_WRITE_TYPES } from '../../src/mirror/title-write-guard.ts'
 
@@ -66,6 +66,20 @@ describe('unified Surface Manifest', () => {
     assert.equal(manifestGatewayRow('forgePanel', 'follow')?.policy, 'forward')
     assert.equal(manifestGatewayRow('forgePanel', 'hostReadiness')?.policy, 'delegate')
     assert.equal(manifestGatewayRow('unknownNamespace', 'op'), undefined)
+    for (const row of rows.filter(item => item.surface === 'gateway')) {
+      assert.ok((row.reason ?? '').trim() !== '', `${row.id} states why its policy is right`)
+      if (row.policy === 'delegate' || row.policy === 'local-view') {
+        assert.notEqual(row.reason, 'The local Host answer is already correct for a mirror.', `${row.id} delegates for a specific written reason`)
+        assert.ok(
+          Object.hasOwn(SURFACE_HANDLERS, row.handler) || ['local-fold', 'local-view', 'local-host', 'local-façade'].includes(row.handler),
+          `${row.id} names a registered or explicit local handler`,
+        )
+      } else if (row.policy === 'forward' || row.policy === 'refuse') {
+        assert.ok(Object.hasOwn(SURFACE_HANDLERS, row.handler), `${row.id} names a registered forward/refuse handler (got ${row.handler})`)
+      }
+    }
+    assert.equal(manifestGatewayRow('toolResults', 'watch')?.stream, 'ended-on-refuse')
+    assert.equal(manifestGatewayRow('goals', 'create')?.stream, 'normal')
   })
 
   it('covers every HTTP route owned by the request guard', () => {
@@ -124,6 +138,39 @@ describe('unified Surface Manifest', () => {
     }
     assert.equal(boundary.has('write-boundary/timeline.available'), true)
     assert.equal(boundary.has('write-boundary/tools/pre-execute'), true)
+  })
+
+  it('drives every executable Host adapter from a manifest install row through the typed handler registry', () => {
+    const hostRows = rows.filter(row => row.surface === 'host-service')
+    const installRows = rows.filter(row => row.install !== undefined)
+    assert.ok(hostRows.length > 0)
+    assert.equal(hostRows.length, installRows.length, 'every host-service row is executable')
+    for (const row of installRows) {
+      assert.equal(row.surface, 'host-service')
+      assert.ok(Object.hasOwn(SURFACE_HANDLERS, row.handler), `${row.id} names a registered handler`)
+      assert.ok(Array.isArray(row.install?.services), `${row.id} declares its injected services`)
+      assert.ok(row.install?.label.trim() !== '', `${row.id} declares its effect label`)
+    }
+    const handlerIds = new Set(rows.filter(row => row.install !== undefined).map(row => row.handler))
+    assert.equal(handlerIds.size, SURFACE_HANDLERS === undefined ? 0 : Object.keys(SURFACE_HANDLERS).length, 'no declared handler is left uninstalled by the manifest')
+    assert.equal(rows.some(row => row.surface === 'http' && row.install !== undefined), false)
+    assert.equal(surfaceManifestCoverage(rows)['host-service'], hostRows.length)
+  })
+
+  it('keeps index.ts and the source tree free of scattered installer tables and deleted policy modules', () => {
+    const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+    const index = readFileSync(join(repoRoot, 'packages/local-plugin/src/index.ts'), 'utf8')
+    assert.match(index, /installSurfaceExecutor\(ctx, runtime\)/u, 'index.ts installs only through the executor')
+    assert.doesNotMatch(index, /ctx\.inject\(|installChecked|installMirrored|installRemote/u, 'no scattered adapter installs remain in index.ts')
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const path = join(dir, entry.name)
+      return entry.isDirectory() ? walk(path) : entry.name.endsWith('.ts') ? [path] : []
+    })
+    for (const file of walk(join(repoRoot, 'packages/local-plugin/src'))) {
+      const source = readFileSync(file, 'utf8')
+      assert.doesNotMatch(source, /from\s+['"][^'"]*\/namespace-policy\.ts['"]/u, `${file} does not import the deleted namespace-policy table`)
+      assert.doesNotMatch(source, /from\s+['"][^'"]*\/projections-policy\.ts['"]/u, `${file} does not import the deleted projections-policy table`)
+    }
   })
 })
 

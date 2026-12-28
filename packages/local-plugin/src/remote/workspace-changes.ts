@@ -38,7 +38,7 @@ import type { RemoteChangeTarget } from '../mirror/types.ts'
 import type { ForwardingPort } from '../mirror/contracts.ts'
 import { installReplacements } from './install.ts'
 import { REQUIRED_WORKSPACE_CHANGES_METHODS, WORKSPACE_CHANGES_SIGNATURES } from './patch-contract.ts'
-import { outdatedAgent } from './namespace-policy.ts'
+import { outdatedAgent } from './surface-manifest.ts'
 
 /** Cached summaries; one entry per `(localSessionId, turn)`. */
 interface CacheEntry {

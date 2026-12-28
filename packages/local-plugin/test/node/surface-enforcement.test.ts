@@ -15,7 +15,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 
 import { LocalError } from '../../src/errors.ts'
 import { replaceMethods } from '../../src/remote/install.ts'
-import { MIRRORED_REFUSALS } from '../../src/remote/namespace-policy.ts'
+import { MIRRORED_REFUSALS } from '../../src/remote/surface-manifest.ts'
 import {
   installSurfaceEnforcement,
   type SurfaceDescriptor,

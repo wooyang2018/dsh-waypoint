@@ -48,7 +48,7 @@ import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
-import { outdatedAgent } from './namespace-policy.ts'
+import { outdatedAgent } from './surface-manifest.ts'
 
 /**
  * Commands that must not run for a materialized mirror: they act on the Session

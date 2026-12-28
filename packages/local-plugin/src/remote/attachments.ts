@@ -45,7 +45,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { MAX_ATTACHMENT_READ_BYTES, RemoteProtocolError } from '@dsh-waypoint/protocol'
 import { resolveDshHome } from '../config.ts'
 import { LocalError } from '../errors.ts'
-import { outdatedAgent } from './namespace-policy.ts'
+import { outdatedAgent } from './surface-manifest.ts'
 import type { RemoteHostsService } from '../service.ts'
 
 /** `sha256:<64 lowercase hex>`, the only id shape a durable reference carries. */

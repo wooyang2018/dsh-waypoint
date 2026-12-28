@@ -30,7 +30,7 @@ import {
   isOverlayKey,
   mirroredProjectionKind,
   overlayKeys,
-} from '../../src/remote/projections-policy.ts'
+} from '../../src/remote/surface-manifest.ts'
 
 const HOST_ID = 'host-1'
 const LOCAL_MIRROR = 'session-local-mirror'

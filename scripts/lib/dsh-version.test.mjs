@@ -20,7 +20,7 @@ function tree(version) {
     'packages/local-plugin/src/remote/provisioner.ts': `const FALLBACK_REMOTE_DSH_VERSION = '${version}'\n`,
     'scripts/dev/capture-stock-shapes.mjs': `const DEFAULT_VERSION = '${version}'\n`,
     'scripts/dev/provision-host-agent.mjs': `dshVersion: process.env.WP_PROVISION_DSH ?? '${version}',\n`,
-    'packages/local-plugin/src/remote/namespace-policy.ts':
+    'packages/local-plugin/src/remote/surface-manifest.ts':
       ` * The Agent-addressed Remote namespaces a DSH \`${version}\` host exposes.\n`,
     'README.md': `| [DSH](https://github.com/deepseek-ai/deepseek-harness) | `
       + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}) (tested) |\n`,
