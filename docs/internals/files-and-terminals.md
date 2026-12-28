@@ -177,6 +177,13 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 **协议版本为 `PROTOCOL_VERSION = 2`，两端只接受修订版 2**；版本不一致在握手阶段就返回 `protocol/version-mismatch`。终端能力仍由 `terminal.native` 标明远端是否组合了所需的三项原生服务。Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收覆盖（§5）。
 
+
+### `/api/file` 的远端媒体读取
+
+rc5 的 `SessionMediaReferences` 用 `attachments.imageLimits.maxImageBytes`（默认 50 MiB）作为 `/api/file` 的字节上限，并只接受绝对路径（含 `v` 版本的 302 重定向）。本地 Host 的 [filesystem 适配器](../../packages/local-plugin/src/remote/fs.ts) 对该调用按自己的宿主归属规则解析：落在某个已镜像远端 workspace 根下的绝对路径由远端 `fileStat` / `readBytes` 取回，单次聚合上限 `MAX_ASSEMBLED_BYTES` 同样是 50 MiB；落在所有镜像根之外、且不属于本地锚点的远端绝对路径仍委托给本地 `ctx.fs`，结果与本地文件系统一致（不存在即 404），不会被误当成远端文件，也不会跨主机猜测。要在镜像会话里显示远端工作区之外的媒体，先把该目录注册为镜像 workspace。
+
+**已核实的事实**（`reports/rc5-verify.md`、`test-results/rc5-evidence/evidence.json`）：在一次性 rc5 Host 上，镜像 workspace 内的 18 B 文本返回 200 与完整字节，33 MiB 文件一次返回 200 与 34 603 008 字节，51 MiB 文件在 `file exceeds byte limit` 处返回 413；工作区外的远端绝对路径返回 404，符合本地回退语义。`/api/file` 的 `Content-Type`、版本重定向与缓存头由 rc5 原生路由决定，插件不复制。
+
 ## 5. 这一层怎么被验证
 
 一个适配器可以由单元测试证明「形状对」，而它要回答的是「远端那台机器真的答得出这些字节吗」。所以每一块表面都有一个比单测贵的层：

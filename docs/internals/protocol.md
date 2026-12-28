@@ -153,7 +153,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `terminal/error` | 500/429 | 原生终端控制器或控制通道失败；输入队列满时 agent 返回 429，由本地输入泵结束该 attachment |
 | `terminal/limit-reached` | 409 | 远端原生控制器拒绝分配（会话或 Agent 终端配额已满）；details 携带原生的 `{ "limit": N }` |
 | `session/projections-unavailable` | 409 | 远端 Host 读不了那次投影：profile 没有带 `projections` 方法的 `sessionController`，或读失败（消息是远端自己的句子，`details.sessionId` 与可选的 `details.reason` 带它自己的错误码）。远端根本没有该会话不是错误，回答是 `null` |
-| `session/references-unavailable` | 409 | 远端 Host 读不了那次会话引用候选：profile 没有组合带可调用 `remoteExportCandidates` 的 `sessionReferenceResolver`，或解析器在列出候选时抛错（消息是远端自己的句子，`details.sessionId` 是**远端**会话 id）。远端的冷会话或未知会话不是错误：路由不把它 resume，回答空候选列表 `{ "candidates": [] }` |
+| `session/references-unavailable` | 409 | 远端 Host 读不了那次会话引用候选：profile 没有组合带可调用 `remoteExportCandidates` 的 `sessionReferenceResolver`，或解析器在列出候选时抛错（消息是远端自己的句子，`details.sessionId` 是**远端**会话 id）。远端的冷会话不是错误：路由通过 `sessionController.resolveAgent` 按 rc5 原生打开会话的路径 resume 它后返回候选；未知会话仍回答空候选列表 `{ "candidates": [] }` |
 | `timeline/unavailable` | 409 | 远端 profile 没组合可写的 `timeline` 服务，或其服务没有可调用的 `edit` 方法。`POST /timeline/edit` 平时把它放在 `{ "ok": false, "error": … }` 的业务联合里以 HTTP 200 回答；这个协议码让本地调用方在发送前拒绝时也能叫出同一个条件 |
 | `timeline/request-failed` | 500 | 请求到了远端 Timeline storage，被它自己的 Zod 校验、持久化要求或领域规则拒绝；消息是 Timeline 自己的句子。业务联合会话外同名的码让本地调用方能命名这个条件 |
 | `timeline/forbidden` | 403 | Timeline 编辑需要调用方没有的 owner 权限；远端 `/timeline` RPC 通道对非 owner principal 回答它，bearer 鉴权的 agent 路由只在这个 storage 组合报告它时原样透传 |
