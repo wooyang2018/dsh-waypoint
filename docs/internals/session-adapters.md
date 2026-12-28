@@ -110,6 +110,7 @@
 | `actionCards` | delegate | 卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败，而不是写本地 |
 | `dynamicCordisRunner`、`pluginRecommendations` | delegate | 本机自身组合上的读与检查器动作，都不携带会话状态 |
 | `sessionReferenceResolver` | delegate | 整体委托；`remoteExportCandidates` 由 `installMirroredSessionReferences` 在实例上按镜像改写（§6、§9）。引擎的线上路由 `POST /session-reference-candidates` 经 `resolveReferenceAgent` 走 `sessionController.resolveAgent`（与原生打开会话相同的路径），冷会话会被 resume 后返回候选；未知会话仍返回空候选，能力 `session.references` |
+| `worktreeUi` | refuse | rc.1 把 worktree 生命周期从 `forgePanel` 移到这个 Session 寻址命名空间；镜像调用被具名拒绝，**未转发**给远端；本地 `worktrees` 安全网覆盖同一组方法（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)） |
 
 **表外的原生 Forge、preset 与引用解析器：** `forgePanel` 不在这张命名空间分类表里，而是由 `packages/local-plugin/src/remote/forge-controller.ts` 按 `FORGE_PANEL_METHODS` 逐方法接管：Session 作用域方法对镜像交给 `RemoteForgePanels` → 远端 agent `NativeForgeBridge` → 远端原生 `forgePanel`，非镜像原样交回原方法并保留调用时 `this`；全局或 URL 寻址方法不在表里、保留本地原生实现。`agentPresets/select` 对已实体化镜像转发给宿主（`installMirroredAgentPreset` → `forwardPreset`），草稿仍走原装实现。`sessionReferenceResolver` 整体 `delegate`，但 `remoteExportCandidates` 由 `installMirroredSessionReferences` 在实例上改写为转发给拥有该会话的宿主（`session.references`），本地会话走原装。
 
@@ -131,7 +132,7 @@
 
 `subagents.startActivation` **不是**线上端点，所以不在策略表里；它在服务实例上由 `installMirroredSubagentControl` 拦截（`REQUIRED_SUBAGENT_METHODS`，`remote/patch-contract.ts`）。被转发的子会话命令详见 §4 与 protocol 的写面保证。
 
-`worktrees` 的本地操作（`create`、`restore`、`enter`、`exit`）由 `remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 对镜像拒绝（`mirror/unsupported`），只作为误路由安全网；原生 Forge 的 worktree 操作由 Forge 面板路由到远端。
+`worktrees` 的本地操作由 `remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 对镜像拒绝（`mirror/unsupported`），只作为误路由安全网（方法清单以该文件的 `WORKTREE_METHODS` 为准，覆盖 rc.1 新增的 Session 寻址生命周期方法）。rc.1 的 worktree 生命周期在 Gateway 层归 `worktreeUi` 命名空间，当前策略是 `refuse`：镜像调用被具名拒绝，**未转发**给远端；回执映射与 `worktreeCleanup` 转发特例已随 rc.1 移除。
 
 `agentPresets/select` 是否被调用也取决于宿主暴露的运行时：`installMirroredAgentPreset` 只在 `agentPresets.select` 的形状匹配时安装，否则打 warn 并保留原装方法。
 
@@ -591,7 +592,7 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 | 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | 提问到达本地卡片需要审批/提问凭据环境，自动化层只到单元与桥的流测试 |
 | 路径打开与关联应用 | `mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件；`patch-contract-shape.test.ts` 的 `matches the pinned desktop-files service the path refusal patches`；`patch-contract-coverage.test.ts` 的 `desktopFiles (open, applications)` | 在 `desktopFiles.open`/`applications` 上，宿主路径与镜像锚点下路径被拒并点名主机、**不**调用原生打开/关联实现，本地路径与本地应用的透传不变，形状变化时整体不安装，卸载后恢复原方法 | 原生菜单/按钮点击与「本机没有窗口/应用被拉起」仍属人工验收步骤（[open-items.md](../contributing/open-items.md#人工验收需要一个人不写进代码)） |
 | 斜杠菜单与命令 | `remote-catalog.test.ts`、`mirror-command-refusals.test.ts`、`test-e2e/command-attachments.e2e.ts` 与真实浏览器的 `session-slash-menu` | 转发/委托、能力门、开关、草稿按预设寻址、拒绝传播、客户端 Download 拒绝与带附件命令过隧道 | 真实浏览器菜单出现只有远端才有的命令，是前三层不能替代的浏览器渲染证据 |
-| Forge 面板 | `remote/forge.ts` 与 `remote/forge-controller.ts` 的单元及桥测试（见 `packages/local-plugin/test/node/`）；真实远端仍取决于是否组合官方 Forge | 镜像的 Session 作用域方法交给远端原生控制器，非镜像保持 `this` 与原方法；原生拒绝保形，waypoint 故障用 `waypoint/forge-unavailable` | 取决于远端 DSH 是否组合官方 Forge 与 `worktrees`，缺少时不进入真实面板路径 |
+| Forge 面板 | `remote/forge.ts` 与 `remote/forge-controller.ts` 的单元及桥测试（见 `packages/local-plugin/test/node/`）；真实远端仍取决于是否组合官方 Forge | 镜像的 Session 作用域方法交给远端原生控制器，非镜像保持 `this` 与原方法；原生拒绝保形，waypoint 故障用 `waypoint/forge-unavailable`；`worktreeUi` 的镜像调用被拒绝（未转发），见 `remote-worktree.test.ts` 与 `namespace-policy.test.ts` | 取决于远端 DSH 是否组合官方 Forge 与 `worktrees`，缺少时不进入真实面板路径；worktree 生命周期转发尚未实现 |
 | 受管套件 ensure | `remote/bundle-enable.ts` 与 `bundles.ts` 的单元；连接协调器与恢复测试 | 每个显式连接周期所有受管套件共享至多一次有界重启授权、单飞、台账 `manually-disabled` 不被覆盖、`ready` 对原生服务与 `worktrees`/`timeline.edit` 的就绪判定 | 真主机重启与插件页状态属于真实环境观察；`manually-disabled` 的最终 UI 表现由原生 Plugins 页决定 |
 
 拒绝类断言同时断言"拒绝"与"那条本地路径一次也没被调用"——只断言抛错的话，一个先写本地再抛错的实现同样能通过。`selectModel` 的替身必须写成**同步**形状，否则形状检查会判定适配器未安装，每个用例断言的其实是替身。
