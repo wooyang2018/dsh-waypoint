@@ -22,6 +22,8 @@
 - 远端 seq 与本地 seq 的映射为什么只属本次挂载运行时、重启后代价是什么；
 - `/compact` 的替换卡片依赖哪些本地证据，证据不足时用户看见什么。
 
+镜像的普通事件读路径只服务日志投影；少数由远端进程独占的状态不经过 `session.event-page` 或 SSE 事件流，而是由独立适配面读取（例如 `session.projections` 的远端 overlay 与 `session.goal-events` 的激活边），见 [session-adapters.md](session-adapters.md) 与 [protocol.md](protocol.md)。
+
 总原则很直接：**本地只呈现远端已提交的事实；未能呈现的部分要么是设计上的过滤，要么留下记录。** 这条原则的推论在 [replay-protocol.md](replay-protocol.md#原理安全优先洞必须可见)。
 
 ## 2. 前置：两条流加一个 poll
@@ -102,7 +104,7 @@ gap 与 record behind 由后续快照或挂载自动收敛；skipped 的缺失�
 
 `#mountRuntime` 调 `#transcriptBeyondRecord` 检查水位线之后新增的本地事件：若全是镜像自己可追加的类型（`isMirrorLocalAppend`、`MIRROR_LOCAL_APPENDS`），记录仍一致；发现第一个其他节点（例如已经存在的助手消息或工具调用），说明已有远端内容不在记录里，把 `lastSeq` 抬到 `Math.max(lastSeq, snapshot.cursor)`、把水位记到当前日志长度，并写 `record-behind`。这一段本地内容的远端序号没有逐条记下，所以用洞表示不确定，镜像继续跟随，不重放。
 
-`isMirrorLocalAppend`（`packages/local-plugin/src/mirror/events.ts`）认的是：本插件自己的 `plugin:dsh-waypoint/` 命名空间、`local-only` 类型，以及 `MIRROR_WRITES_TOO` 里的重叠类型（`request/header`、合成 `compaction/end`）。其他 owner 的 `plugin:` 记录是远端事实，不回绕成“本机可写”；`user/message`、`turn/end`、`model/selection` 只由远端重放，出现在水位线以上就证明记录落后。判成“本机可写”的代价是可能漏掉一次重复检测；反方向错了会把水位错误抬高、静默跳过真实远端事件，所以重叠名单只收真正由本机写的类型。
+`isMirrorLocalAppend`（`packages/local-plugin/src/mirror/events.ts`）认的是：本插件自己的 `plugin:dsh-waypoint/` 命名空间、`local-only` 类型，以及 `MIRROR_WRITES_TOO` 里的重叠类型（`request/header`、合成 `compaction/end`）；完整清单是 `LOCAL_WRITE_REGISTRY`（`packages/local-plugin/src/mirror/replay/local-writes.ts`）。其他 owner 的 `plugin:` 记录是远端事实，不回绕成“本机可写”；`user/message`、`turn/end`、`model/selection` 只由远端重放，出现在水位线以上就证明记录落后。会话标题 `session/title` 与 `session/title-llm-request` 也不在本机可写名单里，只由远端日志经 `appendRemoteEvent` → `withRemoteTitleReplay` 的私有一次性授权追加并保留原来源；`installTitleWriteGuard` 拒绝其他本地 `append`，`installRemoteTitleServiceGuard` 让本机标题服务的 rename、自动回调与 fallback 对镜像早退。判成“本机可写”的代价是可能漏掉一次重复检测；反方向错了会把水位错误抬高、静默跳过真实远端事件，所以重叠名单只收真正由本机写的类型。
 
 ### 每个洞都落成一条记录
 
@@ -229,7 +231,7 @@ seed 和流式掌握的信息不同：seed 没有活动映射表，只有快照�
 
 - `#deepenSeedWindow`（`packages/local-plugin/src/mirror/service.ts`）在快照 `truncated` 且事件数少于 `mirrorMaxEvents` 时向后翻页，直到补够配置预算或远端没有更多事件；`session.event-page` 是支持线的必需能力，缺失时以 `outdatedAgent('seed history read')` 明确拒绝，不保留被截断的历史。
 - `#mergeCompactionSpansIntoSeed` 在 `#buildSeedWindow` 之前扫描快照里的检查点、`compaction/summary` 与 `compaction/prune`，找出 `shadowedRange` 或检查点替换区间缺失的远端 seq；在总预算内按 run 取页、按 seq 排序合并，再让 `seedWindow` 重算完整轮次起点。若轮次边界落到区间起点之后或预算不足，继续丢弃该事件，不声称拥有残段。
-- `#buildSeedWindow` 先过滤 `isInjectedContext` 与 `eventRole === 'local-only'`，再用 `seedableInboxEvents` 丢掉从空队列无法顺序折叠的 `agent/inbox/spliced`（截断窗口可能留下出队 splice 而切掉入队 splice，DSH 会把整份 seed 判为非法）。然后用 `seedMap` 判断每个检查点的 `localSpan`，交集为空就丢弃；对剩余候选判断 `unrepresentableRemoteEvent`，摘要无法表示时把该 id 加入抑制集合并过滤掉同 id 余下事件。`toSeedEvent` 把普通替换降级为 `append`，只把 `localSpan` 非空的检查点保留为 `replace`；远端 `ignorable: true` 插件记录带着标记种下。seed 不发出逐事件事件，因此附件字节由 `seedAttachments`、变更摘要预热由 `seededChanges` 与 `#prefetchTurn` 在创建或挂载之后显式补上；标题不需要事后补 pin，远端标题事件随快照 seed，保护由本机标题服务入口与 `#createSession` 的写入边界保证。
+- `#buildSeedWindow` 先过滤 `isInjectedContext` 与 `eventRole === 'local-only'`，再用 `seedableInboxEvents` 丢掉从空队列无法顺序折叠的 `agent/inbox/spliced`（截断窗口可能留下出队 splice 而切掉入队 splice，DSH 会把整份 seed 判为非法）。然后用 `seedMap` 判断每个检查点的 `localSpan`，交集为空就丢弃；对剩余候选判断 `unrepresentableRemoteEvent`，摘要无法表示时把该 id 加入抑制集合并过滤掉同 id 余下事件。`toSeedEvent` 把普通替换降级为 `append`，只把 `localSpan` 非空的检查点保留为 `replace`；远端 `ignorable: true` 插件记录带着标记种下。seed 不发出逐事件事件，因此附件字节由 `seedAttachments`、变更摘要预热由 `seededChanges` 与 `#prefetchTurn` 在创建或挂载之后显式补上。远端标题事件（`session/title`、`session/title-llm-request`）按普通远端事件随快照 seed，本地没有它们之外的标题写点；镜像写入由 `#createSession` 安装的 `installTitleWriteGuard` 与 `sessionTitle` 服务上的 `installRemoteTitleServiceGuard` 两层把关（[replay-protocol.md](replay-protocol.md#本地写入的身份)）。
 
 **流式。** `#projectEventLocked` 遇到未被抑制的 `compactionId` 事件时先检查补取条件：摘要或 prune 的 `shadowedSeqs` 有缺项，或者检查点的替换区间未能解析、不在窗口/已证明范围内且不在 `backfilledSpans` 内，就在同一把投影锁内调 `#backfillCompactionSpan(runtime, event)`。补取过程：
 

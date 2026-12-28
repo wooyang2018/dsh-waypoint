@@ -29,11 +29,11 @@ this.#workspaceRows[ref] = {
 
 ## 2. 一次同步 pass 做什么
 
-`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，那个 5 s 下限只在有人把 `mirrorPollMs` 调到 1 250 ms 以下时才生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts`）。`start()` 在 `mirrorRemote` 打开时启动这个定时器。一次 pass 对每个 `connected` 主机调用 `#syncHost`：先按记录更新本地移除状态与 test-visibility 条目，按活跃远端工作区列表清除消失注册的本地绑定，再列远端工作区并逐个 `#ensureWorkspace`；然后列远端会话，跳过远端归档集合中的会话，只为归属于保留的已镜像工作区的会话调用 `#mirrorOne` → `#ensureMirror`，删除不再归属于任何活跃镜像工作区（远端归档、消失或不再归属）的影子，按父会话逐层挂载子代理并剪掉多余的子代理影子（`sync`、`#syncAllHosts`、`#syncHost`、`#pruneMirroredSubagents` in `packages/local-plugin/src/mirror/service.ts`）。
+`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，5 s 下限只在 `mirrorPollMs` 调到 1 250 ms 以下时生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts`）。`start()` 在 `mirrorRemote` 打开时启动这个定时器。一次 pass 对每个 `connected` 主机调用 `#syncHost`：先退休已消失的本机工作区、开启主机流并重新应用 test-visibility 条目，按活跃远端工作区列表忘掉远端不再注册的本地绑定，再列远端工作区并逐个 `#ensureWorkspace`；然后列远端会话，跳过远端归档集合中的会话，只把主机归属到已镜像保留工作区的顶层会话送入 `#mirrorOne` → `#ensureMirror`，删除不再有活跃镜像工作区对应（远端归档、消失或不再归属）的顶层影子，按父会话逐层挂载子代理并剪掉多余的子代理影子（`sync`、`#syncAllHosts`、`#syncHost`、`#pruneMirroredSubagents` in `packages/local-plugin/src/mirror/service.ts`）。
 
 创建是跨好几个 `await` 的「先查后写」，所以按 `hostId:remoteSessionId` 用一张单飞表合并——否则周期同步和按需创建会各自建出自己的一份本地会话（`#ensureMirror`、`singleFlight` in `packages/local-plugin/src/mirror/inflight.ts`）。pass 与手动 **Sync to this machine**（同步到本机）排在 `#enqueueSync` 的同一条 promise 链上，不会交错；已排队未开始的重复周期 tick 会被 `#syncQueued` 合并。
 
-**手动同步是另一种语义。** 设置页的 **Sync to this machine** 调 `syncHostNow`，它对每个**保留工作区**（远端仍注册、没有本地 `removed` 墓碑、也不被测试可见性清单隐藏）执行一次恢复镜像：清掉该工作区当前全部影子与未发送草稿、调用 `#restoreWorkspaceBinding` 复用或建立绑定，然后跑一趟增量 `#syncHost` 从远端快照重建活动会话。跳过的只有本地已移除与测试隐藏的工作区；本地归档集合不是跳过依据。自动周期对账只做增量增删，不重置健康影子——否则每 6 秒都会换掉所有本地会话 id。
+**手动同步是另一种语义。** 设置页的 **Sync to this machine** 调 `syncHostNow`，它对每个**保留工作区**（远端仍注册、没有本地 `removed` 墓碑、也不被测试可见性清单隐藏）执行一次恢复镜像：清掉该工作区当前全部影子与未发送草稿、调用 `#restoreWorkspaceBinding` 复用或建立绑定，然后跑一趟增量 `#syncHost` 从远端快照重建活动会话。跳过的只有本地已移除与测试隐藏的工作区；本地归档集合不是跳过依据。自动周期对账只做增量增删，不重置健康影子，因此已挂载会话的本地 id 只在显式重建或影子被删除后改变。
 
 `syncHostNow` 的返回类型是 `SyncHostResult`（`packages/local-plugin/src/host-api/contract.ts` 的 `SyncHostResult`，实现在 `packages/local-plugin/src/mirror/service.ts`）：
 
@@ -58,9 +58,9 @@ export interface SyncHostResult {
 
 ## 3. 哪些会话被镜像，哪些不被镜像
 
-**只有当主机把这个会话归属到某个已镜像工作区时，它才会被镜像。** 周期对账只用 `summary.workspaceId` 在已镜像工作区表中查目标；`cwd` 从不被用来推断工作区。跑在工作区子目录里的会话在主机上仍然属于那个工作区；主机留在所有工作区之外的会话（`workspaceId` 为 null，远端侧显示在 Ungrouped）不镜像：没有本地兜底桶，也不会为它们创建或保留影子。`ensureRemoteSession` 的兜底查询（`#ensureMirrorFor`）只对 `origin === 'subagent'` 且有父会话的条目挂到父会话锚点；无归属的顶层普通会话仍返回 `undefined`。`host/session/create` 带裸 `cwd` 没有 UI 调用方；面向模型的 `remote_session_create` 工具在主机上创建但不镜像。已有影子对应的远端会话如果失去归属（远端归档、删除、取消归属或工作区不再保留），下一趟周期同步会删除它。
+**只有当主机把顶层会话归属到某个已镜像工作区时，它才会被镜像。** `mirrorPlacement`（`mirror/subagent-identity.ts`）把每个远端摘要归为 `subagent`、`top-level` 或 `none`；周期对账对 `top-level` 只用 `summary.workspaceId` 在已镜像工作区表中查目标，`cwd` 从不被用来推断工作区。跑在工作区子目录里的会话在主机上仍然属于那个工作区；未被归属的顶层会话（`workspaceId` 为 null，远端侧显示在 Ungrouped）不镜像：没有本地兜底桶，也不会为它们创建或保留影子。`ensureRemoteSession` 的兜底查询（`#ensureMirrorFor`）对 `subagent` 回到镜像父会话的锚点，对 `none` 返回 `undefined`。`host/session/create` 带裸 `cwd` 没有 UI 调用方；面向模型的 `remote_session_create` 工具在主机上创建但不镜像。已有影子对应的远端顶层会话如果失去归属（远端归档、删除、取消归属或工作区不再保留），下一趟周期同步会删除它。
 
-子代理会话按 `origin === 'subagent'` 这一唯一事实分类（`mirror/subagent-identity.ts` 的 `mirrorPlacement`）：即使主机的工作区注册表把它的 id 记在某个 `sessionIds` 里（上游 bootstrap 可能这样记），它也永远不成为顶层镜像，只挂在已镜像父会话的锚点下，忽略自己的 `workspaceId`。同步与按需 `#ensureMirrorFor` 共用这一分类；远端 `listSessions` 也把带 `origin: 'subagent'` 的行的 `workspaceId` 规范为 `null`，带 `workspaceId` 过滤的列表则跳过子代理。畸形（`origin: 'subagent'` 但无 `parentSession`）的摘要不建影子，已有影子由 prune 删除。`#mirrorSubagentDag` 用远端 id 到摘要的映射沿父链走到未处理的最上层祖先，再从那里向下按拓扑顺序一次收敛任意深度链，不依赖摘要返回顺序；成环、缺父或父摘要本身不是子代理的链不安装，并记 warn。每个已存在的记录都会重新校验/修复角色。`#pruneMirroredSubagents` 删除远端不再报告为本子代理、锚点已移除、或 `parentSessionId` 在当前主机找不到对应本地记录的子代理影子；父被删除时 `#deleteShadow` 另会递归删除其子代，不是 prune 的功劳。
+子代理会话按 `origin === 'subagent'` 这一唯一事实分类（`mirror/subagent-identity.ts` 的 `mirrorPlacement`）：即使主机的工作区注册表把它的 id 记在某个 `sessionIds` 里，它也永远不成为顶层镜像，只挂在已镜像父会话的锚点下，忽略自己的 `workspaceId`。同步与按需 `#ensureMirrorFor` 共用这一分类；远端 `listSessions` 也把带 `origin: 'subagent'` 的行的 `workspaceId` 规范为 `null`，带 `workspaceId` 过滤的列表则跳过子代理。畸形（`origin: 'subagent'` 但无 `parentSession`）的摘要不建影子，已有影子由 prune 删除。`#mirrorSubagentDag` 用远端 id 到摘要的映射沿父链走到未处理的最上层祖先，再从那里向下按拓扑顺序一次收敛任意深度链，不依赖摘要返回顺序；成环、缺父或父摘要本身不是子代理的链不安装，并记 warn。每个已存在的记录都会重新校验角色与本地 header。`#pruneMirroredSubagents` 删除远端不再报告为本子代理、锚点已移除、或 `parentSessionId` 在当前主机找不到对应本地记录的子代理影子；父被删除时 `#deleteShadow` 另会递归删除其子代。
 
 ## 4. 移除、恢复与三态
 
@@ -88,7 +88,7 @@ export interface SyncHostResult {
 
 ## 6. 远端重命名与本地重命名
 
-记录上的 `remoteTitle` 是漂移报警器：镜像创建时写一次，通过本插件做重命名之后写一次，而 `#ensureWorkspace` 只在**远端**标题变了时才调 `#retitleWorkspace`。所以用户手工改过的本地标题永远不会被一次目录读取覆盖。
+`remoteTitle` 是漂移报警器：镜像创建时写一次，通过本插件做重命名之后写一次，而 `#ensureWorkspace` 只在**远端**标题变了时才调 `#retitleWorkspace`。所以用户手工改过的本地标题不会被一次目录读取覆盖。会话标题走另一条边界：工作区标题由本机 `workspaceController` 适配器转发后写回本地行，会话标题只来自远端日志（[sessions.md](sessions.md)）。
 
 ## 7. 测试可见性条目
 
