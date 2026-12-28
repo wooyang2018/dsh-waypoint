@@ -1,9 +1,31 @@
 # Changelog
 
-## Unreleased
+## 3.0.0
 
 ### Added
 
+- **Mirrored operations fail closed through a unified Surface Manifest.** Gateway
+  policy, refusals, ended streams, local HTTP entry policy, Session projection
+  ownership, Forge methods, managed optional bundles, title/timeline write
+  boundaries, and executable Host adapter rows now live in one
+  `remote/surface-manifest.ts`. A descriptor-driven
+  `installSurfaceEnforcement` reads live Typert descriptors to find the real
+  Cordis service key and implementation alias, extracts the addressed Session or
+  Agent, and refuses addressable mirror operations with no active adapter or no
+  policy. Adapter claims let the guard stay underneath a live adapter and take
+  over again when that adapter withdraws. `remote/surface-executor.ts` installs
+  every Host adapter from its manifest row with the typed `SURFACE_HANDLERS`
+  registry; the old `namespace-policy.ts` and `projections-policy.ts` tables and
+  the scattered `installChecked`/`inject` installer list in `index.ts` are
+  removed.
+- **Real native3 acceptance covers the same build on both ends and the mirrored
+  export guard.** The `native3-mirror-acceptance` scenario provisions an
+  isolated `/tmp` DSH home with `autoProvision`, proves the plugin archive and
+  remote agent share one build, verifies the manifest-driven file and
+  working-directory routing are active, mirrors a remote workspace and Session,
+  and checks that an unauthenticated export is refused with 401 while an
+  authenticated owner request for a mirrored Session is refused with 403
+  `mirror/unsupported`.
 - **Real browser acceptance covers continuable subagent continuation and Stop.** The
   `subagent-continuation-ui` scenario stages a mirrored parent with one completed
   turn and a real continuable child on the isolated host, opens that child from the
@@ -22,6 +44,24 @@
 
 ### Changed
 
+- **Mirrored projections never present a local fold as remote authority.** When
+  the owning host is unavailable, lacks the projections capability, or answers
+  null for a materialised mirror, `host-process-only` keys (`plan`,
+  `permissions`, `timeline`) and unclassified projection keys are removed from
+  mirrors instead of falling back to the local fold. `durable-replay` and
+  `local-view` keys remain local authority.
+- **The mirrored HTTP guard fails closed on authentication and parse errors.**
+  `/timeline/edit`, `/open-in-app/open`, `/api/session.markdown` and
+  `/api/session.export` require authenticated owner admission on the
+  `webServer` + `connection.authentication` scope. Missing or failing
+  authentication answers 503, a refusal answers its 401/403, and malformed URL,
+  JSON, or `sessionId` input answers an explicit 400/RPC failure; none of these
+  fall through to the stock export/edit/open handler. Only a proven local target
+  reaches `next()`.
+- **Forge forwards mirror calls even when the local controller lacks a protocol
+  method.** Missing native methods no longer skip installation; the mirrored
+  call still reaches the remote Host, while a local call fails with the same
+  `TypeError` it would have without the patch.
 - **Acceptance host health probes negotiate protocol 2.** `host.wait-connected` and
   `host.connect` now send the protocol version both ends accept and require a healthy
   payload with `protocolVersion: 2`; the previous protocol-1 probe could keep polling

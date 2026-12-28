@@ -18,7 +18,7 @@ over the same SSH tunnel.
 ## Quick start
 
 1. In DSH Desktop, open **Plugins → Add plugin** and enter `dsh-waypoint` (or install the exact
-   version with `dsh-waypoint@2.2.3`).
+   version with `dsh-waypoint@3.0.0`).
 2. Restart DSH when prompted, then open **Settings → Remote development** and click **Connect** on an
    SSH host from your `~/.ssh/config`.
 3. Create a workspace on that host and send a prompt. The remote Session opens in the normal
@@ -97,7 +97,7 @@ The same three views in the dark theme:
 This plugin targets the official **DSH Desktop** application. Supported versions:
 
 - [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)
-- Plugin [`2.2.3`](https://www.npmjs.com/package/dsh-waypoint)
+- Plugin [`3.0.0`](https://www.npmjs.com/package/dsh-waypoint)
 - Remote DSH [`0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
 - Mirrored terminals are forwarded to the remote DSH instance's native `terminal-controller`
@@ -155,7 +155,7 @@ If npmjs.com resolves an older `latest` tag for a newly published release, insta
 version instead:
 
 ```text
-dsh-waypoint@2.2.3
+dsh-waypoint@3.0.0
 ```
 
 Keep this pinned version in sync with each release.

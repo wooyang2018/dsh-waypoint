@@ -117,6 +117,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 |---|---|---|
 | `env-certify` | `agent` | 这台主机到底能不能用：SSH、工具链、pnpm 管的 profile、一个 `dsh web`、活着的 agent 状态、**agent 包是不是这个构建**、能力清单 |
 | `session-create` | `host` | 远端工作区与会话被创建，插件把会话投影到本地，镜像查询与远端返回的 id 一致 |
+| `native3-mirror-acceptance` | `ui` | 在 `native3` 的隔离 `/tmp` 远端 home 上以 `autoProvision` 部署本构建 agent，证明两端同构建、健康与 70 项能力、`fileRouting` 与 `workingDirectoryRouting` 为 `active`、远端工作区和会话进入镜像、`mirror.lookup` 与创建 id 一致；并经真实 HTTP 请求验证未认证 export 返回 401、认证 owner 对镜像会话的 export 返回 403 `mirror/unsupported` |
 | `session-prompt` | `host` | 一次被接受的提示到达远端日志。`requires.model`，所以它在主机上花掉一次真实模型调用，没有 `--allow-model` 就被拒 |
 | `workspace-remove` | `ui` | 通过侧边栏自己的菜单移除一个镜像工作区，会丢掉本地镜像而远端工作区留着，也就是 README 说的那条契约 |
 | `settings-page` | `ui` | 远程开发面板渲染出已连接的主机：主机行数恰好一行、错误元素数为零、`state` 报 `connected`，外加一张截图。**没有判定检查**——原先那条「这行是不是绿的」被换成了三个精确断言，理由见上一节 |
