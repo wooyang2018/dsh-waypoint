@@ -127,19 +127,22 @@ function removeClaim(raw: object, claim: MethodClaim): void {
  * @param onMissing - called once per name the service does not expose.
  * @param options - `claims: false` installs plumbing that must remain transparent
  *   to adapter ownership instead of claiming the method as an adapter.
+ * @param options.installMissing - install even when the target exposes no
+ *   callable of that name yet (restore then deletes the property). Only a
+ *   forwarder that can route without a stock implementation sets this.
  * @returns a restorer that is safe to call more than once.
  */
 export function replaceMethods(
   target: object,
   replacements: Readonly<Record<string, unknown>>,
   onMissing?: (name: string) => void,
-  options: { readonly claims?: boolean } = {},
+  options: { readonly claims?: boolean; readonly installMissing?: boolean } = {},
 ): () => void {
   const slots: Slot[] = []
   const raw = methodTarget(target)
   const bag = raw as Record<string, unknown>
   for (const [name, implementation] of Object.entries(replacements)) {
-    if (typeof Reflect.get(raw, name) !== 'function') {
+    if (typeof Reflect.get(raw, name) !== 'function' && options.installMissing !== true) {
       onMissing?.(name)
       continue
     }

@@ -13,9 +13,11 @@
  *
  * The guard only decides for requests it can admit as the local owner: it uses
  * Connection's own `admit` (which applies the Host/Origin trust fence and
- * credentials) before touching a body. Non-owner, untrusted or unrecognised
- * requests are handed to the stock route untouched, so the route's own
- * authentication and validation remain the authority for them.
+ * credentials) before touching a body. On a guarded route a caller that is not
+ * the authenticated owner is answered by the guard with its authentication
+ * status; an unavailable authentication service (or an `admit` exception) is a
+ * named 503 rather than a fall-through to the stock download/edit/open handler.
+ * Paths and methods this guard does not own still go straight to `next()`.
  *
  * Both routes need the body to make the mirror decision (the Session id for
  * `/timeline/edit`, the directory path for `/open-in-app/open`). When the
@@ -78,7 +80,7 @@ export const ENTRY_HTTP_POLICY = [
     audience: 'owner',
     disposition: 'forward',
     target: 'remote Timeline storage through the remote agent timelineEdit route',
-    note: 'Only the envelope endpoint `/timeline/edit` is matched. A materialised mirrored Session is forwarded with its remote Session id; a draft is refused and nothing is written to the local mirror. Non-mirror Sessions and malformed payloads fall through to the local Timeline route with their body replayed.',
+    note: 'Only the envelope endpoint `/timeline/edit` is matched. The route requires an authenticated local owner: unavailable or failing authentication is a 503, a refusal is its 401/403 and never falls through. Once admitted, a materialised mirrored Session is forwarded with its remote Session id; a draft is refused and nothing is written to the local mirror. A proven local Session reaches the local Timeline route with its body replayed; malformed payloads answer a named RPC failure and never reach stock.',
   },
   {
     method: 'POST',
@@ -86,7 +88,7 @@ export const ENTRY_HTTP_POLICY = [
     audience: 'owner',
     disposition: 'mirror-refuse',
     target: 'local desktop launcher for local paths; refused for mirrored paths',
-    note: 'A path inside a mirrored workspace (anchor, claimed remote root or minted remote path) is refused with a remote-host message. Local paths, and bodies that cannot be parsed, fall through to the stock launcher with their body replayed.',
+    note: 'Only an authenticated local owner reaches this decision; unavailable/refused authentication answers 401/403/503 without stock. A path inside a mirrored workspace (anchor, claimed remote root or minted remote path) is refused with a remote-host message. A valid local path falls through to the stock launcher with its body replayed; a malformed body answers a 400 directly.',
   },
   {
     method: 'GET/HEAD',
@@ -94,7 +96,7 @@ export const ENTRY_HTTP_POLICY = [
     audience: 'owner',
     disposition: 'mirror-refuse',
     target: 'local Session-log ZIP read; refused for materialised mirrors',
-    note: 'The exact Fetch route is registered under the /api prefix route like the Markdown copy, so it still passes through webserver/request first. A materialised mirror (query sessionId with a non-empty remote id) is refused with the remote-host message; deleting locally the ZIP that would name a shadow log the remote owns. Local Sessions, drafts and unknown ids fall through untouched.',
+    note: 'The exact Fetch route is registered under the /api prefix route like the Markdown copy, so it still passes through webserver/request first. The guard requires the authenticated owner first; unavailable/refused authentication answers 401/403/503 without stock. A materialised mirror (query sessionId with a non-empty remote id) is refused with the remote-host message; deleting locally the ZIP that would name a shadow log the remote owns. Local Sessions, drafts and unknown ids fall through untouched; a missing or invalid sessionId is a 400.',
   },
   {
     method: 'GET/HEAD',
@@ -102,7 +104,7 @@ export const ENTRY_HTTP_POLICY = [
     audience: 'owner',
     disposition: 'mirror-refuse',
     target: 'local Session transcript read for Copy as Markdown; refused for materialised mirrors',
-    note: 'The exact Fetch route is served under the `/api` prefix route, so it still passes through `webserver/request` first. A materialised mirror (query `sessionId` with a non-empty remote id) is refused with a remote-host message; local Sessions, drafts and unknown ids fall through untouched.',
+    note: 'The exact Fetch route is served under the `/api` prefix route, so it still passes through `webserver/request` first. The guard requires the authenticated owner first; unavailable/refused authentication answers 401/403/503 without stock. A materialised mirror (query `sessionId` with a non-empty remote id) is refused with a remote-host message; local Sessions, drafts and unknown ids fall through untouched; a missing or invalid sessionId is a 400.',
   },
 ] as const
 
@@ -198,7 +200,7 @@ export function createHttpGuard(
     try {
       url = new URL(req.url ?? '/', 'http://dsh.internal')
     } catch {
-      await next()
+      respondJson(res, 400, { code: 'bad-request', message: 'request URL is invalid' })
       return
     }
     const pathname = url.pathname
@@ -212,19 +214,25 @@ export function createHttpGuard(
       await next()
       return
     }
-    const connection = readConnection(ctx)
-    if (connection === undefined) {
-      await next()
-      return
-    }
     const abort = new AbortController()
     const onClose = (): void => {
       if (!res.writableEnded) abort.abort()
     }
     res.on('close', onClose)
     try {
-      if (!admitOwner(connection, req, method, abort.signal)) {
-        await next()
+      const admission = admitOwner(readConnection(ctx), req, method, abort.signal)
+      if (admission.kind !== 'owner') {
+        if (abort.signal.aborted || res.destroyed || res.writableEnded) return
+        if (admission.kind === 'rejected') {
+          respondJson(res, admission.status, {
+            code: admission.status === 503 ? 'service-unavailable' : admission.status === 403 ? 'forbidden' : 'unauthorized',
+            message: admission.message,
+          })
+        } else if (admission.kind === 'anonymous') {
+          respondJson(res, 403, { code: 'forbidden', message: 'only the authenticated local owner may use this mirrored-Session route' })
+        } else {
+          respondJson(res, 503, { code: 'service-unavailable', message: 'local request authentication is unavailable; refusing to hand a guarded route to the stock handler' })
+        }
         return
       }
       if (abort.signal.aborted || res.destroyed || req.socket?.destroyed === true) return
@@ -261,7 +269,7 @@ async function handleSessionExport(
 ): Promise<void> {
   const sessionId = url.searchParams.get('sessionId')
   if (sessionId === null || sessionId === '') {
-    await next()
+    respondJson(res, 400, { code: 'bad-request', message: 'sessionId query parameter is required for a guarded Session export route' })
     return
   }
   const mirror = mirrors.mirrorFor(sessionId)
@@ -285,14 +293,28 @@ async function handleSessionExport(
   res.end(body)
 }
 
-/** Admit the request as the local owner; false means "fall through untouched". */
+type HttpAdmission =
+  | { readonly kind: 'owner' }
+  | { readonly kind: 'anonymous'; readonly message: string }
+  | { readonly kind: 'rejected'; readonly status: 401 | 403 | 503; readonly message: string }
+  | { readonly kind: 'unavailable' }
+
+/**
+ * Admit the request as the local owner.
+ *
+ * A guarded HTTP route must not fall through to the stock handler when the
+ * authentication service itself is missing, throws, or refuses the caller:
+ * that fall-through is how a mirrored transcript export or edit reached the
+ * local route on a real Host whose root scope could not read
+ * `connection.authentication`.
+ */
 function admitOwner(
-  connection: HttpGuardConnection,
+  connection: HttpGuardConnection | undefined,
   req: IncomingMessage,
   method: string,
   signal: AbortSignal,
-): boolean {
-  if (typeof connection.admit !== 'function') return false
+): HttpAdmission {
+  if (connection === undefined || typeof connection.admit !== 'function') return { kind: 'unavailable' }
   let admission: ReturnType<HttpGuardConnection['admit']>
   try {
     admission = connection.admit({
@@ -303,14 +325,29 @@ function admitOwner(
       socket: req.socket,
     })
   } catch {
-    return false
+    return { kind: 'unavailable' }
   }
-  if (admission === null || typeof admission !== 'object') return false
-  if ('rejection' in admission) return false
+  if (admission === null || typeof admission !== 'object') return { kind: 'unavailable' }
+  if ('rejection' in admission) {
+    const status: 401 | 403 | 503 = admission.rejection === 503 || admission.rejection === 403 ? admission.rejection : 401
+    return {
+      kind: 'rejected',
+      status,
+      message: status === 503
+        ? 'local request authentication is temporarily unavailable'
+        : status === 403
+          ? 'request is not allowed by the local trust fence'
+          : 'request credentials are missing or invalid',
+    }
+  }
   const peer = admission.peer
-  if (peer?.principal?.kind !== 'owner') return false
-  if (peer.signal?.aborted === true) return false
-  return true
+  if (peer?.principal?.kind !== 'owner') {
+    return { kind: 'anonymous', message: 'the request is not the authenticated local owner' }
+  }
+  if (peer.signal?.aborted === true) {
+    return { kind: 'rejected', status: 401, message: 'the request was aborted before admission completed' }
+  }
+  return { kind: 'owner' }
 }
 
 function readConnection(ctx: HttpGuardContext): HttpGuardConnection | undefined {
@@ -470,10 +507,20 @@ async function handleTimelineEdit(
   }
   const payload = envelope.payload
   if (!isRecord(payload) || typeof payload['sessionId'] !== 'string' || payload['sessionId'] === '') {
-    // Not a shape the guard can route; the stock Timeline handler validates the
-    // payload and answers its own `timeline/request-failed` envelope.
-    replayRequestBody(req, body.buffer)
-    await next()
+    // A guarded route cannot prove this is a local target; fail closed instead
+    // of handing an unparsed payload to the stock Timeline writer.
+    respondJson(res, 200, {
+      type: 'server-response',
+      rpcId: envelope.rpcId,
+      result: {
+        ok: false,
+        error: {
+          code: 'gateway/bad-request',
+          message: 'timeline edit payload must carry a non-empty string sessionId',
+          details: {},
+        },
+      },
+    })
     return
   }
   const outcome = await forwardTimelineEdit(payload, mirrors, service, signal)
@@ -558,11 +605,13 @@ async function handleOpenInApp(
   } catch {
     parsed = undefined
   }
+  if (parsed === undefined) {
+    respondJson(res, 400, { code: 'bad-request', message: 'request body must be JSON with string "app" and "path"' })
+    return
+  }
   const target = readOpenTarget(parsed)
   if (target === undefined) {
-    // The stock route owns its 400 JSON body for malformed shapes.
-    replayRequestBody(req, body.buffer)
-    await next()
+    respondJson(res, 400, { code: 'bad-request', message: 'request body must be JSON with string "app" and "path"' })
     return
   }
   const owner = mirroredPathOwner(mirrors, target.path)

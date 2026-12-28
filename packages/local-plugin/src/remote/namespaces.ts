@@ -1490,11 +1490,10 @@ function pathOwnerOf(mirrors: PathAttributionPort, path: string): string | undef
  * `installSurfaceEnforcement` refuses addressable mirror operations in that
  * namespace rather than letting them run locally.
  *
- * The filter is the design's own criterion — a descriptor whose receiver is an
- * Agent — so a plugin that publishes an Agent-addressed surface is reported (that
- * is the dangerous shape) while the many session-addressed and Client-only
- * namespaces a profile composes are not. Warning about those would bury the one
- * line that matters.
+ * The filter covers every addressing class (Agent, Session/request id and direct
+ * invocation): Gateway dispatch resolves a descriptor's real service regardless
+ * of its wire scope, so a new Session- or request-addressed namespace can reach
+ * a mirror just as an Agent-addressed one can.
  * @param ctx - host context, read for its Typert registry.
  */
 export function reportUnclassifiedNamespaces(ctx: Context): void {
@@ -1511,10 +1510,11 @@ export function reportUnclassifiedNamespaces(ctx: Context): void {
     | undefined
   const descriptors = typert?.local?.list?.()
   if (descriptors === undefined) return
-  const names = unclassifiedNamespaces(remoteNamespaceInventory(descriptors, { agentAddressed: true }))
+  const inventory = remoteNamespaceInventory(descriptors)
+  const names = unclassifiedNamespaces(inventory)
   if (names.length > 0) {
     ctx.logger.warn(
-      'dsh-waypoint: these Agent-addressed Remote namespaces have no mirrored-Session policy; '
+      'dsh-waypoint: these Remote namespaces have no mirrored-Session policy; '
         + 'addressable mirror operations in them are refused until a policy and adapter are added: %s',
       names.join(', '),
     )
@@ -1524,7 +1524,7 @@ export function reportUnclassifiedNamespaces(ctx: Context): void {
   // no policy at all. It is reported rather than guessed, because inheriting the
   // namespace's forward is exactly how a future `job/restart` would start acting
   // on another machine's processes.
-  const uncovered = uncoveredEndpoints(remoteNamespaceInventory(descriptors))
+  const uncovered = uncoveredEndpoints(inventory)
   if (uncovered.length > 0) {
     ctx.logger.warn(
       'dsh-waypoint: these Remote operations on namespaces this plugin adapts have no '

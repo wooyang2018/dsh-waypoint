@@ -68,13 +68,19 @@ export function installRemoteForgeController(
   for (const spec of FORGE_PANEL_METHODS) {
     const name = spec.name
     const stock = Reflect.get(controller, name)
-    if (typeof stock !== 'function') continue
+    const hasStock = typeof stock === 'function'
+    /** Reproduce the stock controller's own missing-method failure for a local call. */
+    const missingStock = (): never => {
+      throw new TypeError(`forgePanel.${name} is not a function`)
+    }
     if (spec.mode === 'call') {
       replacements[name] = function (this: unknown, ...input: unknown[]): Promise<unknown> {
         // worktreeCleanup is addressed directly by id, without a trailing signal.
         if (name === 'worktreeCleanup') {
           const localId = sessionIdOf(input[0])
-          if (localId === undefined || !panels.owns(localId, name)) return delegate(this, stock, input)
+          if (localId === undefined || !panels.owns(localId, name)) {
+            return hasStock ? delegate(this, stock, input) : missingStock()
+          }
           return panels.call(localId, name, trailing(input, spec))
         }
         // Every other call method ends with the generated cancellation signal.
@@ -82,7 +88,9 @@ export function installRemoteForgeController(
         const signal = input[signalIndex]
         const business = input.slice(0, signalIndex)
         const localId = sessionIdOf(business[0])
-        if (localId === undefined || !panels.owns(localId, name)) return delegate(this, stock, input)
+        if (localId === undefined || !panels.owns(localId, name)) {
+          return hasStock ? delegate(this, stock, input) : missingStock()
+        }
         return panels.call(localId, name, trailing(business, spec), signal instanceof AbortSignal ? signal : undefined)
       }
     } else {
@@ -91,12 +99,17 @@ export function installRemoteForgeController(
         const business = input.slice(0, -1)
         const localId = sessionIdOf(business[0])
         if (localId === undefined || !panels.owns(localId, name)) {
-          yield* delegate(this, stock, input) as AsyncIterable<unknown>
+          if (hasStock) yield* delegate(this, stock, input) as AsyncIterable<unknown>
+          else await Promise.reject(missingStock())
           return
         }
         yield* panels.watch(localId, name, trailing(business, spec), signal as AbortSignal)
       }
     }
   }
-  return replaceMethods(controller, replacements)
+  // Some native controllers in a composition may not expose every method the
+  // protocol table lists (for example an older optional controller). A mirror
+  // can still be served by the remote Host, so skip was never safe: install the
+  // forwarder regardless and let a local call fail the way the stock method did.
+  return replaceMethods(controller, replacements, undefined, { installMissing: true })
 }

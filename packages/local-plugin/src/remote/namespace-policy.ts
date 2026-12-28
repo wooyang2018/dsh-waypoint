@@ -35,6 +35,7 @@
 
 import { LocalError } from '../errors.ts'
 import type { UiTextKey } from '../messages.ts'
+import { FORGE_PANEL_METHODS } from '@dsh-waypoint/protocol'
 
 /**
  * What a mirrored Session does with one Remote namespace or endpoint.
@@ -132,6 +133,28 @@ export const MIRRORED_NAMESPACE_POLICY = {
   sessionReferenceResolver: 'delegate',
   /** Recommendations for one Agent: a read, with no Session state behind it. */
   pluginRecommendations: 'delegate',
+  /**
+   * Preset listing/reading are local catalog views; only `select` is overridden
+   * to forward below. `list`/`read`/`composed` keep their stock answers.
+   */
+  agentPresets: 'delegate',
+  /**
+   * Global model-configuration discovery is a local view. The mirror's model
+   * catalogue is merged client-side; no Session state lives behind these reads.
+   */
+  llm: 'delegate',
+  /**
+   * Desktop opening is path-addressed, not Session-addressed. The stock methods
+   * stay for local paths; `installMirroredPathOpening` refuses owned remote
+   * paths, and `canOpen` is a local availability probe.
+   */
+  desktopFiles: 'delegate',
+  /**
+   * Forge Panel methods addressed by a Session id are overridden to `forward`
+   * from the protocol's FORGE_PANEL_METHODS table below. Global and
+   * URL-addressed methods deliberately keep this namespace's `delegate`.
+   */
+  forgePanel: 'delegate',
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -250,6 +273,7 @@ export const MIRRORED_METHOD_POLICY = {
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
   'workspace/pinSession': 'local-view',
   'workspace/unpinSession': 'local-view',
+  ...Object.fromEntries(FORGE_PANEL_METHODS.map(spec => [`forgePanel/${spec.name}`, 'forward' as const])),
 } as const satisfies Record<string, MirroredPolicy>
 
 /**

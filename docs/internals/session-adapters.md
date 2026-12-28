@@ -67,6 +67,12 @@
 
 强制兜底由 `installSurfaceEnforcement`（`packages/local-plugin/src/remote/surface-enforcement.ts`）执行，安装于 `packages/local-plugin/src/index.ts` 的 `apply()`。它不猜服务键：`job` 解析到 `jobController`、`session` 解析到 `sessionController`、`toolResults` 解析到 `sessionToolResults`，`implementation` 别名优先于线上 `method`。它从描述符参数（lookup、参数名、JSON Schema 的身份字段）与调用实参提取目标，再问镜像注册表；`mirrors.mirrorFor` 未命中的本地目标以及已由适配器认领的槽位都透明委托。对 `forward` 失效调用与未分类端点使用 `mirror/unsupported` 具名失败（未分类带 `error.mirrorUnclassifiedOperation`）；声明拒绝走 `MIRRORED_REFUSALS`/`mirrorRefusal`；空流端点在镜像目标上返回结束的迭代器而不是抛错。描述符订阅及 `internal/service` 事件触发补扫；`replaceMethods` 的认领通知让 guard 只在没有适配器接管且槽位仍由 guard 持有时判定。
 
+### 统一 Surface Manifest
+
+镜像会话触碰的不止 Typert Gateway：本机 HTTP 路由、Session 投影、可选 Forge 控制器的面板方法、受管可选套件，以及进程内的标题/时间线写入边界都在分类之外。`packages/local-plugin/src/remote/surface-manifest.ts` 的 `buildSurfaceManifest` 把这些表面汇成一份可查询的行表（`surface`：`gateway`/`http`/`projection`/`forge`/`managed-bundle`/`write-boundary`；每行有 `policy` 与实现它的 `handler`）：Gateway 行由 `MIRRORED_NAMESPACE_POLICY`、`MIRRORED_METHOD_POLICY` 展开，HTTP 行来自 `ENTRY_HTTP_POLICY`，投影行来自 `MIRRORED_PROJECTION_POLICY`，Forge 行来自 `FORGE_PANEL_METHODS`，受管套件行来自 `MANAGED_REMOTE_BUNDLES`，写入边界来自标题服务/标题写入/时间线守卫的必选清单。`manifestGaps` 报告缺行或无 handler 的行，`index.ts` 在启动时告警；`surface-manifest.test.ts` 把这六类与权威表逐项对账，并枚举安装树中所有真实生成描述符（Agent、Session、直接寻址）验证每个命名空间与操作都被分类。
+
+**非 Gateway 边界的失败方向。** `installHttpGuard`（`packages/local-plugin/src/remote/http-guard.ts`）对受守路由先认证：`connection` 缺失、`admit` 抛错或认证子服务注入不可用都返回 503，被拒/非 owner 返回其 401/403，**不再**落回原装下载、编辑或打开处理器；只有认证为本地 owner 且解析出确定本地目标（本地 Session、草稿、本机路径）才 `next()` 并重放 body。畸形 URL/JSON/缺失 `sessionId` 直接给出明确 HTTP 或 RPC 400，不再交原装验证。投影方面，`host-process-only`（`plan`、`permissions`、`timeline`）在远端读取失败、旧 agent 或超时时从镜像结果中**剥离**而不是返回本地 fold，未知投影键同样剥离；`durable-replay` 与 `local-view` 仍由本地权威。Forge 面板的原生控制器缺某方法时不再 `continue` 跳过：镜像调用照常转发给远端 Host，本地调用按原装缺失方法一样抛 `TypeError`。
+
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册与 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
 测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败；条目数由导出的策略表本身决定，不在这里写死。

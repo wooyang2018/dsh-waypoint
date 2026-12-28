@@ -56,6 +56,7 @@ import {
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
 import { installSurfaceEnforcement } from './remote/surface-enforcement.ts'
+import { buildSurfaceManifest, manifestGaps } from './remote/surface-manifest.ts'
 import { RemoteHostsService, type AdapterRoutingState } from './service.ts'
 import { installRemoteToolGuards, registerRemoteTools } from './tools.ts'
 
@@ -466,6 +467,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   })
   ctx.effect(() => {
     reportUnclassifiedNamespaces(ctx)
+    const gaps = manifestGaps(buildSurfaceManifest())
+    if (gaps.length > 0) {
+      ctx.logger.warn('dsh-waypoint: Surface Manifest coverage gaps: %s', gaps.join(', '))
+    }
     return () => {}
   }, 'dsh-waypoint: mirrored namespace classification')
   // Descriptor-driven fail-closed guard for mirrored-Session Remote surfaces

@@ -401,21 +401,51 @@ describe('installed overlay on sessionController', () => {
     assert.equal(controller.search, originalSearch)
   })
 
-  it('falls back to local values for every face when the remote answers null or is unavailable', async () => {
-    const controller = makeController()
-    const { hosts } = makeHosts({ answer: null })
-    const restore = installProjectionOverlay(makeCtx(controller), mirrors, hosts)
-    const signal = new AbortController().signal
-    const frames = await collect(controller.control(signal))
-    const baseline = frames[0] as { value: { projections: Record<string, { values: Record<string, unknown> }> } }
-    assert.deepEqual(baseline.value.projections[LOCAL_MIRROR]?.values['plan'], { active: false, pending: true }, 'local fallback for the mirror')
-    assert.deepEqual(await controller.projections({ sessionId: LOCAL_MIRROR }, signal), {
-      kind: 'sequenced',
-      asOfSeq: 9,
-      values: { plan: { active: false, pending: true }, permissions: { currentValue: 'read-only' }, timeline: { trees: [] }, goal: { current: 'local' }, inbox: {} },
+    it('never presents a local fold of host-process-only keys as authoritative when the remote is unavailable', async () => {
+      const controller = makeController()
+      const { hosts } = makeHosts({ answer: null })
+      const restore = installProjectionOverlay(makeCtx(controller), mirrors, hosts)
+      const signal = new AbortController().signal
+      const frames = await collect(controller.control(signal))
+      const baseline = frames[0] as { value: { projections: Record<string, { values: Record<string, unknown> }> } }
+      const mirrorBaseline = baseline.value.projections[LOCAL_MIRROR]?.values
+      assert.equal(Object.hasOwn(mirrorBaseline ?? {}, 'plan'), false, 'plan is host-process-only and cannot come from local fold')
+      assert.equal(Object.hasOwn(mirrorBaseline ?? {}, 'permissions'), false)
+      assert.equal(Object.hasOwn(mirrorBaseline ?? {}, 'timeline'), false)
+      assert.deepEqual(mirrorBaseline?.['goal'], { current: 'local' }, 'durable-replay values stay locally authoritative')
+      assert.deepEqual(mirrorBaseline?.['inbox'], {})
+      assert.deepEqual(await controller.projections({ sessionId: LOCAL_MIRROR }, signal), {
+        kind: 'sequenced',
+        asOfSeq: 9,
+        values: { goal: { current: 'local' }, inbox: {} },
+      })
+      // The local session keeps its local projection values untouched.
+      assert.deepEqual(baseline.value.projections[LOCAL_ONLY]?.values['plan'], { active: false, pending: false })
+      restore()
     })
-    restore()
-  })
+
+    it('strips unclassified projection keys from a mirror instead of treating them as local authority', async () => {
+      const controller = makeController()
+      const { hosts } = makeHosts({ answer: null })
+      const mutable = controller as unknown as {
+        projections: (request: { readonly sessionId: string }, signal: AbortSignal) => Promise<unknown>
+      }
+      const original = mutable.projections.bind(controller)
+      mutable.projections = async (request: { readonly sessionId: string }, signal: AbortSignal) => {
+        const value = await original(request, signal) as { readonly values: Record<string, unknown>; readonly kind: string }
+        if (request.sessionId !== LOCAL_MIRROR) return value
+        return { ...value, values: { ...value.values, futureKey: { stale: true }, goal: { current: 'replayed' } } }
+      }
+      const restore = installProjectionOverlay(makeCtx(controller), mirrors, hosts)
+      const signal = new AbortController().signal
+      try {
+        const value = await controller.projections({ sessionId: LOCAL_MIRROR }, signal) as { readonly values: Record<string, unknown> }
+        assert.equal(Object.hasOwn(value.values, 'futureKey'), false, 'a key absent from the policy is not local authority')
+        assert.deepEqual(value.values['goal'], { current: 'replayed' })
+      } finally {
+        restore()
+      }
+    })
 
   it('returns a no-op when no sessionController is mounted', () => {
     const restore = installProjectionOverlay({ get: () => undefined }, mirrors, makeHosts({}).hosts)
@@ -499,6 +529,4 @@ describe('mirroredControlFrames push polling', () => {
     assert.deepEqual(frames[1], { type: 'projection', sessionId: LOCAL_ONLY, seq: 1, changes: [{ key: 'plan', val: { active: true, pending: false } }] })
   })
 })
-
-
 

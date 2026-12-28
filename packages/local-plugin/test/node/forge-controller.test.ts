@@ -185,4 +185,40 @@ describe('native Forge gateway routing', () => {
       assert.equal(doubled.stockCalls.at(-1)?.args.length, 2)
     } finally { restore() }
   })
+
+  it('still forwards a mirror when the local controller lacks a protocol method, and keeps local calls failing like stock', async () => {
+    const doubled = doubledController(() => false)
+    // An older/partial native controller missing one call and one watch method.
+    const prototype = Object.getPrototypeOf(doubled.controller) as Record<string, unknown>
+    delete prototype['refresh']
+    delete prototype['follow']
+    const panels = {
+      ...doubled.panels,
+      owns: (id: string) => id === 'mirror',
+    }
+    const restore = installRemoteForgeController({} as never, doubled.controller, panels as never)
+    try {
+      assert.equal(Object.hasOwn(doubled.controller, 'refresh'), true)
+      assert.equal(Object.hasOwn(doubled.controller, 'follow'), true)
+      const signal = new AbortController().signal
+      // The mirrored call still reaches the remote Host rather than dying on
+      // this machine's missing method.
+      await doubled.controller.refresh!({ id: 'mirror' }, signal)
+      assert.deepEqual(doubled.forwarded.at(-1), { id: 'mirror', method: 'refresh', args: {}, signal })
+      const frames: unknown[] = []
+      for await (const frame of doubled.controller.follow!({ id: 'mirror' }, signal)) frames.push(frame)
+      assert.equal(frames.length, 2)
+      assert.deepEqual(doubled.forwarded.at(-1), { id: 'mirror', method: 'follow', args: {}, signal })
+      // A local call fails as it would have without the installer: no silent
+      // invented implementation was left behind for a missing stock method.
+      await assert.rejects(async () => await doubled.controller.refresh!({ id: 'local' }, signal), TypeError)
+      await assert.rejects(async () => {
+        for await (const _frame of doubled.controller.follow!({ id: 'local' }, signal)) void _frame
+      }, TypeError)
+    } finally {
+      restore()
+    }
+    assert.equal(Object.hasOwn(doubled.controller, 'refresh'), false, 'restore deletes the method that did not exist')
+    assert.equal(Object.hasOwn(doubled.controller, 'follow'), false)
+  })
 })

@@ -132,6 +132,8 @@ interface HarnessOptions {
   readonly mirrors?: HttpGuardMirrors
   readonly agent?: ReturnType<typeof makeAgent>
   readonly capability?: boolean
+  /** Make the Connection admit call throw as an unavailable authentication injection does. */
+  readonly admitThrows?: boolean
 }
 
 interface WebListener {
@@ -165,6 +167,7 @@ async function serve(options: HarnessOptions = {}): Promise<ServerHarness> {
       return {
         admit(request: { readonly headers: IncomingMessage['headers'] }) {
           admitted.push(request.headers)
+          if (options.admitThrows === true) throw new Error('cannot get property connection.authentication without inject')
           return 'rejection' in peer ? peer : { peer }
         },
       }
@@ -503,35 +506,36 @@ describe('POST /timeline/edit', () => {
     assert.equal(server.stock[0]?.body, body, 'the stock handler read the full original body')
   })
 
-  it('hands malformed payloads (no sessionId) back to the stock route with their body intact', async () => {
+  it('answers malformed payloads (no sessionId) with a named RPC failure and never touches the stock route', async () => {
     const server = await serve()
     const body = timelineBody({ payload: { action: 'priority', sessionId: 123 } })
     const result = await post(`${server.url}/timeline/edit`, body)
     assert.equal(result.status, 200)
     const envelope = result.json()
-    assert.equal((envelope['result'] as { value: { action: string } }).value.action, 'stock')
-    assert.equal(server.stock[0]?.body, body)
+    const failure = envelope['result'] as { ok: boolean; error: { code: string; message: string } }
+    assert.equal(failure.ok, false)
+    assert.equal(failure.error.code, 'gateway/bad-request')
+    assert.match(failure.error.message, /sessionId/u)
+    assert.equal(server.stock.length, 0)
     assert.equal(server.agent.calls.length, 0)
   })
 
-  it('does not intercept a non-owner or rejected request; the stock route still reads its body', async () => {
-    for (const peer of [
-      { principal: { kind: 'guest' } },
-      { rejection: 403 as const },
-      { rejection: 401 as const },
-    ]) {
+  it('answers a non-owner or rejected request with its authentication status and never runs the stock route', async () => {
+    for (const [peer, status] of [
+      [{ principal: { kind: 'guest' } }, 403],
+      [{ rejection: 403 as const }, 403],
+      [{ rejection: 401 as const }, 401],
+    ] as const) {
       const server = await serve({ peer })
       const body = timelineBody()
       const result = await post(`${server.url}/timeline/edit`, body)
-      assert.equal(result.status, 200)
-      const envelope = result.json()
-      assert.equal((envelope['result'] as { value: { action: string } }).value.action, 'stock', 'the stock route answered')
-      assert.equal(server.stock[0]?.body, body)
+      assert.equal(result.status, status)
+      assert.equal(server.stock.length, 0, 'the stock Timeline writer did not run')
       assert.equal(server.agent.calls.length, 0)
     }
   })
 
-  it('does not intercept when no connection service is mounted', async () => {
+  it('answers 503 when authentication injection is unavailable and never hands the guarded route to the stock handler', async () => {
     const stock: StockCall[] = []
     const agent = makeAgent()
     const { hosts } = makeHosts(agent)
@@ -552,14 +556,23 @@ describe('POST /timeline/edit', () => {
     const port = (server.address() as AddressInfo).port
     try {
       const result = await post(`http://127.0.0.1:${String(port)}/timeline/edit`, timelineBody())
-      assert.equal(result.status, 200)
-      assert.deepEqual(result.json(), { stock: true, rpcId: 'rpc-1' })
-      assert.equal(stock.length, 1)
+      assert.equal(result.status, 503)
+      assert.equal(result.json()['code'], 'service-unavailable')
+      assert.equal(stock.length, 0)
       assert.equal(agent.calls.length, 0)
     } finally {
       await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) })
       servers.splice(servers.indexOf(server), 1)
     }
+  })
+
+  it('answers 503 when Connection.admit throws as on a scope missing connection.authentication', async () => {
+    const server = await serve({ admitThrows: true })
+    const result = await post(`${server.url}/timeline/edit`, timelineBody())
+    assert.equal(result.status, 503)
+    assert.equal(result.json()['code'], 'service-unavailable')
+    assert.equal(server.stock.length, 0)
+    assert.equal(server.agent.calls.length, 0)
   })
 })
 
@@ -623,22 +636,20 @@ describe('POST /open-in-app/open', () => {
     assert.equal(Buffer.concat(chunks).toString('utf8'), body.toString('utf8'))
   })
 
-  it('hands a malformed JSON body back to the stock route, which answers its own 400', async () => {
+  it('answers malformed JSON with its own 400 and never hands it to the stock launcher', async () => {
     const server = await serve()
     const result = await post(`${server.url}/open-in-app/open`, '{not json')
     assert.equal(result.status, 400)
     assert.equal(result.json()['code'], 'bad-request')
-    assert.equal(server.stock.length, 1)
-    assert.equal(server.stock[0]?.body, '{not json')
+    assert.equal(server.stock.length, 0)
   })
 
-  it('leaves a non-owner request to the stock launcher and preserves its body', async () => {
+  it('answers a non-owner request with 403 and never hands it to the stock launcher', async () => {
     const server = await serve({ peer: { principal: { kind: 'guest' } } })
     const body = JSON.stringify({ app: 'vscode', path: `${ANCHOR}/src` })
     const result = await post(`${server.url}/open-in-app/open`, body)
-    assert.equal(result.status, 200, 'the guard itself did not refuse')
-    assert.equal(result.json()['ok'], true)
-    assert.equal(server.stock[0]?.body, body)
+    assert.equal(result.status, 403)
+    assert.equal(server.stock.length, 0)
   })
 
   it('lets the stock route enforce its own media type (415) without the guard reading anything', async () => {
@@ -670,7 +681,7 @@ describe('GET/HEAD /api/session.markdown (Copy as Markdown)', () => {
     }
   })
 
-  it('lets a local Session, a draft mirror and a missing sessionId reach the local Markdown route', async () => {
+  it('lets a local Session and a draft mirror reach the local Markdown route while missing sessionId is a 400', async () => {
     for (const id of ['session-local-only', DRAFT_SESSION_ID]) {
       const server = await serve({ mirrors: makeMirrors({ draft: true }) })
       const response = await fetch(`${server.url}/api/session.markdown?sessionId=${encodeURIComponent(id)}`)
@@ -680,8 +691,9 @@ describe('GET/HEAD /api/session.markdown (Copy as Markdown)', () => {
     }
     const noId = await serve()
     const response = await fetch(`${noId.url}/api/session.markdown`)
-    assert.equal(response.status, 200, 'the stock route owns the missing-id 400')
-    assert.equal(await response.text(), '# Session transcript\n')
+    assert.equal(response.status, 400)
+    assert.equal((await response.json() as { code: string }).code, 'bad-request')
+    assert.equal(noId.stock.length, 0)
 
     const unknown = await serve({ mirrors: makeMirrors({ mirror: false }) })
     const other = await fetch(`${unknown.url}/api/session.markdown?sessionId=session-local-mirror`)
@@ -689,12 +701,12 @@ describe('GET/HEAD /api/session.markdown (Copy as Markdown)', () => {
     await other.text()
   })
 
-  it('does not refuse a non-owner, and lets its auth answer instead', async () => {
+  it('answers a rejected request with 401 and never runs the stock Markdown route', async () => {
     const server = await serve({ peer: { rejection: 401 } })
     const response = await fetch(`${server.url}/api/session.markdown?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`)
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), '# Session transcript\n')
-    assert.deepEqual(server.stock, [{ path: '/api/session.markdown', body: LOCAL_SESSION_ID }])
+    assert.equal(response.status, 401)
+    await response.text()
+    assert.equal(server.stock.length, 0)
   })
 
   it('leaves POST on the Markdown path to the stock router', async () => {
@@ -731,7 +743,7 @@ describe('GET/HEAD /api/session.export (Session-log ZIP)', () => {
     }
   })
 
-  it('lets a local Session, a draft mirror and a missing sessionId reach the local export route', async () => {
+  it('lets a local Session and a draft mirror reach the local export route while missing sessionId is a 400', async () => {
     for (const id of ['session-local-only', DRAFT_SESSION_ID]) {
       const server = await serve({ mirrors: makeMirrors({ draft: true }) })
       const response = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(id)}`)
@@ -741,8 +753,9 @@ describe('GET/HEAD /api/session.export (Session-log ZIP)', () => {
     }
     const noId = await serve()
     const response = await fetch(`${noId.url}/api/session.export`)
-    assert.equal(response.status, 200, 'the stock route owns the missing-id refusal')
-    assert.equal(await response.text(), 'PK-local-zip')
+    assert.equal(response.status, 400)
+    assert.equal((await response.json() as { code: string }).code, 'bad-request')
+    assert.equal(noId.stock.length, 0)
 
     const unknown = await serve({ mirrors: makeMirrors({ mirror: false }) })
     const other = await fetch(`${unknown.url}/api/session.export?sessionId=session-local-mirror`)
@@ -750,12 +763,12 @@ describe('GET/HEAD /api/session.export (Session-log ZIP)', () => {
     await other.text()
   })
 
-  it('does not refuse a non-owner, and lets its auth answer instead', async () => {
+  it('answers a rejected request with 401 and never runs the stock export route', async () => {
     const server = await serve({ peer: { rejection: 401 } })
     const response = await fetch(`${server.url}/api/session.export?sessionId=${encodeURIComponent(LOCAL_SESSION_ID)}`)
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), 'PK-local-zip')
-    assert.deepEqual(server.stock, [{ path: '/api/session.export', body: LOCAL_SESSION_ID }])
+    assert.equal(response.status, 401)
+    await response.text()
+    assert.equal(server.stock.length, 0)
   })
 
   it('leaves POST to the stock router', async () => {
@@ -809,8 +822,4 @@ describe('path ownership', () => {
     assert.equal(mirroredPathOwner(tied, REMOTE_ROOT), 'a mirrored host')
   })
 })
-
-
-
-
 
