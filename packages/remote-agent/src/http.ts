@@ -784,10 +784,11 @@ const AGENT_HANDLERS = {
   /**
    * `@` session mention candidates for a mirrored Session, listed on the Host
    * that owns the remote session index. `service.sessionReferenceCandidates`
-   * looks the addressed Agent up only in the live registry and never resumes a
-   * cold Session; a non-live Session or a profile without the resolver answers
-   * `{ candidates: [] }`, while a resolver failure is the named
-   * `session/references-unavailable` (409) JSON failure.
+   * resolves the Session through `resolveReferenceAgent` (`sessionController.resolveAgent`,
+   * falling back to the live registry), so a cold Session is resumed the same way
+   * the native UI resumes it on open; an unknown Session or a profile without
+   * the resolver answers `{ candidates: [] }`, while a resolver failure is the
+   * named `session/references-unavailable` (409) JSON failure.
    */
   'session-reference-candidates': entry('session-reference-candidates', {
     POST: async (_route, body, { req, res, service }) => {

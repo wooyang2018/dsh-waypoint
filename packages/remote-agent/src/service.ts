@@ -2092,14 +2092,14 @@ export class RemoteAgentService {
   }
 
   /**
-   * List `@` session mention candidates from this Host's resolver, passively.
+   * List `@` session mention candidates from this Host's resolver.
    *
-   * The addressed Agent is looked up only through the live registry
-   * (`ctx.agents.get`), never through `resolveLiveAgent` or the controller's
-   * `resolveAgent`: opening the `@` menu must not resume a cold Session. A
-   * cold/unknown Session or a profile without `sessionReferenceResolver`
-   * answers `{ candidates: [] }`; a resolver failure becomes the named
-   * `session/references-unavailable`.
+   * The addressed Session is resolved through `resolveReferenceAgent`: it
+   * prefers `sessionController.resolveAgent` (resuming a cold Session the same
+   * way the native UI does when opening one) and falls back to the live
+   * registry (`ctx.agents.get`). An unknown Session or a profile without
+   * `sessionReferenceResolver` answers `{ candidates: [] }`; a resolver
+   * failure becomes the named `session/references-unavailable`.
    *
    * @param sessionId - remote Session id whose cwd ranks the candidates.
    * @param query - optional search text, passed to the resolver unchanged.
