@@ -217,8 +217,8 @@ describe('remote workspace files over the agent', () => {
     const calls: string[] = []
     const localPaths: string[] = []
     const service = {
-      async read(_scope: unknown, path: string, _range?: unknown, _signal?: AbortSignal) {
-        return { absolutePath: path }
+      async read(_scope: unknown, location: { path: string }, _range?: unknown, _signal?: AbortSignal) {
+        return { absolutePath: location.path }
       },
       async readBytes(_scope: unknown, _location: unknown, _options?: unknown, _signal?: AbortSignal) { throw new Error('unused') },
       async stat(_scope: unknown, _location: unknown, _signal?: AbortSignal) { throw new Error('unused') },

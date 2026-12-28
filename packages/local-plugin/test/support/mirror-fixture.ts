@@ -883,7 +883,17 @@ export function harness(
    * @param anchor - local anchor directory for that workspace.
    */
   function adoptWorkspace(id: string, anchor: string): void {
-    workspaces.set(id, { id, path: anchor, title: id, sessionIds: [], attachSession: async () => {}, detachSession: async () => {} })
+    const environmentId = environmentOf(`adopt-${id}`)
+    environmentDirectories.set(environmentId, anchor)
+    workspaces.set(id, {
+      id,
+      defaultEnvironmentId: environmentId,
+      path: anchor,
+      title: id,
+      sessionIds: [],
+      attachSession: async () => {},
+      detachSession: async () => {},
+    })
   }
 
   const agents = {
