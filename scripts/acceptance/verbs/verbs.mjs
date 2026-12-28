@@ -759,6 +759,50 @@ export const CORE_VERBS = {
    * The counts are what a mirror has to keep up with, so they are reported
    * separately from the events themselves.
    */
+  'session.export-guard': async context => {
+    const page = context.page
+    if (page === undefined) throw new Error('session.export-guard needs a browser page')
+    const localSessionId = String(
+      context.args.localSessionId
+      ?? context.scratch.localSessionId
+      ?? '',
+    )
+    if (localSessionId === '') throw new Error('session.export-guard needs args.localSessionId or a preceding session.create')
+    const path = `/api/session.export?sessionId=${encodeURIComponent(localSessionId)}`
+    const unauth = await fetch(`${new URL(page.url()).origin}${path}`, { redirect: 'manual' })
+    const unauthText = await unauth.text()
+    const authed = /** @type {{ status: number, text: string }} */ (await page.evaluate(async (target) => {
+      const response = await fetch(target, { credentials: 'same-origin' })
+      return { status: response.status, text: await response.text() }
+    }, path))
+    exact(
+      context.checks,
+      `${context.step}.core.unauthenticated-refused`,
+      'an unauthenticated request is not answered with a local export',
+      unauth.status === 401 || unauth.status === 403,
+      String(unauth.status),
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.mirror-refused`,
+      'an authenticated owner request for a mirrored Session is refused by the HTTP guard',
+      authed.status === 403 && authed.text.includes('mirror/unsupported'),
+      `${String(authed.status)} ${authed.text.slice(0, 160)}`,
+    )
+    return {
+      unauthStatus: unauth.status,
+      unauthText: unauthText.slice(0, 160),
+      authStatus: authed.status,
+      authText: authed.text.slice(0, 200),
+    }
+  },
+
+  /**
+   * Read the remote session's committed log.
+   *
+   * The counts are what a mirror has to keep up with, so they are reported
+   * separately from the events themselves.
+   */
   'session.snapshot': async context => {
     const api = requireApi(context)
     const sessionId = remoteSessionIdFor(context)

@@ -24,6 +24,7 @@
     "model-catalog.scenario.json": "8baf64ba6fc2f69f40121e717a2f0f68bd2f4d18680d4ff2f97939750a8ecad8",
     "model-menu.scenario.json": "378c80d3afefa43e4839be358f4e715641002998ac3b77766bd82f586712092f",
     "model-selection-refused.scenario.json": "e0388fa3466470f9ff79be0edc4f8e3ee327fa7a6e539b4fd4c8fff4ab8325c6",
+    "native3-mirror-acceptance.scenario.json": "d33eaee2ea7c666ab30e2204676b5152043ace18831b185102a96ecd2ec471dc",
     "new-session-global.scenario.json": "85c4c70596a73cef1fdd81849a4a6081120ffbcef6e4429e035dd46473ee9436",
     "new-session-twice.scenario.json": "8bc3f406833d3e926dfe15142e909d9d203379a3d7e00aa5fd07808f20e33d68",
     "permission-preset.scenario.json": "37f6ac097c5b0732d9b9ecc71b58788c1f379db38e8ebbc16d29b1f1a4b74d55",

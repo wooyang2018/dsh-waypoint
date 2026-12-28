@@ -1,0 +1,118 @@
+{
+  "id": "native3-mirror-acceptance",
+  "title": "A real native3 host runs the same build as the plugin and mirrors a remote workspace and session",
+  "requires": {
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": {
+      "mirrorRemote": true,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-accept-20261228-1806/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-accept-20261228-1806/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    { "verb": "host.wait-connected", "args": { "timeoutMs": 900000 } },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": { "matches": "^$buildBase" }
+      }
+    },
+    {
+      "verb": "agent.health",
+      "expect": {
+        "httpStatus": 200,
+        "ok": true,
+        "protocolVersion": 2
+      }
+    },
+    {
+      "verb": "agent.info",
+      "expect": {
+        "httpStatus": 200,
+        "ok": true,
+        "protocolVersion": 2,
+        "agentVersion": { "matches": "^$buildBase" },
+        "capabilities": {
+          "includes": [
+            "host.info",
+            "workspace.list",
+            "workspace.create",
+            "session.list",
+            "session.snapshot",
+            "session.follow",
+            "session.prompt",
+            "session.cancel",
+            "session.archive",
+            "session.unarchive",
+            "approval.answer",
+            "question.follow",
+            "question.answer",
+            "attachment.read",
+            "session.file-attachment",
+            "session.catalog",
+            "session.command",
+            "terminal.native",
+            "git.exec",
+            "workspace.changes",
+            "session.projections",
+            "forge.panel",
+            "bundles.ensure",
+            "session.queue",
+            "session.references",
+            "session.goal-events",
+            "session.jobs",
+            "session.team"
+          ]
+        }
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "connected": true,
+        "autoProvision": true,
+        "hostCount": 1,
+        "fileRouting": "active",
+        "workingDirectoryRouting": "active"
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/waypoint-accept-20261228-1806/workspace" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/waypoint-accept-20261228-1806/workspace" },
+      "expect": { "created": true, "path": "/tmp/waypoint-accept-20261228-1806/workspace" }
+    },
+    { "verb": "workspace.reconcile" },
+    {
+      "verb": "workspace.list",
+      "args": { "path": "/tmp/waypoint-accept-20261228-1806/workspace" },
+      "expect": { "present": true, "mirrored": true }
+    },
+    {
+      "verb": "session.create",
+      "expect": { "mirrored": true }
+    },
+    {
+      "verb": "mirror.lookup",
+      "expect": { "mirrored": true, "matchesCreated": true }
+    },
+    { "verb": "session.export-guard" },
+    {
+      "verb": "state.view",
+      "expect": {
+        "connected": true,
+        "mirroredWorkspaceCount": { "min": 1 }
+      }
+    }
+  ]
+}
