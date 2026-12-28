@@ -146,6 +146,8 @@
 
 `announce` 抛错（同步 `session/created` 监听器否决）时，`#createSession` 先 detach 再重抛，不留 entered-but-unpublished 的残留，并把 detach disposer 放进 `#sessionDetachers` 供删除影子调用。`session-announcement.test.ts` 在 DSH 会话服务与镜像服务的边界上断言草稿与 seed 都被 announce、复用草稿不重复 announce、否决时 store 无新增条目。
 
+`#createSession` 在 `sessions.enter` 之后、`announce` 之前经 `installTitleWriteGuard` 包装真实或夹具 Session 的 `append`。装不上时只 detach 已创建的入口、不宣布或登记这个 Session，再抛错。正常 detach 与 `announce` 失败都先撤销包装再释放原 Session；`#sessionDetachers` 存幂等的 detach disposer，避免同一 Session 的包装被释放两次。
+
 客户端在 `client/blank-visibility.ts` 处理两次投递造成的空窗：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是不同投递，而 `openSession` 走 `sessions.retain`，列表未发布 id 时直接抛 `unknown session`。`awaitBlankVisible` 先看列表是否已发布，否则在 `BLANK_VISIBILITY_BUDGET`（9 次、每次间隔 250 ms，共约 2 秒）内每轮先 `refresh()` 再等目标 id 出现或间隔到期；`client/api.ts` 借它决定打开成功，`routing.ts` 按创建失败（`toast.createSessionFailed`）与创建成功但打开失败（`toast.openSessionFailed`）区分文案。
 
 ### 草稿态与已实体化的镜像
@@ -154,7 +156,7 @@
 |---|---|---|
 | 提示 | 第一条提示触发 `#materializeBlankOnce` 创建远端会话，交接设置后转发；创建出远端会话后的重试按普通转发 | 直接转发 |
 | 归档 | 标记 `pending.abandoned` 并删除草稿（`no-remote-session`） | 先请求远端归档，成功后删除影子（§8） |
-| 重命名 | 本地写入允许；物化时 `#applyDraftTitle` 交接一次 | 只发远端 `renameRemoteFor` |
+| 重命名 | 先物化并挂载远端镜像，再只向远端改名；原草稿日志不写本地标题，首条提示复用同一远端 id（§8） | 只发远端（§8） |
 | `/` 菜单 | 按预设 + 远端根目录寻址，不创建远端会话 | 按远端会话 id 寻址 |
 | 命令执行 | `remoteSessionForCommand` 先物化，因 `command/run` 要进远端日志 | 直接转发 |
 | fork | `forwardFork` 回答 `undefined`，由原装实现处理；DSH 因缺完成轮次而拒绝 | 翻译边界后转发 |
@@ -200,7 +202,7 @@
 
 seed 还预热附件：`lastSeq` 越过后不会再有路径去取更早事件的字节，而 seed 是唯一看到这些引用的路径。`seedAttachments` 在本地会话存在之前用与实时路径共用的 `syncEventAttachments` 遍历过滤后窗口，按 host id 而不是按运行时取数；三条路径（实时流、快照重放、seed）共用一份“事件是否携带附件”的判定，避免图片在重建后永久空白。
 
-seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，因此依赖 `session/event` 监听器的机制不会为窗口运行：标题 pin 由 `#pinSeededTitle` 补，附件由 `seedAttachments` 补，变更摘要由 `seededChanges` 与 `#prefetchTurn` 补，提问锚点必须在任何 `tool/call` 之前由 `#createSeeded` 插到最早。**seed 绕过事件流，每个依赖事件监听的副作用都要在 seed 侧显式补一次。**
+seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，因此依赖 `session/event` 监听器的机制不会为窗口运行：附件由 `seedAttachments` 补，变更摘要由 `seededChanges` 与 `#prefetchTurn` 补，提问锚点必须在任何 `tool/call` 之前由 `#createSeeded` 插到最早。**seed 绕过事件流，每个依赖事件监听的副作用都要在 seed 侧显式补一次。**
 
 `agent/inbox/spliced` 与压缩括号在保留一侧的原因不同，详见 [session-events.md §9](session-events.md#9-压缩卡片的重建)；`user/message` 的检查点与摘要也不是注入，它们正是聊天里压缩卡片渲染的来源。
 
@@ -310,17 +312,17 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 `#syncHost` 每趟读一次远端目录与旁边的 `archivedSessionIds`：归档集合里的会话直接跳过，已有顶层影子若对应会话已归档或不在活动顶层集合里就 `#deleteShadow`。取消归档后远端 id 回到普通列表，下一趟同步 seed 新本地影子；不需要也不存在本地“恢复归档”动作。`#mirrorOne` 为每个会话包一层失败边界，一次坏快照只跳过那个会话并进 `failed` 列表，目录其余部分照常镜像，趟末记一条带前五项的 warn。
 
-### 重命名：远端先，但本地绝不先
+### 重命名：只写远端，读回重放
 
 `sessionController.rename` 对镜像的直接执行会把 `session/title` 追加到本地副本：侧栏立刻改，远端 UI 保留旧名，且这次改名在影子重建时消失。`installRemoteSessionRename`（`remote/rename.ts`）替换活实例的 `sessionController.rename`，与归档、[files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 的文件适配使用同一层实例替换，因为浏览器适配器看不到那次解析。
 
 顺序与归档一致：**远端先，失败两侧都不写。** 本地标题是重建时丢失的那份，先写会在一场拒绝后留下两本对不上的日志；远端失败时旧标题仍在两侧，用户看到一次拒绝并可重试。
 
-- 非镜像走原装方法；草稿 `remoteSessionId === ''` 也走原装并在本地写入，因为尚无远端对象（§4 交接表）。
+- 普通本地会话由原装方法处理；已归属镜像的插件空白草稿（即使 `remoteSessionId === '`）先物化远端，再调用远端 `renameRemoteFor`，不再走原装本地写入。
 - 已实体化镜像先 `assertForwardableTitle`：调用 `@deepseek-ai/dsh-session-title` 的 `normalizeSessionTitle(title, Number.MAX_SAFE_INTEGER)` 只判断是否为空；空或纯控制字符时以 `session/title-invalid` 在本机抛出，空标题不花远端往返。接受的标题原样交给 `renameRemoteFor`，规范化与宿主 `maxTitleBytes` 截断留给宿主机；该包是 `rename.ts` 的运行时依赖。
 - `renameRemoteFor` 先要求连接，再检查 `session.rename` 能力；缺能力以 `outdatedAgent('session rename')` 拒绝（`mirror/unsupported`、`error.agentOutdated`，提示重装），断连为 `host/not-connected`。两者分开，因为让用户重装一台只是掉线的机器是错误指引。随后 `#hosts.renameSession` 是唯一远端写入，返回已接受标题与本地日志当前 head 的 `seq` 作为乐观显示提示；不写本地事件。成功后的远端 `session/title` 重放更新投影（`mirror-lifecycle.test.ts` 证明重放后本地标题变化）。浏览器把 `rename` 拒绝作为原始 `error.message` 渲染；本机抛出的 `LocalError` 经 Host Gateway 到达时可能为 `gateway/internal` 加原始消息，而 `error.agentOutdated` 等 `ui` 键供本插件自己的通知表面使用。
-- 草稿的本地标题在物化交接时处理：`#materializeBlankOnce` 在创建远端会话之前先检查，如果本地草稿已被命名而 agent 缺 `session.rename`，直接以 `outdatedAgent` 拒绝，不创建远端会话、不转发提示、草稿与本地的名字保留；拒绝经 `reportBlankFailure` 上报。同一处还预检草稿选择的权限预设（`session.command`）与审批策略（`session.approval`），防止先造出一个无法展示的远端会话。
-- 远端会话已存在后的标题交接是尽力而为的一次转发：传输失败不改写本地草稿记录，也不丢弃那条提示，但排一条 `mirrorRenameFailed` 通知（`ui` 默认 `error.mirrorDraftTitleFailed`），因为远端自动起名后侧栏名称会漂回。交接在 `#materializeBlankOnce` 创建后、第一条提示转发前与模型、权限一起按顺序 await，每步失败由 `#handOverDraftStep` 命名日志并上报。
+- **插件空白草稿先物化再改名。** 未挂载 delegate 的 `PendingBlankSession` 由 `#renameUnstartedBlank` 在一次 `#materializeBlankOperation` 里创建并挂载远端，再对同一远端 id 调用 `#renameKnownRemote`。成功返回远端接受标题、本地日志没有标题写入；拒绝报告远端错误，但保留已挂载 delegate 与已知 id 供下一次改名或首条提示复用。并发改名共用参与中的 `renaming` 并等它的结果，`materializeBlank` 的发送方也先等标题请求结束才继续，避免提示提前进入正在命名的会话。
+- **原生空白草稿走同一原则。** `renameNativeDraftFor` 先检查无 `turn/start`、非子会话、属于未移除的镜像工作区，再进入 `#renameNativeDraft`：`#prepareNativeDraft` 用 `promotion.preparing` 单飞创建和挂载镜像，成功后只用同一远端 id 改名并把原草稿移到该镜像。挂载或远端拒绝保留已知身份供重试；首条提示复用已挂载的委托并等待正在进行的标题，标题被拒不应吞掉消息。物化需要时 `#checkDraftCapabilities` 在创建前拒绝缺失的 `session.create`、改名的 `session.rename`、预设的 `session.command` 或审批的 `session.approval`，不改本地标题。
 
 ### fork：宿主机切自己的分支
 
@@ -332,13 +334,13 @@ fork 不是复制一份日志。DSH `session/fork`（`@deepseek-ai/dsh-api-sessi
 
 ### 边界翻译只有三种结果
 
-三个入口里，侧栏行菜单的 fork（`ForkSessionInjected`、`menu.fork`）与 `session.fork` 快捷键按宿主自己的“最近完成轮次”切；聊天轮次页脚的“从此处分支”会带一个本地 `turn/end` 的 seq。那个 seq 属于投影编号，宿主机切的是它自己的日志：镜像会过滤远端事件（`request/header` 换成本地锚点、注入上下文丢弃）、追加本地事件（提问锚点、标题 pin，以及草稿复用日志中的 `model/selection`），两套编号不是常量偏移。
+三个入口里，侧栏行菜单的 fork（`ForkSessionInjected`、`menu.fork`）与 `session.fork` 快捷键按宿主自己的“最近完成轮次”切；聊天轮次页脚的“从此处分支”会带一个本地 `turn/end` 的 seq。那个 seq 属于投影编号，宿主机切的是它自己的日志：镜像会过滤远端事件（`request/header` 换成本地锚点、注入上下文丢弃）、追加本地事件（提问锚点，以及草稿复用日志中的 `local-only` 标记），两套编号不是常量偏移。
 
 `#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）查运行时的 `remoteToLocalSeq`，有 `replayWindow` 时只考虑窗口内条目。答案：
 
 - **`none`**：请求没有 `atSeq`，原样不传，让宿主机应用它自己的“最近完成轮次”规则。
 - **`seq`，精确**：请求的本地 seq 有映射时取**最大**远端 seq，覆盖落在同一点的所有远端事件；切到最大处才会包含用户看到的一切。
-- **`seq`，最近可见**：该点在本地独有（提问锚点或标题 pin）时取映射位置不高于请求点的**最大**远端 seq，即这份投影最后展示过的远端事件。宿主机支持用合成的 `forked` 结尾封闭落在未闭合轮次内部的边界，这是它的契约，不是近似。
+- **`seq`，最近可见**：该点在本地独有（例如提问锚点或合成的压缩结束）时取映射位置不高于请求点的**最大**远端 seq，即这份投影最后展示过的远端事件。宿主机支持用合成的 `forked` 结尾封闭落在未闭合轮次内部的边界，这是它的契约，不是近似。
 - **`refused`**：没有挂载的运行（运行时不存在或 `stopped`），或请求点及其下方没有窗口内映射，或窗口外请求无证明。错误为 `mirror/unsupported`（`error.mirrorUnsupported`），转发另一个编号空间的数字可能切在无关事件上或以误导的“event N does not exist”失败，所以不转发。
 
 **草稿委托给原装实现。** 草稿镜像没有远端会话，日志属于本机（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)），所以 `forwardFork` 对非镜像或 `remoteSessionId === ''` 返回 `undefined`，原装控制器处理。DSH 会因缺少完成轮次拒绝一个空草稿的 fork，这与空本地会话相同；关键是它不会为了一个会被拒的 fork 先创建远端会话。这是有意保留的限制。
@@ -352,10 +354,10 @@ fork 不是复制一份日志。DSH `session/fork`（`@deepseek-ai/dsh-api-sessi
 | 动作 | 服务与单元层 | 无页面真主机 e2e | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 | `packages/local-plugin/test/node/session-archive.test.ts`：远端先归档后删除影子、失败保留并通知、草稿只本地删除、能力门、远端归档/取消归档对同步的影响 | — | 验收场景 `session-archive`、`session-archive-refused`、`session-unarchive`、`session-create`；清单以 `scripts/acceptance/scenarios/` 为准 |
-| 重命名 | `test/node/remote-rename.test.ts`：转发、原样转发、收敛、空标题拒绝、被拒时不动本地、草稿名称与交接、能力与断连拒绝 | — | `session-row-rename`：行菜单改名到达远端日志 |
+| 重命名 | `test/node/remote-rename.test.ts`（已物化与插件空白草稿的远端先顺序、拒绝与重试、同远端复用）；`native-draft-title.test.ts`（原生草稿先创建与改名、首条提示复用）；`title-service-real.test.ts`（真实标题服务入口早退与写入保护） | — | `session-row-rename`（行菜单改名到达远端日志）；本分支的[隔离原件验收](../specs/2026-12-27-shadow-session-title-authority.md#验证与实施结果)覆盖插件空白草稿的控件与断连拒绝 |
 | fork | `test/node/remote-refusals.test.ts`：默认边界、本地边界翻译、不可镜像分支、缺能力拒绝、两个拒绝码过线；`mirror-subagent-start.test.ts` 等相关转发路径 | `packages/local-plugin/test-e2e/session-fork.e2e.ts`：默认边界、显式 `atSeq`、拒绝码过线 | `session-fork`：`Ctrl+Shift+F` 后远端新增且仅新增一个子会话 |
 
-fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**已知覆盖缺口**：重命名的“远端拒绝之后本地标题不动”只在 `remote-rename.test.ts` 有自动化证明，缺少可稳定构造拒绝响应（如另一个客户端同时改名）的真主机场景。
+fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**真实空白镜像的界面边界。** DSH 原生空白行不开放行菜单或双击改名；`client/mirrored-blank-title.ts` 对当前选中、宿主确认归属镜像的插件行提供本插件自己的 Rename 按钮与对话框，经 `sessions.using(...).binding.session.rename` 调用同一条远端先路径。已命名且已物化的当前行显示远端标题；未物化的插件空白草稿保留「新会话」文案但也可打开重命名入口，提交后才在原本地 id 上物化。隔离真实主机与 Chrome 已验证插件草稿的初始焦点、Esc 恢复、提交后标题与断连拒绝；已物化命名空白的重开显示、非当前隐藏、搜索可达性与原生草稿 UI 入口仍有实测缺口，证据范围与截图索引见规格页。
 
 ## 9. 相关页
 
@@ -364,3 +366,4 @@ fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻
 - 协议权威（端点、信封、错误表）：[protocol.md](protocol.md)
 - 锚点与工作区三态（镜像会话的 `cwd` 从哪来）：[workspaces.md](workspaces.md)
 - 改某处行为先看哪里：[architecture.md](architecture.md#6-想改某处行为看哪里)
+- 镜像标题的单一远端权威、草稿物化次序、两层写入边界与当前空白镜像行的展示：[镜像会话标题的单一远端权威](../specs/2026-12-27-shadow-session-title-authority.md)

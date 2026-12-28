@@ -260,6 +260,7 @@ export function provideSessionController(ctx: Context) {
  */
 export const DEFAULT_CAPABILITIES: readonly string[] = [
   'health', 'host.info', 'session.list', 'session.snapshot', 'session.event-page', 'session.follow',
+  'session.create',
   'session.prompt', 'session.cancel', 'session.archive', 'session.rename', 'file.read',
   'llm.catalog', 'session.file-attachment', 'attachment.read',
   // Both stream bridges require their advertised capability; a fixture that
@@ -754,6 +755,10 @@ export function harness(
   const announced: string[] = []
   /** When set, a forwarded rename fails so the remote-first path is observable. */
   let failRename: Error | undefined
+  /** Per-draft remote rename override, for concurrency probes. */
+  let renameGate: Promise<void> | undefined
+  let renameEntered: (() => void) | undefined
+  let renameResult: ((title: string) => string) | undefined
   let workspaceSeq = 0
 
   const store = {
@@ -1534,9 +1539,11 @@ export function harness(
      */
     async renameSession(_host: string, sessionId: string, title: string) {
       if (failRename !== undefined) throw failRename
+      renameEntered?.()
+      if (renameGate !== undefined) await renameGate
       renames.push({ hostId: host.id, sessionId, title })
       order.push(`rename:${sessionId}`)
-      return { title: title.trim() }
+      return { title: renameResult?.(title) ?? title.trim() }
     },
     async modelCatalog(_host: string) {
       catalogCalls += 1
@@ -1675,8 +1682,16 @@ export function harness(
    * store's own `create` — the same call that already forwards `session/event` to
    * the mirror.
    */
+  let failSessionGuard = false
   const sessionFactory = {
     async create(id: SessionId, meta: SessionHeaderMeta, seed?: readonly SessionEvent[]) {
+      // Make the returned append non-writable so title protection fails closed.
+      const guardCreation = (session: FakeSession): FakeSession => {
+        if (failSessionGuard) {
+          Object.defineProperty(session, 'append', { value: session.append, writable: false, configurable: false })
+        }
+        return session
+      }
       // The mirror hands a real `SessionEvent[]` (the folded remote log); this store
       // seeds from the wire shape instead. Both name the same fields, so the boundary
       // is where the two vocabularies meet and the cast is confined to this one line
@@ -1687,7 +1702,7 @@ export function harness(
         ...seed === undefined ? {} : { seed: seed as unknown as Snapshot['events'] },
       })
       return {
-        session: created,
+        session: guardCreation(created),
         detach: () => {
           sessions.delete(id)
           // DSH's store removes the detached entry, so a same-id replacement
@@ -1796,6 +1811,12 @@ export function harness(
     warnings,
     debugLines,
     setFailRename(value: Error | undefined) { failRename = value },
+    gateRename(gate: Promise<void>, entered: () => void) {
+      renameGate = gate
+      renameEntered = entered
+    },
+    releaseRename() { renameGate = undefined; renameEntered = undefined },
+    setRenameResult(value: ((title: string) => string) | undefined) { renameResult = value },
     setRemote(next: Summary[]) { remote = next },
     /** Current fake remote summaries, including children a forwarded start added. */
     remoteSummaries(): readonly Summary[] { return remote },
@@ -1860,6 +1881,8 @@ export function harness(
     },
     attachmentReads,
     setFailEnter(value: boolean) { failEnter = value },
+    /** Make the next created Session's append non-writable, so title protection fails closed. */
+    setFailSessionGuard(value: boolean) { failSessionGuard = value },
     setHostPhase(value: 'connected' | 'disconnected') { host.phase = value },
     setCreatedPreset(value: string | undefined) { createdPreset = value },
     /**

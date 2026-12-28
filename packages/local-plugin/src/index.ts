@@ -16,6 +16,7 @@ import { RemoteMirrorService } from './mirror/service.ts'
 import { assertAnsweringClientContract } from './mirror/answering-client.ts'
 import { installRemoteSessionArchive, checkArchiveContract } from './remote/archive.ts'
 import { installRemoteSessionRename, checkRenameContract } from './remote/rename.ts'
+import { installRemoteTitleServiceGuard } from './remote/title-service-guard.ts'
 import { installRemoteWorkspaceRename, checkWorkspaceRenameContract } from './remote/workspace-rename.ts'
 import { installRemoteOfficeKitRefusal, installRemoteWorkspaceFiles } from './remote/files.ts'
 import { installRemoteConfine } from './remote/sandbox.ts'
@@ -152,6 +153,22 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     'dsh-waypoint: tunnel and mirror lifecycle',
   )
 
+  // Bind the local titler to the mirror's ownership authority before the
+  // first Session is mounted. If DSH moved the private title-callback methods,
+  // report the refusal; the Session-level append guard remains the write
+  // boundary, never a silent local fallback.
+  ctx.inject(['sessionTitle'], child => {
+    child.effect(() => {
+      const outcome = installRemoteTitleServiceGuard(child, mirrors)
+      if (!outcome.report.active) {
+        ctx.logger.warn(
+          'dsh-waypoint: local session title protection is inactive (%s); mirrored titles remain remote-only and the Session write guard refuses local title appends',
+          outcome.report.missing.map(item => `${String(item.method)}:${String(item.reason)}`).join(', '),
+        )
+      }
+      return outcome.restore
+    }, 'dsh-waypoint: mirrored title service protection')
+  })
   // Install mirror ownership before the first host-store or connection await.
   await mirrors.start()
   await service.start()

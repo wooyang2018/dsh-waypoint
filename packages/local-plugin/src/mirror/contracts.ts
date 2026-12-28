@@ -72,6 +72,7 @@ import type {
   MirrorRuntime,
   RemoteChangeTarget,
 } from './types.ts'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type {
   ArchiveWorkspaceSessionResult,
   HostNotice,
@@ -278,6 +279,25 @@ export interface ArchivePort {
   archiveSupport(hostId: string): ArchiveSupport
   /** Rename the remote Session behind one local mirror. */
   renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }>
+  /** Rename a native mirrored-workspace draft remotely, or answer undefined for an ordinary local Session. */
+  renameNativeDraftFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }> | undefined
+}
+
+/**
+ * Ownership classification local title services and Session-level guards ask.
+ *
+ * A titled mirror and an unsent draft of a mirrored workspace are distinct
+ * resources, but neither may receive a title written by DSH's local titler.
+ * The port stays narrow so the title service adapter cannot learn anything
+ * about hosts, remote logs or model routing.
+ */
+export interface TitleOwnershipPort {
+  /** Whether this exact Session already belongs to a mirror. */
+  titleOwnedSession(session: Session): boolean
+  /** Whether a Session id belongs to a mirror or a native draft in a mirrored workspace. */
+  titleOwnedSessionId(localSessionId: string): boolean
+  /** Whether this exact Session is still a native draft in a mirrored workspace. */
+  titleOwnedNativeDraft(session: Session): boolean
 }
 
 /**

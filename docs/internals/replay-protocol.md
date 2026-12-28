@@ -7,7 +7,7 @@
 一个镜像会话同时存在三方状态：
 
 - **远端日志是唯一事实。** 它由拥有会话的远端 DSH 进程提交，序号连续，但可能被截断、压缩、重启换号，或由更新版本的 DSH 写出。
-- **本地 DSH Session 是本地投影。** 它只能追加，却与远端使用不同的编号：投影会过滤远端注入上下文、改写本地锚点、为本地标题 pin 追加事件、记录空洞，并在必要时合成一条压缩结束事件。同一条远端事件也可能落在同一个本地序号上，或没有对应节点。
+- **本地 DSH Session 是本地投影。** 它只能追加，却与远端使用不同的编号：投影会过滤远端注入上下文、改写本地锚点、记录空洞，并在必要时合成一条压缩结束事件。同一条远端事件也可能落在同一个本地序号上，或没有对应节点。
 - **本地没有第三份可恢复的进度。** `mirrors.json`（`MIRROR_VERSION=3`）只保存工作区绑定与测试可见性；会话记录、`lastSeq`、序号映射和已验证窗口只活在当前挂载运行时的内存里。影子被删除或进程退出后，下一次同步从远端快照重新 seed 新本地 id 的影子和新表，不恢复旧投影，也没有需要对齐的磁盘游标。
 
 重放的核心不是把事件复制过来，而是维持一个不变量：**本地最终呈现的是远端已提交日志的一份可解释投影，而没能呈现的部分必须有可观察的记录。**
@@ -51,7 +51,7 @@
 
 本地写入分两类，只是它们都落在同一份本地日志里，才需要登记：
 
-- **有意保留的本地事件。** `request/header` 锚点只声明 `ask_user_question`，不表达远端工具表；`session/title` pin 是让本机标题服务对远端拥有的对话收手的机制，不是重命名；当 pin 无法写下时，本机标题提供者写出的 `session/title-llm-request` 也算本地写入。这些类型远端也会写，只能按 `MIRROR_WRITES_TOO` 的类型成员关系做宽松识别，代价是远端同类型的一条可能被读成本地追加。另有 `plugin:dsh-waypoint/log-gap` 与 `plugin:dsh-waypoint/routing-miss` 两个诊断插件记录。
+- **有意保留的本地事件。** `request/header` 锚点只声明 `ask_user_question`，不表达远端工具表；标题类型与请求头、诊断记录不同：`session/title` 与 `session/title-llm-request` 不在 `MIRROR_WRITES_TOO` / `MIRROR_LOCAL_APPENDS` 中，本地没有 pin 或兜底写点；镜像只从远端日志经 `appendRemoteEvent` 的 `withRemoteTitleReplay` 一次性授权重放这两类事件，保留原来源。`installTitleWriteGuard` 拒绝其他直接 `Session.append`，所以它们出在记录水位线之上是远端内容证据。另有 `plugin:dsh-waypoint/log-gap` 与 `plugin:dsh-waypoint/routing-miss` 两个诊断插件记录。
 - **仅由本机按固定标记恢复的事件。** 无法表示的远端摘要不追加，而用 `compaction/end` 关闭已打开的事务；它带固定文本 `SYNTHETIC_COMPACTION_END_ERROR`，不靠类型猜测，并仍在重叠名单中，因为崩溃可能发生在合成追加与记水位之间。
 
 `MIRROR_LOCAL_APPENDS` 与 `isMirrorLocalAppend`（`packages/local-plugin/src/mirror/events.ts`）把重叠名单与 `local-only` 类型合为可判定的谓词，并包含本插件命名空间。它告诉 `#transcriptBeyondRecord` 哪些内容可能是本机追加的；远端 `plugin:` 记录与只由远端产生的 `user/message`、`turn/end`、`model/selection` 都不在内，因此不会被误当本地内容抬水位。

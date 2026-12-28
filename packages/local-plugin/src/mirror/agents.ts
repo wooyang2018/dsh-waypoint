@@ -153,6 +153,7 @@ export class RemoteMirrorAgent implements MirrorAgent {
   inject(): void {
     // Remote context injection is not part of the mirror protocol yet.
   }
+
 }
 
 /** A blank local Agent that creates its remote Session on the first prompt. */
@@ -167,6 +168,16 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
   #pending: PendingBlankSession
   #delegate: RemoteMirrorAgent | undefined
   #materializing: Promise<RemoteMirrorAgent> | undefined
+
+  /**
+   * Bind the delegate materialized by a remote-first rename, before any prompt.
+   * Both fields are updated: the pending draft already existed when the rename
+   * started, and a prompt arriving during that await must not start creation.
+   */
+  attachDelegate(delegate: RemoteMirrorAgent): void {
+    this.#pending.delegate = delegate
+    this.#delegate = delegate
+  }
 
   constructor(mirror: RemoteMirrorService, pending: PendingBlankSession, ctx: Context, options: MirrorModelSelection) {
     this.#mirror = mirror
@@ -273,6 +284,10 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
 
   async #ensure(): Promise<RemoteMirrorAgent> {
     if (this.#delegate !== undefined) return this.#delegate
+    if (this.#pending.delegate !== undefined) {
+      this.#delegate = this.#pending.delegate
+      return this.#delegate
+    }
     if (this.#materializing !== undefined) return this.#materializing
     const operation = this.#mirror.materializeBlank(this.#pending)
     this.#materializing = operation

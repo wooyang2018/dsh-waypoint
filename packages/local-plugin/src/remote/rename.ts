@@ -91,21 +91,30 @@ export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & 
     rename: async (request: RenameRequest): Promise<RenameValue> => {
       const localSessionId = String(request.sessionId)
       const target = mirrors.mirrorFor(localSessionId)
-      // Not a mirror: an ordinary local Session renames exactly as it always
-      // did, through the stock method and nothing else.
-      if (target === undefined) return originalRename(request)
-      // A draft has no remote Session yet, so there is nothing to rename there.
-      // The local write is correct, and `#materializeBlankOnce` applies the
-      // title once the remote Session exists.
-      if (target.remoteSessionId === '') return originalRename(request)
+      // A native draft of a mirrored workspace is not addressable through
+      // `mirrorFor`, which other adapters use for already-owned mirrors. It has
+      // its own remote-first branch; an unrelated local Session still goes to
+      // the stock method unchanged.
+      if (target === undefined) {
+        // A local Session only qualifies as a native draft when it has a
+        // canonical mirrored anchor and no remote association. An empty title
+        // is refused before even asking the ownership classifier, so ordinary
+        // Sessions keep exactly the stock method and its error.
+        if (normalizeSessionTitle(request.title, Number.MAX_SAFE_INTEGER) !== '') {
+          const title = assertForwardableTitle(request.title, localSessionId)
+          const native = mirrors.renameNativeDraftFor(localSessionId, title)
+          if (native !== undefined) return native
+        }
+        return originalRename(request)
+      }
       // Nothing is written locally before this point. The title service refuses
       // an unusable title itself, and letting that refusal happen over the wire
       // would mean paying a round trip to learn what this machine already knows.
       const title = assertForwardableTitle(request.title, localSessionId)
-      // Remote first, and the only write. `renameRemoteFor` refuses when the host
-      // is disconnected or its agent cannot rename a remote Session; both leave
-      // the old title in both logs, which is the honest outcome. The replayed
-      // `session/title` that follows a success is what updates the projection.
+      // Remote first, and the only write. For a pending draft the service
+      // creates and mounts its remote Session through the shared materialization
+      // promise before forwarding this title. A refusal leaves the local draft
+      // (or mounted mirror) under its old name.
       return mirrors.renameRemoteFor(localSessionId, title)
     },
   }, name => {

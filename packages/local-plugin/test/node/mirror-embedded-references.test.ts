@@ -121,13 +121,11 @@ describe('sequence references embedded in mirrored event payloads', () => {
       const firstRequest = firstLocal.find(event => event.type === 'session/title-llm-request')
       assert.ok(firstRequest !== undefined)
       assert.deepEqual(messageSeqsOf(firstRequest), [0])
-      const remoteTitle = firstLocal.find(event => event.type === 'session/title'
-        && (event.data.source as { kind?: string } | undefined)?.kind === 'fallback')
-      const pin = firstLocal.find(event => event.type === 'session/title'
-        && (event.data.source as { kind?: string } | undefined)?.kind === 'user')
+      const remoteTitles = firstLocal.filter(event => event.type === 'session/title')
+      assert.equal(remoteTitles.length, 1, 'only the remote title is appended, with no local pin beside it')
+      const remoteTitle = remoteTitles[0]
       assert.ok(remoteTitle !== undefined)
-      assert.ok(pin !== undefined, 'the local title pin was appended beside the remote title')
-      assert.notEqual(pin.seq, remoteTitle.seq)
+      assert.equal((remoteTitle.data.source as { kind?: string }).kind, 'fallback')
       const runtime = test.service.runtimeForLocalSession(test.record.localSessionId)
       assert.ok(runtime !== undefined)
       assert.equal(

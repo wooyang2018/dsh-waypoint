@@ -18,6 +18,8 @@
 
 ## 1. 两条公理
 
+1. **不重复优先于补齐。** 追加是唯一不能撤回的操作，而且 DSH 的 goal 等投影会锁存第一条错误。记录落后于已经呈现的本地内容时，`#transcriptBeyondRecord` 把水位抬到快照游标并记 `record-behind`，不把已有内容再追加一次。
+
 判据是：
 
 > **写者唯一：只有远端进程写会话状态。**
@@ -41,13 +43,12 @@
 | 乐观 `user/message` | 若写入，按下回车即可显示气泡 | 违反 | **不写。** `#sendPrompt` 只把提示交给远端，看到的气泡是重放回来的持久消息；代价是感知延迟一次往返 |
 | 合成 `turn/end` | 若写入，可用于取消时或挂载时关闭失去远端的轮次 | 违反 | **不写。** 轮次由远端 `turn/end` 闭合；取消后界面保持 running，直到远端自行结束并通过 `#settleColdRemote` 报告 idle |
 | `model/selection` | 草稿选择需要可见；已物化选择由远端记录 | 视写点而定 | **草稿记在 `PendingBlankSession.selection`，不写日志；已物化镜像只转发。** 选择器在往返中读 `runtime.pendingSelection`，远端重放回填后清除；失败必须报出，不留本地副本 |
-| `session/title`（`source.kind: 'user'`） | 标题服务只在用户来源标题上停止自动命名与兜底 | 保留的本地例外 | **`#pinMirroredTitle` 与 `#pinSeededTitle` 保留。** 它让本机标题服务不为远端拥有的会话写自动标题，或在装了 `all-prompts` 时花一次模型调用；代价是每次挂载或远端标题变化多一条本地用户来源标题，且它与远端同类型，识别按类型成员关系放宽 |
-| `session/title-llm-request` | pin 未能写下时本机标题提供者记录其辅助请求 | 保留的本地例外 | 与远端同类型，靠 `MIRROR_WRITES_TOO` 的重叠成员资格识别 |
+| `session/title`、`session/title-llm-request` | 远端日志里的标题与标题模型请求 | 违反写者唯一 | **不写，只重放远端事实。** 它们不在 `LOCAL_WRITE_REGISTRY`、`MIRROR_WRITES_TOO` 或 `MIRROR_LOCAL_APPENDS` 中；镜像日志里的两类事件只来自 `appendRemoteEvent` 的 `withRemoteTitleReplay` 专用重放并保留原来源。`installRemoteTitleServiceGuard` 让本机标题服务对镜像和镜像工作区的原生空白草稿入口早退，`installTitleWriteGuard` 拒绝其他直接 `Session.append`；旧 pin 不迁移 |
 | `request/header`（本地锚点） | 远端工具表描述的远端工具在本地没有调用者 | 保留的本地例外 | 只在快照声明了定时提问 schema 时由 `localQuestionHeader` 造一个只含 `ask_user_question` 的头，让本地提问投影工作；不据此推断远端工具集，`contextBreakdown.toolsTokens` 描述的是这个假头 |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，属于本插件自己的命名空间 | 保留的本地例外 | 经 `MirrorRecordWriter` 用 DSH 插件记录格式写入；只在本次进程可读，重建后丢失，远端从不接收 |
 | 合成 `compaction/end` | 关闭无法在本地表示的压缩事务 | 必要的本地写入 | 见 [replay-protocol.md](replay-protocol.md#压缩事务为什么要有显式状态机)。固定错误文本是身份标记，类型与远端重叠所以也进重叠集合 |
 
-其余写入路径按写者唯一处理：队列归远端；沙箱模式、权限预设与审批策略来自远端日志，切换走 `setPermissionPresetOnHost` 与转发；标题 pin 是日志内的显式例外，否则重命名与归档都远端先。代价是提示、模型选择和队列变更各多一次往返，断连时队列停在上一次远端写下的重放结果。
+其余写入路径按写者唯一处理：队列归远端；沙箱模式、权限预设与审批策略来自远端日志，切换走 `setPermissionPresetOnHost` 与转发；重命名和归档都远端先，标题只在远端接受后由重放更新投影。代价是提示、模型选择和队列变更各多一次往返，断连时队列停在上一次远端写下的重放结果。
 
 队列不在这张表里。它归远端 Agent 所有：镜像重放远端写的 `agent/inbox/spliced`，用随快照合并的 pending 读取（旧 agent 回退到同车道的 `GET /sessions/:id/pending`）读远端当前队列，编辑、删除、steer 转发到远端 `sessionController.updateQueue`。机制见 [sessions.md](sessions.md#收件箱远端唯一的队列) 与 [session-events.md](session-events.md#冲刷不止一个调用者)。
 
@@ -81,8 +82,7 @@
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内保留 |
 | `agent/inbox/spliced`（队列行） | **重放**远端写的队列历史，镜像不写 | 有，就是远端 Agent 的队列 | 随窗口重放；不随窗口出现的条目可由远端 pending 读补齐 |
 | `model/selection` | 只从远端重放 | 有 | 窗口内保留；草稿不写选择事件 |
-| `session/title` | 远端重放可写；本地 pin 也写同类型 | 有（可能带不同来源） | 远端标题在窗口内重放；本地 pin 丢失后由 `#pinSeededTitle` 或重放监听重新 pin |
-| `session/title-llm-request` | 远端或本机标题提供者 | 有 | 窗口内重放；本机生成的缺失 |
+| `session/title`、`session/title-llm-request` | 只从远端日志重放（原来源，经 `withRemoteTitleReplay`）；本机标题服务与直接 append 都不写 | 有（本地保存的只有重放来的远端那一份） | 窗口内由重放保留；远端没有标题时本地也没有本地兜底 |
 | `request/header`（本地锚点） | `localQuestionHeader`，仅当远端快照声明定时提问 | 远端有自己那份，被有意丢弃 | 每次 seed 按远端声明重新制造 |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | `#appendPlaceholder`、`WorkspaceAttribution` | 没有 | 丢失；诊断历史不跨重建 |
 | 合成 `compaction/end` | `#suppressCompaction` | 远端有正常结束，但本机这条不是它 | 丢失；挂载时的 `CompactionLedger.fromLocalEvents` 只从仍在内存的日志恢复 |
@@ -173,14 +173,14 @@ goal 的轮次计数是最需要保全的输入：远端续跑每轮追加一条
 
 `toSeedEvent` 把普通替换改成追加，因为截断窗口可能落在替换链中间，原样 `replace` 会指向不存在的节点；只有本地交集仍非空的压缩检查点保留为 `replace`，交集为空的检查点由 `#buildSeedWindow` 丢弃，不降级。`request/header` 不来自远端重放；远端声明定时提问时由 `#createSeeded` 在 seed 最前插入本地 `localQuestionHeader`，声明前先经 `declaresTimedQuestions`。摘要的 `rawOutput` 裁为 reasoning，摘要的审计引用映射成本地序号。
 
-seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的副作用都要显式补：`#pinSeededTitle` 挂载后 pin 标题；`seedAttachments` 在创建 Session 前按过滤后窗口预热附件；`#prefetchTurn` 在挂载后按 `seededChanges` 取变更摘要；重放目录由 `noteReplayedDirectory` 在 seed 时记录给 `workingDirectory` 回答。后文的拦截与呈现规则对 seed 与实时路径一视同仁。
+seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的副作用都要显式补：`seedAttachments` 在创建 Session 前按过滤后窗口预热附件；`#prefetchTurn` 在挂载后按 `seededChanges` 取变更摘要；重放目录由 `noteReplayedDirectory` 在 seed 时记录给 `workingDirectory` 回答。标题无需事后 pin：远端标题事件随快照 seed，本机标题服务入口与在 `#createSession` 的 announce 前装好的标题写入边界都对镜像早退。后文的拦截与呈现规则对 seed 与实时路径一视同仁。
 
 ### 3.4 重建到底丢了什么
 
 | 状态 | 重建后 | 后果 |
 |---|---|---|
 | 队列行 | 窗口内的 `agent/inbox/spliced` 随 seed 重放；窗口外只能由之后读到的远端 pending 补 | 断连时回落到重放的 `inbox` 投影，停在远端已写进日志的样子 |
-| 标题 pin | 远端标题随窗口重放，若窗口无用户来源标题则本机重新 pin | 每次重建多一条本地用户来源标题 |
+| 标题 | 窗口内只重放远端 `session/title` 与 `session/title-llm-request`（原来源）；网络重建后的新投影由远端活动快照恢复 | 远端没有标题时本地也没有本地兜底；旧本地 pin 不迁移、不转发 |
 | `plugin:dsh-waypoint/*` 诊断记录 | 消失 | 空洞和归属告警的历史不可查 |
 | `actionCards.queued` / `pendingStatus` | 只按重放的 splice 与 `source.kind === 'action-cards'` 消息重算；`turn/start` 清空 calls | `queued` 等于远端写下的排队数；上一轮没结果的提案不留卡片 |
 | 附件字节 | 只预热过滤后窗口内引用到的附件 | 更早窗口或未取到的图片保持空白，缓存不重试 miss |
@@ -227,14 +227,13 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 | 模型选择 | **只转发** | `installSelection` / `#forwardSelection` 发给宿主机；已物化镜像不写本地日志，草稿记 `PendingBlankSession.selection`，在首次提示前转发一次 |
 | 沙箱模式与权限预设 | **只转发** | `setPermissionPresetOnHost` 把主机的 `/permission <preset>` 命令转发过去，三项事件由远端回放；草稿记 `PendingBlankSession.permissionPreset` |
 | 审批策略 | **只转发** | `forwardApprovalPolicy` 写主机的策略路由；草稿记 `PendingBlankSession.approvalPolicy` |
-| 重命名 | **远端先** | `remote/rename.ts` 校验可转发的标题后调 `renameRemoteFor`，成功后由重放的 `session/title` 更新本地；失败两侧都不写 |
+| 重命名 | **只远端** | 已物化镜像走 `renameRemoteFor`，插件空白草稿经 `#renameUnstartedBlank` 先物化远端并挂载，原生草稿经 `renameNativeDraftFor` → `#renameNativeDraft` 先物化再改名；三者都只在远端接受标题后由重放的 `session/title` 更新投影，失败两侧都不写本地来源标题 |
 | 归档 | **远端先** | `remote/archive.ts` → `archiveRemoteFor` 先请求远端归档，成功后才 `#deleteShadow`；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机 `updateQueue`；`createMirrorInbox` 的 mutator 全答否，读远端后刷新 |
-| 标题 pin | 仅本地 | `#pinMirroredTitle`，使本机标题服务停止自动命名（§1.1） |
 | Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`；`RemoteForgePanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
 | 归档后的 worktree 清理回执 | **只转发** | `#forgeArchiveReceipts` 只做 id 路由；`worktreeCleanup(localId, revision)` 发往原远端 id，原生结论原样回来，不在本地猜清理时机或合成结果 |
 
-两个写表遵循同一个判据：**失败后不留下一个自称成功却无人能修的状态。** 重命名本地先写会让侧栏立刻改而远端保留原名，且本地标题会在下一次重建丢失；所以本地只重放远端 `session/title`。标题 pin 与重命名共享类型，但 pin 只在本机向标题服务声明停止，不是用户重命名的成功回执。
+两个写表遵循同一个判据：**失败后不留下一个自称成功却无人能修的状态。** 重命名本地先写会让侧栏立刻改而远端保留原名，且本地标题会在下一次重建丢失；所以本地只重放远端 `session/title`。本机标题服务的早退是上层入口检查，`Session.append` 的专用重放授权是下层写入边界，两者都不生成标题回执。
 
 ### 4.3 本地权威覆盖远端
 
@@ -257,9 +256,8 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 
 ### 4.5 本地身份伪造
 
-日志内有一种本地事件会与远端事实同形：`session/title` pin 写成 `source.kind: 'user'`，日志里与真实用户重命名不可区分。pin 本身必要：`titleService.rename` 是唯一写出用户来源标题的入口，DSH 的 `onUserMessage` 与 `ensureFallback` 只在用户来源上收手。
+**当前已经没有伪造型的本地标题写入。** 本地 pin 及把标题写成 `source.kind: 'user'` 的第二写者都已移除；镜像日志里的 `session/title` 与 `session/title-llm-request` 只由 `appendRemoteEvent` 的专用远端重放写入，用户、provider、fallback 等来源原样保留，不由本机改写。它们不在 `LOCAL_WRITE_REGISTRY`、`MIRROR_WRITES_TOO` 或 `MIRROR_LOCAL_APPENDS` 中，所以出现在记录水位线之上时是远端内容证据，而不是本机伪造；真正的本地写入在进入日志前就被 `installTitleWriteGuard` 拒绝。授权是一次性的，以具体 Session 对象为键，不依赖事件载荷或类型成员资格。
 
-识别方式是现实的限制：`MIRROR_WRITES_TOO` 的**类型成员资格**。`session/title` 与 `session/title-llm-request` 远端也会写，`#transcriptBeyondRecord` 只能说“这条可能是本机写的”。另一个方向（远端同类型被当成本地追加）只损失一次重复检测，代价比反向错把本机内容读成远端并抬重放地板小，所以成员资格取宽松的一侧。若要收紧到不靠类型，需要给 pin 一个只有本机能写的标记，例如 `plugin:` 命名空间或 `surface` 元数据位；在加入标记前，重叠名单是唯一的识别表，但它是成员名册而非身份证明。
 
 合成 `compaction/end` 例外地有可识别标记：固定 `error` 文本 `SYNTHETIC_COMPACTION_END_ERROR` 让 `CompactionLedger.fromLocalEvents` 挂载时恢复被抑制的 `compactionId`；它仍在 `MIRROR_WRITES_TOO`，因为从合成追加到水位更新的窗口内可能崩溃。本插件两个诊断插件记录有独立命名空间，不与远端记录混淆。
 
@@ -287,7 +285,7 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 
 **（一）草稿的旋钮记在 `PendingBlankSession`，不追加进草稿日志。** 权限预设、审批策略、模型选择在草稿上都没有远端对象可写，但物化会复用草稿的这份本地日志：`#ensureMirrorOnce` 对一个仍存活的草稿经 `#teardownStalled` 交给 `#reattachExisting`，后者只在现有 Session 上重放快照后缀，既有事件不移除。若把权限或模型事件追加进草稿日志，它们会留在成为镜像的日志里，并在挂载时被 `#transcriptBeyondRecord` 当成水位线以上、本机也无法解释的远端内容，把重放地板抬到快照游标，丢失其间的远端事件（§3.2 的 latch 风险、§4.5 的伪造风险都由此放大）。
 
-现行规则：`setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 把值记在 `PendingBlankSession.permissionPreset` / `approvalPolicy` 并返回 `'draft'`；`selectForBlank` 记 `selection`。`#materializeBlankOnce` 在远端会话创建成功后、第一条提示转发之前依次调用 `#applyDraftTitle`、`#applyDraftSelection`、`#applyDraftPermission`，三项都 await，失败如实报告；草稿选择与空白物化只在次数上做一次，已转发同一选择时不重发。审批与权限缺失相应能力时在创建远端会话之前以 `outdatedAgent` 拒绝，避免留下无可展示对话的远端会话。适配器仅在 `'not-mirror'` 时回落原装方法。
+现行规则：`setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 把值记在 `PendingBlankSession.permissionPreset` / `approvalPolicy` 并返回 `'draft'`；`selectForBlank` 记 `selection`。`#materializeBlankOnce` 在远端会话创建成功后、第一条提示转发之前依次调用 `#applyDraftSelection`、`#applyDraftPermission`，两项都 await，失败如实报告；标题不走这条交接：改名先物化并挂载，再由远端接受标题，成功与拒绝都不改本地草稿日志。单选与空白物化只在次数上做一次，已转发同一选择时不重发。草稿要交接预设、审批或连接/创建能力缺失时，`#checkDraftCapabilities` 在创建远端会话之前以 `outdatedAgent` 拒绝，避免留下无可展示对话的远端会话。适配器仅在 `'not-mirror'` 时回落原装方法。
 
 **（二）已连接才读宿主机 pending，否则回落已重放投影。** `pendingQueues(runtime)` 先问主机相位；不是 `connected` 就答 `undefined`，把读者交给 `queuedInput(runtime.session)` 的 `inbox` 投影。`runtime.pending` 是上一次主机答复，无时间戳可证明它现在仍准，已排空的队列不能继续当当前输入；断连时的重放是主机确实写进日志的事实。代价被接受：主机已接受但还没写进日志的条目在连接恢复前不可见。实现不保存 `runtime.pendingAt` 一类快照时间。
 
@@ -339,7 +337,7 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 实现按两条公理收敛，代价集中在四处：
 
 - **重放尽量无损（§3.2）。** 注入白名单之外的事件一律保留，包括远端 `plugin:*` 记录与未知来源；本地日志因此多出远端上下文节点。新增事件类型必须复核 `#transcriptBeyondRecord` 与 `MIRROR_LOCAL_APPENDS` 的边界，否则真实远端内容可能被误认成本机追加。[replay-protocol.md](replay-protocol.md#本地写入的身份) 给出豁免与识别规则。
-- **写操作多一次远端往返（§1.1）。** 提示、模型选择、队列变更、重命名与归档都不在本地先写；断连时队列停在上次重放的记录，取消后界面保持 `running` 直到远端重放 `turn/end`。只允许具名本地例外：标题 pin、定时提问锚点、诊断记录与合成压缩结束。
+- **写操作多一次远端往返（§1.1）。** 提示、模型选择、队列变更、重命名与归档都不在本地先写；断连时队列停在上次重放的记录，取消后界面保持 `running` 直到远端重放 `turn/end`。只允许具名本地例外：定时提问锚点、诊断记录与合成压缩结束；标题没有本地写点。
 - **不可重建的状态留在日志外（§2、§4.7）。** 草稿的模型、权限与审批选择记在 `PendingBlankSession`，测试可见性记在 `testHidden`，工作区绑定记在 `mirrors.json`；会话记录、映射与重放表只在运行时内存。
 - **缓存与上游缺值都有边界（§4.6）。** 保留的缓存只可能让答案旧或小；远端归档集合每趟同步重读，不缓存为权威。`permissions` 在窗口缺值时兜底到本机部署常量，是 `@deepseek-ai/dsh-permission-presets` 的限制（§4.1），本仓库不能用第二条读路径绕过。
 
