@@ -31,7 +31,7 @@ function forgeClientDouble() {
         calls.push({ sessionId, method: request.method, args: request.args, signal })
         yield { directory: '/srv/project', worktree: { editable: false } }
       },
-      ensureForgeBundle: async () => { throw new Error('mirror adapter must not drive ensure') },
+      ensureManagedBundle: async () => { throw new Error('mirror adapter must not drive ensure') },
     } as unknown as RemoteAgentClient,
   }
 }

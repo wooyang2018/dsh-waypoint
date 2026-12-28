@@ -47,7 +47,7 @@ import {
   terminalRetainPath,
   terminalShellsPath,
   terminalWatchPath,
-  forgeEnsurePath,
+  bundlesEnsurePath,
   forgePanelCallPath,
   forgePanelWatchPath,
   workspaceDeletePath,
@@ -1326,7 +1326,7 @@ describe('every agent route answers its own method', () => {
     'session-reference-candidates': { path: AGENT_ROUTES.sessionReferenceCandidates, method: 'POST' },
     'forge-panel-call': { path: forgePanelCallPath('s1'), method: 'POST' },
     'forge-panel-watch': { path: forgePanelWatchPath('s1'), method: 'POST' },
-    'forge-ensure': { path: forgeEnsurePath(), method: 'POST' },
+    'bundles-ensure': { path: bundlesEnsurePath(), method: 'POST' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
   /** The narrowest host that survives every handler being dispatched. */

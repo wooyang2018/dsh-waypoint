@@ -1,68 +1,89 @@
 # 影子镜像重放：分布式日志投影协议
 
-这页写给要修改镜像会话读取路径的人：它回答“为什么重放远不是把远端事件逐条 append，以及这些特殊处理背后的统一原则是什么”。具体的事件字段表、空洞状态和测试入口见 [上行事件与压缩](session-events.md)；本地状态该不该留、冲突怎么判见 [本地状态的所有权](local-state-ownership.md)。
+这页写给要修改镜像会话读取路径、设计恢复机制或评审重放改动的人。它回答：远端日志怎样成为本地 DSH Session 的一份投影，哪些不变量不能破坏，重放决策与副作用在哪里分开，以及哪些改动要登记本地写入、引用白名单和压缩台账。读路径的通道、游标与洞的五种状态在 [上行事件与压缩](session-events.md)；镜像状态的所有权与新增状态判据在 [本地状态的所有权](local-state-ownership.md)；会话的出生、归档、重命名与 fork 在 [sessions.md](sessions.md)。
 
 ## 为什么不能直接回放日志
 
-一个镜像会话同时存在三份状态：
+一个镜像会话同时存在三方状态：
 
-- **远端日志**是权威事实，序号连续，但可能被截断、压缩、重启或由新版本 DSH 写出。
-- **本地 DSH Session** 是只能追加的投影。它会被丢弃远端注入上下文、写入本地问题锚点、缺口记录和合成的压缩结束事件，因此本地序号与远端序号不相等。远端标题（`session/title`、`session/title-llm-request`）原样重放，本地没有 pin 或兜底标题写点。
-- **`mirrors.json` 只保存工作区绑定与测试可见性**（`version`、`workspaces`、`testHidden`）；会话的 `lastSeq`、序号映射与已验证窗口只活在内存的已挂载运行时里。影子被删除或进程崩溃后，本地投影与内存表一起消失，下一次启动从远端快照重新 seed 一个新本地 id 的影子和一张新表，不存在需要对齐的磁盘进度。
+- **远端日志是唯一事实。** 它由拥有会话的远端 DSH 进程提交，序号连续，但可能被截断、压缩、重启换号，或由更新版本的 DSH 写出。
+- **本地 DSH Session 是本地投影。** 它只能追加，却与远端使用不同的编号：投影会过滤远端注入上下文、改写本地锚点、记录空洞，并在必要时合成一条压缩结束事件。同一条远端事件也可能落在同一个本地序号上，或没有对应节点。
+- **本地没有第三份可恢复的进度。** `mirrors.json`（`MIRROR_VERSION=3`）只保存工作区绑定与测试可见性；会话记录、`lastSeq`、序号映射和已验证窗口只活在当前挂载运行时的内存里。影子被删除或进程退出后，下一次同步从远端快照重新 seed 新本地 id 的影子和新表，不恢复旧投影，也没有需要对齐的磁盘游标。
 
-所以重放的核心不是“抄事件”，而是维持一个不变量：**本地效果、记录水位、内存表格最终收敛到同一份可解释的历史，且任何异常都留下可观察证据。**
+重放的核心不是把事件复制过来，而是维持一个不变量：**本地最终呈现的是远端已提交日志的一份可解释投影，而没能呈现的部分必须有可观察的记录。**
 
 ## 原理：安全优先，洞必须可见
 
-这套协议做了几个明确的取舍：
+这套协议接受以下取舍：
 
-1. **不重复优先于补齐。** DSH 的 goal 等投影是严格折叠，重复一条已经读过的历史可能永久锁死状态；因此记录落后时，`#transcriptBeyondRecord` 会把水位向前移并记一个 `record-behind` 洞，而不是再追加一遍。
-2. **不覆盖用户已经读过的历史。** 远端游标回退且快照尾部也落后时，`#detectDivergence` 停止跟随并写 `diverged`，不自动替换投影。
-3. **丢事件必须可见。** 事件被投影拒绝或快照跳号时，本机写 `plugin:dsh-waypoint/log-gap` 记录；设计上过滤的注入上下文才安静地记 debug。
-4. **未知事件不阻断。** `eventRole` 对未分类类型按 `bookkeeping` 处理，老版本镜像遇到新版本 DSH 的新事件不会直接卡死。
-5. **本地写入必须有可识别身份。** 任何本机主动追加到会话日志的事件类型都登记在 `LOCAL_WRITE_REGISTRY`（`packages/local-plugin/src/mirror/replay/local-writes.ts`），并说明它是否可能和远端同类型、崩溃后靠什么恢复。
+1. **不重复优先于补齐。** 追加是唯一不能撤回的操作，而且 DSH 的 goal 等投影会锁存第一条错误。记录落后于已经呈现的本地内容时，`#transcriptBeyondRecord` 把水位抬到快照游标并记 `record-behind`，不把已有内容再追加一次。
+2. **不覆盖用户已经读过的历史。** 远端游标落后，并且快照尾部也在当前镜像位置之后回退时，`#detectDivergence` 停止跟随并写 `diverged`，不把本地投影换成另一段历史。
+3. **缺失必须可见。** 本地投影拒绝一条事件时记录 `event-skipped`，快照跳过一段时记录 `gap`。按设计被过滤的注入上下文不写洞；本机主动追加的另几类事件则必须登记身份，见下文。
+4. **未知类型继续重放。** `eventRole` 对没有分类的事件返回 `bookkeeping`，并按远端事件追加，不把它们当成表面节点，也不当成镜像自己写的。
+5. **本地写入只是一份封闭清单。** `LOCAL_WRITE_REGISTRY`（`packages/local-plugin/src/mirror/replay/local-writes.ts`）登记本机可以追加的每一种事件类型，并注明写者、恢复方式、是否与远端同类型重叠以及理由。`MIRROR_WRITES_TOO` 从其中 `overlapRemote` 的条目派生，名字只写在这一处。
 
 ## 决策与副作用分开
 
-重放代码分成两层：
+重放代码分两层：
 
-- **纯状态机层**：`ReplayState`（`mirror/replay/state.ts`）持有映射表、已验证窗口、backfilled 区间、跳过集、待翻译 assistant end 和压缩台账；`ReplayEngine`（`mirror/replay/engine.ts`）回答 `duplicate` / `past-gap` / `next`、映射记录、推进、跳过、采纳快照位置等决定。它不 import DSH Session、Cordis、文件系统或网络。
-- **副作用编排层**：`RemoteMirrorService` 保留 `ProjectionLock`、poll/SSE 调度、附件与 workspace-changes 预取、DSH `Session.append`、记录文件保存、通知和生命周期。它执行状态机得出的决定，再把真实结果（实际本地 seq、追加失败、抓取结果）交回状态机。
+- **纯状态机层。** `ReplayState`（`packages/local-plugin/src/mirror/replay/state.ts`）持有挂载记录 `MirrorRecord` 与本次挂载的映射表 `remoteToLocalSeq`、已验证窗口 `replayWindow`、补取证明 `backfilledSpans`、跳过集 `skippedRemoteSeqs`、变更卡轮次索引 `changesTurns`、待翻译的 assistant 结束帧 `pendingAssistantEnds` 和压缩台账 `compaction`。它不引用 DSH Session、Cordis、文件系统或网络。
+- **纯决策。** `ReplayEngine`（`packages/local-plugin/src/mirror/replay/engine.ts`）用 `incoming(remoteSeq)` 回答 `next`、`duplicate` 或 `past-gap`；`recordProjected` 写入实际落点与 `workspace/changes` 的轮次映射；`advance` 与 `skip` 延长连续窗口、移位置并记水位；`adoptSnapshot` 按快照重对齐；`restoreCompaction` 从本地事件重建台账。它对取消、发射通知、定时器或 append 一无所知。
+- **副作用编排层。** `RemoteMirrorService`（`packages/local-plugin/src/mirror/service.ts`）保留 `ProjectionLock`（每个本地会话一把，见 `packages/local-plugin/src/mirror/projection-lock.ts`）、轮询与 SSE 调度、变更摘要和附件预取、DSH `Session.append`、记录文件写入、通知和生命周期。它执行状态机的决定，再把实际结果交回状态机：真正的本地序号、是否追加了节点、附件取数是否成功，以及已经回放到哪一条。
 
-这条边界让异常决策可以脱离 Cordis 单测，也避免两套 arrival path（快照轮询和实时流）各自实现一遍判断。
+两套到达路径（快照轮询和 SSE）共用同一个决策入口与推进出口，不各自保存判断。`#projectEvent` 的整个“决定 → 取数 → 追加 → 记账”段由 `ProjectionLock` 串行，因为取摘要和字节的 await 期间另一条路径可能已经消费同一个序号。锁的粒度、每个镜像一把和异常释放见 [session-events.md](session-events.md#两条到达路径由一把锁串行)。
 
 ## 事件到达后的判定
 
-一个远端事件经过的步骤是：
+一条远端事件走完的步骤：
 
-1. 在投影锁内重读位置，`ReplayEngine.incoming()` 判断重复、缺口或下一条。
-2. 按 `eventRole`、`isInjectedContext`、`unrepresentableRemoteEvent`、`unplaceableCheckpoint` 和压缩 ledger 决定追加、跳过还是请求补全。
-3. `replay-references.ts` 把 payload 内审计过的同日志引用翻译成本地序号；`remapRemoteEvent`/`toSeedEvent` 都走这层。
-4. 需要外部数据的卡片先在 append 前预取附件和 change summary，因为客户端渲染是同步的。
-5. DSH `append` 返回真实本地序号，`ReplayEngine.recordProjected()` 写映射和 `workspace/changes` turn 索引；若同步本地写入（例如本地提问锚点或合成的压缩结束）也追加了事件，不会让远端事件映射到别人的序号。标题重放只在 `appendRemoteEvent` 经 `withRemoteTitleReplay` 的一次专用授权内追加，不产生第二条本地标题。
-6. 成功后 `advance()` 推进水位并延长已验证窗口；失败则 `skip()` 记住该 seq 并记录洞，后续引用它的事件会降级而不是指向错误事件。
+1. 在投影锁内用 `ReplayEngine.incoming` 重读位置。小于当前位置是 `duplicate`，跳过且不报错；大于当前位置是 `past-gap`，不回滚、不原地重试，由调用方记录洞并采用快照编号。
+2. 检查压缩台账：已抑制事务 id 的事件直接跳过。需要补取区间时，在追加前调用 `#backfillCompactionSpan`，详见下文。
+3. 用 `eventRole` 判角色。`remote-surface` 带着 `surfaceOp` 追加为表面节点；`bookkeeping` 作为非表面事件追加；`local-only`（`request/header` 与本插件 `plugin:dsh-waypoint/` 记录）不进入 seed 或补取集合，`request/header` 由本地锚点替代。远端自己的 `plugin:` 记录归 `bookkeeping`，并用带 `ignorable: true` 的写者提交为 DSH 认识的插件记录。
+4. 对 `user/message` 先判来源和结构。`isInjectedContext` 只丢注入来源与 `instructions` / `catalog` / `snapshot` 这类常驻上下文，其余保留，包括未知来源与自动轮次。压缩检查点单独处理，不被当注入上下文丢弃。
+5. `remapRemoteEvent`（`packages/local-plugin/src/mirror/events.ts`）翻译事件信封的 `sourceEventSeqs`，并经 `replay-references.ts` 翻译 payload 内同日志引用；`surfaceOp` 用本地交集 `localSpan` 重写。无法表示的摘要或裁剪按压缩台账处理。
+6. 需要外部数据的卡片在 append 前预取附件与变更摘要，因为客户端对它们的读取是同步的，而附件缓存不重试 miss。
+7. `appendRemoteEvent` 追加事件。它先用 `source.rpcId` 把一个刚发出的提示标为已回声，然后调用 DSH 的 append 或记录写者。之后 `ReplayEngine.recordProjected` 写入真实本地序号，并让等待该远端序号的 assistant 结束帧补发，改用本地编号；本地闭环事件可能让实际落点与位置增量不同，所以记的是 append 实际给出的本地序号。
+8. 成功则 `advance`：延长连续已验证窗口、`lastSeq` 与 `localSeqAtLastSeq`。投影抛错时先由 `#noteSkipped` 写 `event-skipped` 日志记录，再 `skip`：把 seq 记入 `skippedRemoteSeqs`、删除该 seq 的待发结束帧、同样推进位置和窗口。压缩相关的跳过（补取失败、摘要不可表示、同 id 已抑制）只走 `skip` 与对应警告，不写 `log-gap`。后续引用一个被跳过 seq 的事件不会拿到可用的本地编号；摘要裁剪或降级会标出 `mirrorDegraded`（`replace-unmapped` 或 `event-skipped`）。
+
+推进前的取数失败同样走 `skip`，并写 `event-skipped` 洞记录；该记录的写入失败只降级为警告。按设计过滤、没有追加节点的事件走 `#noteProjection`：列出的来源或按常驻上下文结构过滤的消息记 debug，未列出来源却声明常驻 `form` 而被丢掉的消息每个运行时警告一次，其他没有增长的事件警告。
+
+## 本地写入的身份
+
+本地写入分两类，只是它们都落在同一份本地日志里，才需要登记：
+
+- **有意保留的本地事件。** `request/header` 锚点只声明 `ask_user_question`，不表达远端工具表；标题类型与请求头、诊断记录不同：`session/title` 与 `session/title-llm-request` 不在 `MIRROR_WRITES_TOO` / `MIRROR_LOCAL_APPENDS` 中，本地没有 pin 或兜底写点；镜像只从远端日志经 `appendRemoteEvent` 的 `withRemoteTitleReplay` 一次性授权重放这两类事件，保留原来源。`installTitleWriteGuard` 拒绝其他直接 `Session.append`，所以它们出在记录水位线之上是远端内容证据。另有 `plugin:dsh-waypoint/log-gap` 与 `plugin:dsh-waypoint/routing-miss` 两个诊断插件记录。
+- **仅由本机按固定标记恢复的事件。** 无法表示的远端摘要不追加，而用 `compaction/end` 关闭已打开的事务；它带固定文本 `SYNTHETIC_COMPACTION_END_ERROR`，不靠类型猜测，并仍在重叠名单中，因为崩溃可能发生在合成追加与记水位之间。
+
+`MIRROR_LOCAL_APPENDS` 与 `isMirrorLocalAppend`（`packages/local-plugin/src/mirror/events.ts`）把重叠名单与 `local-only` 类型合为可判定的谓词，并包含本插件命名空间。它告诉 `#transcriptBeyondRecord` 哪些内容可能是本机追加的；远端 `plugin:` 记录与只由远端产生的 `user/message`、`turn/end`、`model/selection` 都不在内，因此不会被误当本地内容抬水位。
 
 ## 压缩事务为什么要有显式状态机
 
-DSH 要求成功的压缩有 start、summary、end；而镜像可能因为窗口截断无法找回 summary 的 shadow 历史。这个决定横跨多条事件，因此由 `CompactionLedger`（`mirror/replay/compaction.ts`）显式管理：
+DSH 要求成功的压缩按 `start`、`summary`、`end` 闭合，而镜像可能因窗口截断或引用不可表示而拿不到可放置的摘要。决定跨多条事件，由 `CompactionLedger`（`packages/local-plugin/src/mirror/replay/compaction.ts`）显式管理：
 
-- `compaction/start` 打开一条 active 事务，记录 `compactionId`、`sourceCommandId`、`turn`。
-- `compaction/summary`、`compaction/prune`、checkpoint 在落盘前触发缺失 span 的补全；补全失败、预算不足或分页不连续时不会写入半张卡。
-- summary 完全无法表示时，用固定 `error` 文本的合成 `compaction/end` 关闭已打开的 start，并把该 id 加进 `suppressed`；同 id 的 checkpoint 和远端 end 随后跳过。
-- 挂载时 `CompactionLedger.fromLocalEvents()` 用同一套 reducer 扫描本地日志，恢复打开的 start 和合成 end 留下的 suppressed id，所以崩溃或重挂载不需要额外的持久化字段。
-- 合成 `compaction/end` 被登记在 `MIRROR_WRITES_TOO`：即使追加后、水位保存前崩溃，`#transcriptBeyondRecord` 也不会把它误判成远端内容。
+- 可放置的 `compaction/start` 打开一个 `active` 事务，记录 `compactionId`、可选的 `sourceCommandId` 和 `turn`；`compaction/end` 清除同一个 id 的 `active`。括号本身不产生对话节点，客户端轨迹与统计折叠需要它们；镜像自己不执行压缩，自动压缩走远端循环，`/compact` 是转发命令。一个可观察代价：desktop profile 的 `product-analytics` 会为重放的 `start` 再记一次 `context_compression`，属于本地埋点冗余，不是投影状态错误。
+- `compaction/summary` 或 `compaction/prune` 的 `shadowedSeqs` 有尚未映射的序号，或者压缩检查点的替换区间在表里未解析、不在已验证窗口内时，先在 append 前补取缺失区间。
+- 补取整段成功后，已取事件按顺序追加；每条落点先更新映射表。`recordProjected` 在追加后记账，`#markPlaced` 留下本地水位，整段的已证明范围记进 `backfilledSpans`，相邻或相接的范围会合并。若中途一条 append 失败，已经落地的连续前缀保留并记账，只把失败 seq 之前的部分记成已证明区间；检查点本身被当跳过，不放在残缺区间上。
+- 摘要完全无法表示时，`#suppressCompaction` 用固定错误文本的合成 `compaction/end` 关闭仍打开的 `start`，同时把该 id 记进 `suppressed`；同 id 的检查点与后续远端事件随后被跳过，不产生半张卡。没有 `start` 可关时，只抑制检查点与同 id 后续事件，不追加结束。
+- `CompactionLedger.fromLocalEvents()` 用同一个 `observe` reducer 扫描挂载时的本地日志，从合成 `end` 的固定标记恢复 `suppressed` id，也保留仍打开的 `start`。挂载恢复不需要持久化压缩状态字段；它是同一份内存日志的折叠。
+
+补取页面必须是连续的：缺失、非连续、超过预算、包含故意跳过的 seq 或抓取失败都不写入任何事件。`session.event-page` 是支持线的必需能力；连接中的 agent 不具备它时，历史读取用 `outdatedAgent` 明确拒绝。逐段预算和实证见 [session-events.md](session-events.md#seed-与流式的差别)。
 
 ## DSH 版本的变化如何暴露
 
-DSH 只审计明确列出的字段是当前日志引用；turn 数、token 数、工具参数中的数字不能被通用地重写。`replay-references.ts` 的 handler 表是唯一白名单，`replay-references-contract.test.ts` 用锁定版本 DSH 自己的 `remapV3References` 作 oracle，并检查上游审计 switch 中每种事件类型都有本机 handler。未来 DSH 新增引用字段或校验时，契约测试会先失败，而不是等用户打开会话时报 `SessionFormatError`；生成日志还会再过一遍真实 `restoreReleasedV4Artifact`。
+DSH 只把明确审计的字段当作同一日志内的序号引用；回合编号、token 数与工具参数里的普通数字不能被通用改写。`replay-references.ts` 的 `DATA_REFERENCE_HANDLERS` 是 payload 审计字段的唯一白名单，覆盖标题 `messageSeqs`、压缩 `shadowedRange`/`shadowedSeqs`、`image/offload.targets[].seq`、`command/done.sourceEventSeq`，以及 `developer/message` 的远端 header 引用剥离。信封层的 `surfaceOp` 与 `sourceEventSeqs` 由 `remapRemoteEvent` 处理，和这张表合起来构成当前重放契约。
+
+测试 `replay-references-contract.test.ts` 对锁定 DSH 的 `remapV3References` 逐类型比较 payload、`surfaceOp` 与 `sourceEventSeqs`，并检查上游审计 switch 的每个事件类型在本机都有 handler。测试辅助 `assertValidV4LocalLog`（`packages/local-plugin/test/support/v4-validator.ts`）把重放或 seed 后的日志再交给真实 `restoreReleasedV4Artifact` 校验；`mirror-embedded-references.test.ts` 在两类路径上调用它。升级 DSH 时先让契约失败，而不是等用户打开会话才遇到 `SessionFormatError`。
 
 ## 新增本地状态或事件的检查表
 
-- 这个状态是工作区级本地配置、可从远端快照重建的会话投影，还是纯会话级临时态？只有工作区绑定与测试可见性进 `mirrors.json`；会话记录、`lastSeq`、序号映射与重放表只在内存，随影子重建从远端快照重新推导（`MirrorRecord` 不是持久文档的一部分）；可重建的折叠放账本/reducer，临时态不能参与恢复判断。
-- 本机是否会 append 这个事件类型？若是，登记到 `LOCAL_WRITE_REGISTRY`，说明恢复依据和与远端重叠的代价，并让 `MIRROR_LOCAL_APPENDS` 从注册表派生。
-- 它是否携带同日志序号？若是，更新 `replay-references.ts` 的 handler 表与契约用例，不用启发式扫描全部数字。
-- 它是否影响压缩生命周期？若是，通过 `CompactionLedger` 或同一个事件 reducer 表达，不在 service 里新增平行的 `active/suppressed` 字段。
-- 本地效果与内存水位之间崩溃或重建会怎样？补一个故障注入用例，证明同一进程内的重放/重挂载不会重复、遗漏或把本机写入当远端内容；跨进程重启的正确性由重新 seed 新影子保证（不恢复旧本地身份或重放表）。
+下列问题中任何一个的“不”分支都意味着这次改动不应合入：
+
+- **它属于哪一层？** 可跨重启的本地配置属于 `mirrors.json` 的工作区绑定或测试可见性；会话记录、位置、序号映射、已验证窗口和临时态只在挂载运行时的内存里。跨进程不靠恢复旧表，而靠新影子从远端快照重新推导；不要增加会话持久字段或会话边车。可重建的折叠放台账或 reducer，临时态不能参与恢复判断。
+- **它会不会往本地日志追加事件？** 若会，登记到 `LOCAL_WRITE_REGISTRY`，说明恢复依据和与远端重叠的代价；从注册表派生名单，不另写副本。
+- **它是否携带同一日志的序号引用？** 若是，更新 `replay-references.ts` 的 handler 表与契约用例；不扫描所有数字，不根据形状猜测引用。
+- **它是否影响压缩生命周期？** 若是，通过 `CompactionLedger` 或同一个事件 reducer 表达，不在 service 里另开平行的 `active` / `suppressed` 集合。
+- **本地效果与内存水位在崩溃或重挂载时怎样？** 同一进程里重放、快照与实时流竞态、重挂载不能重复、遗漏或把本机写入当远端内容；故障注入用例要能证明补取中断、追加失败与跳过之后位置正确。跨进程重启的正确性由新影子重新 seed 证明，不恢复旧本地身份或旧表。
+- **重建后它该是什么？** 如果它需要活过重启，它就不是会话投影的一部分。放到日志之外的本地记录或本机设计态，并回答代价；如果它是远端事实，就不要保留本地副本。
 
 ## 相关页
 

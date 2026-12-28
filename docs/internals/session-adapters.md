@@ -67,7 +67,7 @@
 
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
-测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（由 `namespace-policy.test.ts` 的 `keeps the counts the documentation states` 钉住，改数字时那条测试会先红）：`MIRRORED_NAMESPACE_POLICY` 14 条、`MIRRORED_METHOD_POLICY` 25 条，合并后声明 22 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
+测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前由导出常量重新计数是：`MIRRORED_NAMESPACE_POLICY` 14 条、`MIRRORED_METHOD_POLICY` 25 条，合并后声明 22 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）；测试不钉住这些数字。
 
 `agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'forward'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 转发给宿主」。
 
@@ -121,7 +121,7 @@
 
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
-- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前；失败由 `#handOverDraftStep` 具名上报。草稿标题不走这条转发：改名先物化远端会话并挂载同一个镜像，再由远端直接接受标题；原草稿日志不出现本地标题（[sessions.md](sessions.md#重命名远端先但本地绝不先)）。
+- **草稿**还没有远端会话，所以 `selectForBlank` 把选择记在 `PendingBlankSession.selection` 字段上、不追加日志，**物化时**由 `#applyDraftSelection` 转发一次，且在第一条提示之前；失败由 `#handOverDraftStep` 具名上报。草稿标题不走这条转发：改名先物化远端会话并挂载同一个镜像，再由远端直接接受标题；原草稿日志不出现本地标题（[sessions.md](sessions.md#重命名只写远端读回重放)）。
 - **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
 
 被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
@@ -452,6 +452,17 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 | 验收（真主机 + 真浏览器） | 在镜像会话的输入框里敲 `/`，菜单里出现**只有远端才有**的命令 | `session-slash-menu` |
 
 最后一格是这一节唯一不能由前几格替代的：前三格都从路由或服务实例进去，而「用户敲 `/` 时看到的那个菜单」是浏览器里的一次渲染。它们分开失败，所以也分开断言。
+
+
+
+### 镜像 Timeline 的按需确保与错误映射
+
+本地 profile 启用了原生 `dsh-timeline` 时，连接期协调器会按 [configuration.md](../usage/configuration.md) 的受管套件策略确保远端 Timeline；若连接时未启用或稍后才就绪，转发桥也做一次按需补救。`HostTimelinePort.ensureTimeline`（`packages/local-plugin/src/index.ts` 经 `service.ensureManagedBundleOnDemand(hostId, 'timeline')` 提供）只在**已确认镜像已实体化、非草稿**的请求上、且有效 `autoProvision` 为真时调用：
+
+- 若健康能力缺 `session.timeline`，桥先 `ensureTimeline`，返回 `ready` 后才向远端发原编辑；返回 `not-managed` 时保持原能力缺失的 `timeline/unavailable`（`details.reason: 'capability'`）。
+- 若首次转发回 `ok:false, code:'timeline/unavailable'`，桥调用一次 `ensureTimeline`；`ready` 时**只重试一次**原 payload，每次仍只把 `sessionId` 替换为远端 id；其余 `ok:false` 原样返回。
+- 远端台账回答 `manually-disabled` 时返回 `timeline/unavailable`，`details.reason: 'manually-disabled'` 与 `details.site: 'bundle'|'row'`，不再发送第二次编辑、不调用 setter 覆盖用户选择。`unavailable`（`native-unavailable`、`restart-required`、`transport`）各自带原因；按需路径不在请求中途重启远端，`restart-required` 结果保留到该周期，下一次显式连接由连接协调器决定是否使用新周期的一次重启。
+- 协调器按连接周期对每套件最多一次按需 ensure，并发请求合流；失败后同周期重复点击不会反复调用远端。非镜像会话完全不经过这条路径，仍走本地原生 handler；草稿仍按原规则拒绝；任何失败都不回退为本地影子写。
 
 #### mirror 的 `/permission` 目录仍然来自本地 Host
 

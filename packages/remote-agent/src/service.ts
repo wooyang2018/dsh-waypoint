@@ -172,6 +172,7 @@ import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { NativeTerminalBridge, resolveLoginShell } from './terminal.ts'
 import { NativeForgeBridge } from './forge.ts'
+import { ManagedBundleEnsurer, forgeReadiness, timelineReadiness } from './bundles.ts'
 import { RemoteCatalogService } from './catalog.ts'
 import { sessionReferenceCandidates } from './session-references.ts'
 
@@ -385,6 +386,8 @@ export class RemoteAgentService {
   readonly terminals: NativeTerminalBridge
   /** Proxy of this Host's native Forge panel; worktree state stays native. */
   readonly forge: NativeForgeBridge
+  /** Reconciles managed official optional bundles through the native manager. */
+  readonly bundles: ManagedBundleEnsurer
   /**
    * Remote-side catalog and command execution.
    *
@@ -452,6 +455,10 @@ export class RemoteAgentService {
     })
     this.terminals = new NativeTerminalBridge(ctx, sessionId => resolveLiveAgent(ctx, sessionId))
     this.forge = new NativeForgeBridge(ctx)
+    this.bundles = new ManagedBundleEnsurer(ctx, config, {
+      forge: () => this.forge.available() && forgeReadiness(ctx),
+      timeline: () => timelineReadiness(ctx),
+    }, ctx.logger)
     this.catalog = new RemoteCatalogService(ctx, (sessionId, data, name) =>
       this.#admitForwardedFile(sessionId, data, name), sessionId => resolveLiveAgent(ctx, sessionId))
   }
@@ -637,6 +644,10 @@ export class RemoteAgentService {
         // The native panel, gateway and owner peer must all exist in this
         // process. Whether a worktree is editable remains the panel's answer.
         ...this.forge.available() ? ['forge.panel' as const] : [],
+        // Understanding the generic managed-bundle ensure route is a protocol
+        // capability; whether the native plugin manager is present is answered by
+        // that route's own manager-unavailable result.
+        'bundles.ensure' as const,
         ...this.#fileUploadsService() === undefined ? [] : ['session.file-attachment' as const],
         ...this.#attachmentStore() === undefined ? [] : ['attachment.read' as const],
         // Execution is advertised separately from the catalog because a client
@@ -2812,6 +2823,7 @@ export class RemoteAgentService {
   async dispose(): Promise<void> {
     this.#heartbeat.dispose()
     this.terminals.dispose()
+    this.bundles.dispose()
   }
 
   async #bindListener(): Promise<void> {

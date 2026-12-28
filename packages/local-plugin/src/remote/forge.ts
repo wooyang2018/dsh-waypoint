@@ -19,7 +19,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import {
   ForgePanelNativeFailure,
   RemoteProtocolError,
-  type ForgeEnsureResult,
   type ForgePanelFailure,
   type ForgePanelOutcome,
   type ForgePanelRequest,
@@ -48,22 +47,12 @@ export interface ForgeMirrorsLike {
   forgeArchiveReceipt(localSessionId: string): { hostId: string; remoteSessionId: string } | undefined
 }
 
-/** How the current connection's coordinator classified native Forge availability. */
-export type ForgeEnsureProblem =
-  | { readonly kind: 'unavailable'; readonly result: Extract<ForgeEnsureResult, { readonly status: 'unavailable' }> }
-  | {
-    readonly kind: 'restart-required'
-    readonly result: Extract<ForgeEnsureResult, { readonly status: 'restart-required' }>
-    readonly blockedBy: 'none' | 'used' | 'failed'
-    readonly failure?: string
-  }
-  | { readonly kind: 'transport'; readonly message: string }
+export type {
+  ForgeAvailability,
+  ForgeEnsureProblem,
+} from './bundle-enable.ts'
 
-export type ForgeAvailability =
-  | { readonly status: 'ready' }
-  | { readonly status: 'not-connected' }
-  | { readonly status: 'not-managed' }
-  | { readonly status: 'unavailable'; readonly problem: ForgeEnsureProblem }
+import type { ForgeAvailability } from './bundle-enable.ts'
 
 /** Rebuild a native failure in the only shape the DSH gateway treats as Remote. */
 function nativeFailure(error: ForgePanelFailure): Error {
@@ -183,6 +172,8 @@ export class RemoteForgePanels {
       let detail: string
       if (problem.kind === 'transport') {
         detail = forgeCopy(language, 'native-unavailable', { message: problem.message })
+      } else if (problem.kind === 'manually-disabled') {
+        detail = problem.result.message
       } else if (problem.kind === 'unavailable') {
         detail = forgeCopy(language, `ensure.${problem.result.reason}` as ForgeCopyTemplate, { message: problem.result.message })
       } else {
@@ -191,6 +182,8 @@ export class RemoteForgePanels {
           ? forgeCopy(language, 'ensure.restart-required-none', { reason })
           : problem.blockedBy === 'used'
             ? forgeCopy(language, 'ensure.restart-required-used', { reason })
+            : problem.blockedBy === 'on-demand'
+              ? forgeCopy(language, 'ensure.restart-required-used', { reason })
             : forgeCopy(language, 'ensure.restart-failed', { reason, message: problem.failure ?? '' })
       }
       throw this.#unavailable('ensure-not-ready', 'ensure-not-ready', { message: detail, hostId })

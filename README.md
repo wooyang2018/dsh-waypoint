@@ -578,7 +578,7 @@ page so the repository needs only one place to look.
 - [Agent discovery and config cleanup](docs/specs/2026-12-26-agent-discovery-config-cleanup.md) — approved design for removing the state stop note and `agent/stopped`, dropping `strictHostKeyChecking: ask`, and deleting `remoteDshVersion`
 - [Model credentials as two per-host modes](docs/specs/2026-12-26-simplify-model-credential-modes.md) — approved design for removing the `credentialProxy`, `copyModelKey`, and `remoteModelBaseUrl` profile keys, dropping local-key copying, and defaulting unchosen hosts to the local proxy in code
 - [Config keys as one field table per package](docs/specs/2026-12-26-config-fields-table.md) — approved design for deriving schema, defaults, bounds, and `resolveConfig` from one `CONFIG_FIELDS` table in each package
-- [Full remote worktree for mirrored Sessions](docs/specs/2026-12-27-remote-worktree.md) — approved design for delegating the native Forge panel to the remote native controller, materializing drafts through the mirror single-flight, connection-time enabling of the official bundle with one bounded restart per explicit cycle, and native archive cleanup receipts
+- [Complete remote worktrees for mirrored sessions](docs/specs/2026-12-27-remote-worktree.md) — approved design for delegating a mirrored Session's entire Forge panel to the owning host, materializing a draft when Forge mounts, enabling the official remote bundle per authorized connection with one bounded restart, and preserving native archive cleanup with real deletions and follow-up results
 
 ## Packages
 

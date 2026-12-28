@@ -37,7 +37,7 @@
 | [连接远端主机](internals/connection.md) | 发现、bootstrap 边界、隧道、连接维持，以及重启与重装的差别 | 开发者、排障者 |
 | [远端工作区](internals/workspaces.md) | 锚点是什么、为什么是空的；同步 pass；三种状态；移除与恢复 | 开发者、运维 |
 | [镜像会话](internals/sessions.md) | 本地会话怎么诞生、门面 Agent 是什么、seed 窗口怎么截，以及归档、重命名、fork 为什么必须打到远端 | 开发者 |
-| [上行事件与压缩](internals/session-events.md) | 两条流加一个 poll、游标推进、空洞的五种状态、序号映射为什么落盘、压缩卡片怎么重建 | 改镜像读取路径的人 |
+| [上行事件与压缩](internals/session-events.md) | 两条流加一个 poll、可见性与轮询调度、游标推进、空洞的处置、内存序号映射与压缩卡片的呈现 | 改镜像读取路径的人 |
 | [分布式日志投影协议](internals/replay-protocol.md) | 影子镜像重放的技术理念：三方状态、崩溃窗口、本地写入身份、压缩事务与 DSH 版本契约 | 改镜像重放或设计恢复机制的人 |
 | [会话适配器](internals/session-adapters.md) | Remote 命名空间分类（什么转发、什么拒绝、什么留本地）、下行提示、审批桥、提问桥、`/` 菜单 | 改适配器的人 |
 | [文件与终端](internals/files-and-terminals.md) | 文件列表、搜索、Git、`@` 菜单与 PTY 怎么到达远端机器 | 开发者 |
@@ -63,4 +63,4 @@
 | [移除停机注记、`ask` 主机密钥选项与 `remoteDshVersion`](specs/2026-12-26-agent-discovery-config-cleanup.md) | 状态文件只写绑定事实、发现返回结构化结果与恢复规则表，以及两项配置删除的范围与验收 | 实施者、审查者 |
 | [模型凭据只保留按主机的两种模式](specs/2026-12-26-simplify-model-credential-modes.md) | 删除 `credentialProxy`、`copyModelKey`、`remoteModelBaseUrl` 三个种子键与本地 key 复制路径，默认来源硬编码为本地代理 | 实施者、审查者 |
 | [配置键收敛为每个包一张字段表](specs/2026-12-26-config-fields-table.md) | 如何让每个包唯一的 `CONFIG_FIELDS` 表同时派生 schema、默认值、数值范围与 `resolveConfig`，以及两个跨键例外保留在哪 | 实施者、审查者 |
-| [镜像会话的完整远端 worktree](specs/2026-12-27-remote-worktree.md) | 镜像会话的原生 Forge 面板如何整面板委托给远端原生控制器、草稿何时物化、连接期怎样确保官方套件与每周期一次有界重启，以及归档清理与证据边界 | 实施者、评审者 |
+| [镜像会话的完整远端 worktree](specs/2026-12-27-remote-worktree.md) | 如何把镜像的 Forge 面板整体委托给远端原生控制器，草稿何时物化，连接期怎样启用官方套件，以及归档清理的真实删除与回执 | 实施者、审查者 |

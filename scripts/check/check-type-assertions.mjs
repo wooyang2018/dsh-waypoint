@@ -113,6 +113,13 @@ const ALLOWED = new Map([
       + 'and invoked without a local reconstruction or compatibility fallback',
   ],
   [
+    'packages/remote-agent/src/bundles.ts',
+    'the managed-bundle ensurer reads the optional native `pluginManager`, `forgePanel`, `connection`, '
+      + '`worktrees` and `timeline` services through Cordis `ctx.get` and subscribes to the native '
+      + '`plugin-manager/changed` event; the casts are confined to those live lookups and the event name, '
+      + 'whose shapes are checked before use',
+  ],
+  [
     'packages/remote-agent/src/workspace-changes.ts',
     'same `ctx.get` crossing as catalog.ts, for `workspaceChanges` and `sessions`',
   ],

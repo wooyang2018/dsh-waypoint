@@ -37,7 +37,7 @@ export const AGENT_ROUTES = {
   terminalEnvironment: `${AGENT_API_PREFIX}/terminals/environment`,
   terminalShells: `${AGENT_API_PREFIX}/terminals/shells`,
   terminalWatch: `${AGENT_API_PREFIX}/terminals/watch`,
-  forgeEnsure: `${AGENT_API_PREFIX}/forge/ensure`,
+  bundlesEnsure: `${AGENT_API_PREFIX}/bundles/ensure`,
   modelCatalog: `${AGENT_API_PREFIX}/llm/catalog`,
   attachmentRead: `${AGENT_API_PREFIX}/attachments/read`,
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
@@ -177,7 +177,7 @@ export type AgentRoute =
   | { readonly kind: 'terminal-hand-back'; readonly terminalId: string }
   | { readonly kind: 'forge-panel-call'; readonly sessionId: string }
   | { readonly kind: 'forge-panel-watch'; readonly sessionId: string }
-  | { readonly kind: 'forge-ensure' }
+  | { readonly kind: 'bundles-ensure' }
 
 /** Path of the session list for one workspace. */
 export function workspaceSessionsPath(workspaceId: string): string {
@@ -612,9 +612,9 @@ export function forgePanelWatchPath(sessionId: string): string {
   return `${sessionPath(sessionId)}/forge-panel/watch`
 }
 
-/** Path that reads or reconciles the official Forge bundle in the remote profile. */
-export function forgeEnsurePath(): string {
-  return AGENT_ROUTES.forgeEnsure
+/** Path that reconciles one managed optional bundle in the remote profile. */
+export function bundlesEnsurePath(): string {
+  return AGENT_ROUTES.bundlesEnsure
 }
 
 /** Path that renders one page of a terminal's screen. */
@@ -711,7 +711,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.terminalEnvironment]: { kind: 'terminal-environment' },
   [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },
   [AGENT_ROUTES.terminalWatch]: { kind: 'terminal-watch' },
-  [AGENT_ROUTES.forgeEnsure]: { kind: 'forge-ensure' },
+  [AGENT_ROUTES.bundlesEnsure]: { kind: 'bundles-ensure' },
 } as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
 
 /**
