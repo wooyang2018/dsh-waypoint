@@ -9,13 +9,12 @@
  *
  * Two rules shape it:
  *
- * - **No activation.** The addressed Session is looked up only through
- *   `ctx.agents.get()` — the live registry. It is never resolved through
- *   `sessionController.resolveAgent`, which would resume a cold Session.
- *   Opening the `@` menu must have no side effects; a cold or unknown Session
- *   answers an empty candidate list instead. The same answer serves a profile
- *   that composes no resolver: the route exists, only the capability is
- *   withheld.
+ * - **Native open semantics.** rc5's reference UI asks for candidates only
+ *   after the Session is open, and opening a Session resumes a cold Agent. The
+ *   route therefore resolves through `sessionController.resolveAgent` (falling
+ *   back to the live registry) so a cold mirrored Session gets the same
+ *   candidates as the native UI. An unknown Session or a profile without the
+ *   resolver still answers an empty candidate list.
  * - **No rewriting.** The resolver already returns candidates for the remote
  *   session index, with remote `sessionId`s and canonical remote mentions.
  *   Entries are trimmed to the wire fields and malformed entries are dropped
@@ -31,6 +30,7 @@ import {
   type RemoteSessionReferenceCandidatesResult,
 } from '@dsh-waypoint/protocol'
 import { contextService } from './forwarded.ts'
+import { resolveReferenceAgent } from './reference-agent.ts'
 
 /**
  * The slice of the Host's `sessionReferenceResolver` this route borrows.
@@ -88,9 +88,10 @@ function messageOf(error: unknown): string {
 /**
  * List `@` session reference candidates from this Host's resolver, passively.
  *
- * Reads `ctx.agents.get(sessionId)` only; never resumes or otherwise activates
- * a cold Session. An absent live Agent, an absent resolver, or a resolver
- * without `remoteExportCandidates` answers `{ candidates: [] }`. A resolver
+ * Resolves the Session through `sessionController.resolveAgent` (the native
+ * open path) and falls back to the live registry. An unknown Session, an absent
+ * resolver, or a resolver without `remoteExportCandidates` answers
+ * `{ candidates: [] }`. A resolver
  * failure is reported as the named `session/references-unavailable` so the
  * caller gets a predictable JSON envelope instead of an internal 500.
  *
@@ -107,7 +108,7 @@ export async function sessionReferenceCandidates(
   query: string,
   signal: AbortSignal,
 ): Promise<RemoteSessionReferenceCandidatesResult> {
-  const agent = (ctx.agents as { get(id: string): unknown }).get(sessionId)
+  const agent = await resolveReferenceAgent(ctx, sessionId)
   if (agent === undefined) return { candidates: [] }
   const resolver = contextService<SessionReferenceResolverLike>(ctx, 'sessionReferenceResolver')
   if (resolver === undefined || typeof resolver.remoteExportCandidates !== 'function') {

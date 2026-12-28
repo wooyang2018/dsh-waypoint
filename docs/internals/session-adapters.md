@@ -446,7 +446,7 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 - 草稿（无远端 sessionId）、旧 agent 没有该能力、或远端调用失败 → 返回空候选并记 debug 日志，**绝不回退本地候选**；
 - 非镜像会话原样委托本地 resolver。
 
-远端路由只用 `ctx.agents.get(sessionId)` 找**活的** Agent：冷会话不会被 resume（打开 `@` 菜单不该有副作用），因此冷镜像返回空候选；上游如果将来允许冷候选（例如只读会话索引），需要同步调整这里。远端不组合 resolver 时不广告该能力。
+远端路由通过 `resolveReferenceAgent`（`packages/remote-agent/src/reference-agent.ts`）调用 `sessionController.resolveAgent(sessionId)`，与 rc5 原生 UI 打开会话时相同的路径；因此冷镜像的 `@` 查询会 resume 远端 Agent 并像原生打开后一样返回候选。未知会话仍返回空候选，不会报错。文件 `@` 候选（`fileReferences`）使用同一解析路径。远端不组合 resolver 或文件 provider 时分别不广告对应能力；resolver/provider 在候选查询时抛错按各自具名错误返回。
 
 ### 这一节怎么被验证
 

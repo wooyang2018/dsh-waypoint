@@ -68,7 +68,13 @@ function host(options: { readonly provider?: boolean; readonly cold?: boolean } 
     agents: { get: (id: string) => (options.cold === true || id !== session.id ? undefined : agent) },
     sessions: { get: (id: string) => id === session.id ? session : undefined },
     workspaceRegistry: { list: () => [], archivedSessionIds: [] },
-    sessionController: { async prompt() { return { accepted: true } } },
+    sessionController: {
+      async prompt() { return { accepted: true } },
+      async resolveAgent(id: string) {
+        if (id !== session.id) return { error: { code: 'session/not-found' } }
+        return { agent }
+      },
+    },
     logger: { info() {}, warn() {}, debug() {} },
     effect(fn: () => unknown) {
       const dispose = fn()
@@ -187,18 +193,36 @@ describe('remote file references', () => {
     }
   })
 
-  it('answers a cold Session with no candidates instead of failing', async () => {
-    // A Session whose log this host holds but has not resumed: the remote Web UI
-    // renders an empty menu too, and reporting a failure would make a mirror show
-    // a warning for a state the remote itself treats as ordinary.
+  it('resumes a cold Session through sessionController and answers like the native open Session', async () => {
+    // rc5's native reference UI asks only after the Session is open, and opening
+    // resumes a cold Agent. A mirrored Session is open locally while its remote
+    // Agent may still be cold, so the route resolves it through the same path.
     const h = host({ cold: true })
     const service = await agentFor(h)
     const { base, stop } = await serve(service, h.ctx)
     try {
       const response = await post(base, ROUTE, { sessionId: 'session-remote', query: 'src' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
+      assert.deepEqual(await payload(response), { status: 200, data: { candidates: [
+        { path: '/data/home/u/proj/src', kind: 'directory' },
+        { path: '/data/home/u/proj/README.md', kind: 'file' },
+      ] } })
+      assert.equal(h.queries.length, 1, 'the resumed Agent answers the query')
+      assert.equal(h.queries[0]?.query, 'src')
+    } finally {
+      await stop()
+    }
+  })
+
+  it('answers an unknown Session with no candidates instead of failing', async () => {
+    const h = host({ cold: true })
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, ROUTE, { sessionId: 'session-unknown', query: 'src' }, service.token)
+      assert.equal(response.status, 200, await response.clone().text())
       assert.deepEqual(await payload(response), { status: 200, data: { candidates: [] } })
-      assert.deepEqual(h.queries, [], 'there is no Agent to ask')
+      assert.deepEqual(h.queries, [])
     } finally {
       await stop()
     }

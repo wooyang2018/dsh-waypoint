@@ -212,39 +212,15 @@
 
 **人工验收怎么做**：在一次性远端 home 上按 `reports/rc5-verify.md` 的脚本流程连接隔离本地 Host；在远端原生 Plugins 页关闭/重新打开 Timeline 或 Forge，观察 manifest、`$DSH_HOME/waypoint-agent/managed-bundles.json` 与镜像 `/timeline/edit` 的结果；再分别用 `autoProvision: false` 与无 HMR/`remoteStart: none` 的 profile 验证负向与重启边界。
 
-#### Electron 主进程 URL 策略与桌面 URL 入口
 
-**用户看到的行为**：普通转写 Markdown 左键点击 remote loopback 链接时，Desktop 有 `browser` 页签类型且侧栏承载当前会话则打开转发侧栏，Web 或不可承载时走窗口兜底；地址栏手输、右键「在侧栏打开」、`onOpenRequested` 与 Browser 内部导航不转发。
+### 已闭环的五项证据核对（2026-12-28）
 
-**已有证据**：客户端点击捕获、`opensOwnTab` 忽略 `target="_blank"`、loopback 解析与转发交付由 `packages/local-plugin/test/client/` 与 `test/node/` 单测覆盖；[port-forwarding.md](../internals/port-forwarding.md) 已把不转发入口列为架构边界。`%TEMP%\rc5app` 只有 `dsh-desktop-host` 包目录，没有 Electron main/preload 源码；本轮未解包安装版 `app.asar` 的 Electron main，也未启动隔离 DSH Desktop。
+- **rc5 Electron 主进程 URL 策略**：解包安装版 `app.asar` 的 `lib/main.js` / `lib/preload-app.cjs`（rc5 0.3.0-rc.5）只读核对并形成结论，不再作为待验证缺口：主窗口 `setWindowOpenHandler(() => ({action:'deny'}))` 与 `will-navigate` 只允许 `dsh-app:` 同源 http，其他 http(s) 交给 `shell.openExternal`；Browser 的 Electron `<webview>` guest 走 `allowedNavigation`（http/https、无用户名密码、非应用 host），`window.open` 的主帧请求以 lease 事件送回 renderer 的 `openRequested`，同页导航/重定向由主进程校验；preload 只暴露 lease-scoped `onOpenRequested`，没有可挂接的主进程 URL 策略插件钩子。因此插件的只读 URL 结论是：普通文档链接可拦截；地址栏手输、右键在侧栏打开、`onOpenRequested` 与 webview 内部导航不转发，维持 [port-forwarding.md](../internals/port-forwarding.md) 的架构边界。本轮未运行隔离 DSH Desktop 真桌面交互；桌面层剩余 UI 证据见验收条目，而不是未决业务代码。
+- **`/api/file` 真机**：rc5 一次性远端 Host 实测通过。镜像 workspace 内 18 B 文本返回 200 与完整字节；33 MiB PNG 返回 200、Content-Length 34 603 008、`image/png`，并先走 302 `v=` 版本重定向；51 MiB 文件返回 413 `file exceeds byte limit`；工作区外的远端绝对路径返回 404（本地回退语义）。行为已写入 [files-and-terminals.md](../internals/files-and-terminals.md#apifile-的远端媒体读取)。证据：`test-results/rc5-evidence/evidence.json`、`media.json`。无待办代码。
+- **冷镜像 `@` 原生行为**：确认为真实产品差异并已修代码。rc5 原生 `dsh-client-ui-reference` 只在 Session 已打开时请求 `fileReferences.list` / `sessionReferenceResolver.candidates`，而打开会话会 `resolveAgent`；原本地桥只查 `ctx.agents.get()`，冷镜像返回空候选。新增 `packages/remote-agent/src/reference-agent.ts` 统一走 `sessionController.resolveAgent`（再回退 live registry），文件与会话 `@` 两条远端路由都在真实 rc5 主机上由重启后的冷 Agent 返回 2 个文件候选和 2 个会话引用候选，与热态一致。未知 Session 仍返回空候选。机制见 [session-adapters.md](../internals/session-adapters.md#6--的所有权规则)。真实 UI 的冷/热 `@` 菜单控件点击仍非自动化证据，按该节手工步骤补验。
+- **`plugin:plan-mode` narration**：真实 rc5 主机 `/plan` 与 `/plan off` 均确认远端写入 `plan/mode` 和 `agent/inbox/spliced`（插入 `source:{kind:'plan-mode', form:'notice'}` 的 user message），本地镜像 shadow 只有 `session` 头记录，没有 `plugin:plan-mode` 或 `user/message` 本地副本；本地插件源码也没有 plan-mode narration 写入器。结论：远端一次写入、镜像以远端事实重放，本地不补写。真实 UI 中手动观察 PlanChip/narration 的像素级断言仍属人工 UI 验收，不改业务代码。
+- **远端/本地 timeline 组合真实表现**：继续保留【未自动化/未在真机 UI 上验证】项：真实浏览器侧栏控件点击、PlanChip/权限当前值、真实模型轮次报告生成不重复、真报告周期负向断言，以及受管套件的连接期 Timeline/Forge restart-required/行级关闭真实 UI。已验证的 RPC/日志与自动启用/原生关闭行为见 [时间线条目](#镜像会话时间线面板与报告定时器的界面级验收) 和 [受管套件条目](#受管官方套件的自动启用与手动关闭真实主机证据与剩余边界)。其余按现有条目保留为验收覆盖缺口，不把未做的 UI 断言写成通过。
 
-**仍未验证**：真实 rc5 Electron 主进程的 `setWindowOpenHandler`/`will-navigate`/外部打开策略、是否存在公开插件钩子，以及真实桌面里普通链接、`window.open`、手输地址、右键/`onOpenRequested` 的实际去向。**登记为缺口**，不把客户端单测当作 Electron 主进程证据。
-
-**人工验收怎么做**：用隔离 `DSH_HOME` 与 Electron `--user-data-dir` 启动安装版 rc5 Desktop，连接一次性远端主机；分别点击普通转写链接、在地址栏输入 remote loopback URL、右键「在侧栏打开」、从页面 `window.open`，记录实际窗口/侧栏/外部浏览器去向，并与 [port-forwarding.md](../internals/port-forwarding.md) 的边界对照。
-
-#### `/api/file` 真机媒体读取与 50 MiB 边界
-
-**用户看到的行为**：镜像会话里的远端图片/媒体引用经本地 Host 的 `/api/file` 取到远端字节并渲染；32–50 MiB 的远端文件不被 32 MiB 旧上限截断，超过 50 MiB 有具名拒绝；远端绝对路径与相对 workspace 路径的来源符合预期。
-
-**已有证据**：`packages/local-plugin/src/remote/fs.ts` 的聚合上限已对齐 rc5 默认 `attachments.imageLimits.maxImageBytes`（50 MiB），`remote-fs` 单测覆盖分页聚合与上限；本轮未在真实 rc5 Host 上请求 `/api/file`，未验证 `?path=` 绝对远端路径、`ctx.fs` 来源、32–50 MiB 区间与 >50 MiB 拒绝的真实响应。
-
-**登记为缺口**：需要真实 rc5 Host + 当前 agent 的请求级证据（状态码、字节数/摘要、拒绝码），以及真实镜像会话 UI 中远端生成图片的渲染证据。**人工验收怎么做**：在一次性远端 home 生成小图与 32–50 MiB 边界文件，经隔离本地 Host 的 `/api/file` 请求并比对字节；再在镜像会话中显示远端 markdown 图片，检查浏览器网络响应与渲染。
-
-#### 冷镜像 `@` 与 rc5 原生冷会话候选对照
-
-**用户看到的行为**：镜像会话打开 `@` 菜单时，热会话显示远端候选并插入远端引用；冷会话不因打开菜单而 resume 远端，候选为空（或与 rc5 原生冷会话行为一致）。
-
-**已有证据**：`packages/remote-agent/src/file-references.ts` 只用 `ctx.agents.get`，冷会话不 resume、返回 `[]`；[session-adapters.md](../internals/session-adapters.md) 已记录该有意限制；相关单测覆盖热/冷分支。本轮未在真实 rc5 Host 上造冷会话并对照原生 resolver 是否可只读给出候选或会 resume。
-
-**登记为缺口**：真实主机对照未做；若 rc5 原生可在不 resume 时给出候选，需要按公开只读 resolver 适配；若原生也只能 resume，则保持无副作用空候选并保留文档限制。**人工验收怎么做**：在一次性远端 home 创建带文件引用的持久化会话，保持未 resume；分别调用原生候选路径与 waypoint `/session-reference-candidates`，检查响应与远端 JSONL/agent 状态；再在真实 UI 中打开热/冷镜像的 `@` 菜单。
-
-#### `plugin:plan-mode` narration 的真实主机重放核对
-
-**用户看到的行为**：镜像会话切换 plan mode 时，对话里出现一条来自远端的 plan-mode narration；本地不另写第二条，也不丢这条通知。
-
-**已有证据**：`packages/local-plugin/src/mirror/events.ts` 已把 `plan-mode` 移出 `INJECTED_CONTEXT_SOURCES`；`packages/local-plugin/test/node/mirror-timeline-and-reference.test.ts` 断言远端 `source:{kind:'plan-mode',form:'notice'}` 作为可见对话重放一次。本轮未在真实 rc5 Host 上切换 `/plan` 并对照远端/本地 JSONL 与本地 plan 服务活动。
-
-**登记为缺口**：真实主机重放与“是否本地补写”未验证。**人工验收怎么做**：在一次性远端 home 的镜像会话经 `/plan` 或原生控件切换 plan mode，抓远端 JSONL 的 plan-mode notice seq/source、本地 shadow 持久化与上送事件、本地 plan 服务日志，确认恰好一条且无本地合成记录；反向切换重复一次。
 ## 这张表和别处的关系
 
 - `internals/architecture.md` §4 收**边界**（改不动），§5 收**决定**（不改）。

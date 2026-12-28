@@ -66,9 +66,11 @@ function host(options: HostOptions = {}): Host {
   const resolveAgentCalls = { count: 0 }
   const agentGetCalls: string[] = []
   const controller = {
-    resolveAgent: async () => {
+    resolveAgent: async (id: string) => {
       resolveAgentCalls.count += 1
-      return { agent: LIVE_AGENT }
+      if (id === 'session-live') return { agent: LIVE_AGENT }
+      if (id === 'session-cold') return { agent: { id: 'session-cold', kind: 'resumed-agent' } }
+      return { error: { code: 'session/not-found' } }
     },
   }
   const ctx: Record<string, unknown> = {
@@ -288,8 +290,8 @@ describe('session reference candidates route', () => {
       assert.equal(calls[0]?.agent, LIVE_AGENT, 'the live registry Agent is passed to the resolver')
       assert.equal(calls[0]?.query, 'des')
       assert.ok(calls[0]?.signal instanceof AbortSignal)
-      assert.deepEqual(builtHost.agentGetCalls, ['session-live'])
-      assert.equal(builtHost.resolveAgentCalls.count, 0, 'the controller resolver is never called')
+      assert.equal(builtHost.resolveAgentCalls.count, 1, 'the native open path resolves the live Agent')
+      assert.deepEqual(builtHost.agentGetCalls, [])
     } finally {
       await server.stop()
       await service.dispose()
@@ -321,7 +323,7 @@ describe('session reference candidates route', () => {
     }
   })
 
-  it('answers empty for a cold or unknown Session without calling the resolver or resuming it', async () => {
+  it('resumes a cold Session through sessionController and answers candidates like the native open Session', async () => {
     let consulted = 0
     const resolver: ResolverLike = {
       async remoteExportCandidates() {
@@ -333,18 +335,35 @@ describe('session reference candidates route', () => {
     const server = await serve(service, builtHost.ctx)
     try {
       const client = new RemoteAgentClient({ baseUrl: server.base, token: service.token })
-      // `session-cold` is not in the live registry: a cold/unknown Session.
-      assert.deepEqual(await client.sessionReferenceCandidates('session-cold', 'des'), { candidates: [] })
-      assert.equal(consulted, 0, 'the resolver is never consulted for a non-live Session')
-      assert.equal(builtHost.resolveAgentCalls.count, 0, 'a cold Session is never resumed for a menu')
-      assert.deepEqual(builtHost.agentGetCalls, ['session-cold'])
-      // The service method itself has the same passive answer.
+      assert.deepEqual(await client.sessionReferenceCandidates('session-cold', 'des'), { candidates: [VALID_CANDIDATE] })
+      assert.equal(consulted, 1, 'the resumed Agent answers the query')
+      assert.equal(builtHost.resolveAgentCalls.count, 1, 'a cold Session is resumed through the native open path')
       assert.deepEqual(
         await service.sessionReferenceCandidates('session-cold', '', new AbortController().signal),
-        { candidates: [] },
+        { candidates: [VALID_CANDIDATE] },
       )
+      assert.equal(consulted, 2)
+    } finally {
+      await server.stop()
+      await service.dispose()
+    }
+  })
+
+  it('answers empty for an unknown Session without consulting the resolver', async () => {
+    let consulted = 0
+    const resolver: ResolverLike = {
+      async remoteExportCandidates() {
+        consulted += 1
+        return [VALID_CANDIDATE]
+      },
+    }
+    const { service, host: builtHost } = await serviceFor({ resolver })
+    const server = await serve(service, builtHost.ctx)
+    try {
+      const client = new RemoteAgentClient({ baseUrl: server.base, token: service.token })
+      assert.deepEqual(await client.sessionReferenceCandidates('session-unknown', 'des'), { candidates: [] })
       assert.equal(consulted, 0)
-      assert.equal(builtHost.resolveAgentCalls.count, 0)
+      assert.equal(builtHost.resolveAgentCalls.count, 1)
     } finally {
       await server.stop()
       await service.dispose()
@@ -358,8 +377,8 @@ describe('session reference candidates route', () => {
         // Even for a live Agent the route answers an empty list rather than failing.
         const result = await service.sessionReferenceCandidates('session-live', '', new AbortController().signal)
         assert.deepEqual(result, { candidates: [] }, `resolver ${resolver}`)
-        assert.deepEqual(builtHost.agentGetCalls, ['session-live'])
-        assert.equal(builtHost.resolveAgentCalls.count, 0)
+        assert.equal(builtHost.resolveAgentCalls.count, 1)
+        assert.deepEqual(builtHost.agentGetCalls, [])
       } finally {
         await service.dispose()
       }
@@ -402,7 +421,7 @@ describe('session reference candidates route', () => {
         })
         return true
       })
-      assert.equal(builtHost.resolveAgentCalls.count, 0)
+      assert.equal(builtHost.resolveAgentCalls.count, 2)
     } finally {
       await server.stop()
       await service.dispose()
