@@ -159,8 +159,14 @@ describe('ManagedBundleEnsurer respects a person turning a bundle off', () => {
     // The person turns the official Timeline bundle off in the remote Plugins page.
     m.state.enabled = false
     t.emit()
-    await new Promise(resolve => setTimeout(resolve, 15))
-    assert.equal((await t.ledger()).bundles.timeline?.optedOut, true)
+    // Poll briefly: the observer runs on a microtask and writes the ledger file;
+    // a fixed sleep raced it under full-suite load.
+    let optedOut = false
+    for (let attempt = 0; attempt < 100 && !optedOut; attempt += 1) {
+      optedOut = (await t.ledger()).bundles.timeline?.optedOut === true
+      if (!optedOut) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(optedOut, true, JSON.stringify(t.warnings))
     const result = await t.ensurer.ensure('timeline')
     assert.equal(result.status, 'manually-disabled')
     assert.equal(result.status === 'manually-disabled' && result.site, 'bundle')
@@ -228,7 +234,12 @@ describe('ManagedBundleEnsurer respects a person turning a bundle off', () => {
     assert.equal(m.calls.filter(call => call.startsWith('set:')).length, 1)
     m.state.enabled = false
     t.emit()
-    await new Promise(resolve => setTimeout(resolve, 15))
+    let seen = false
+    for (let attempt = 0; attempt < 100 && !seen; attempt += 1) {
+      seen = (await t.ledger()).bundles.timeline?.optedOut === true
+      if (!seen) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(seen, true, JSON.stringify(t.warnings))
     const result = await t.ensurer.ensure('timeline')
     assert.equal(result.status, 'manually-disabled')
     assert.equal(m.calls.filter(call => call.startsWith('set:')).length, 1)

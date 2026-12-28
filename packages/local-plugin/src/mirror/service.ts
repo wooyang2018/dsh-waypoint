@@ -1370,7 +1370,6 @@ export class RemoteMirrorService {
   /** Native draft ids this service has claimed for promotion; kept until dispose. */
   #nativeDrafts = new Set<string>()
   /** Native draft Sessions already moved to a mirror; stale id renames are refused. */
-  #renamedNativeDrafts = new WeakSet<Session>()
   /**
    * Retirement work in flight, keyed by host and anchor.
    *
@@ -1595,17 +1594,9 @@ export class RemoteMirrorService {
       }
     }) as never, { global: true, prepend: true } as never)
     const offDisposed = this.#events.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
-      const finalized = this.#promotions.get(String(agent.id))
-      if (finalized?.finalized === true) {
-        // The native draft was already redirected by a successful rename. Its
-        // disposal releases only the original; the mirror and remote title are
-        // the new conversation, not an abandoned promotion.
-        this.#promotions.delete(String(agent.id))
-        this.#nativeDrafts.delete(String(agent.id))
-        return
-      }
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
+      this.#nativeDrafts.delete(String(agent.id))
       if (abandoned !== undefined) {
         // Marked before the archive is scheduled: a promotion suspended at
         // `createSession` has no remote id to archive yet, and the marker is what
@@ -1688,10 +1679,6 @@ export class RemoteMirrorService {
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
     for (const [sessionId, promotion] of unfinishedPromotions) {
-      // A successful native rename already published this mirror and owns its
-      // remote title. Shutdown removes the local projection only; archiving that
-      // remote here would destroy the conversation the user just named.
-      if (promotion.finalized === true) continue
       promotion.abandoned = true
       await this.#deleteShadow(String(sessionId))
       // The native draft that started the promotion is an ordinary local
@@ -1708,13 +1695,6 @@ export class RemoteMirrorService {
       ...[...this.#runtimes.keys()],
       ...Object.values(this.#sessionRows).map(record => String(record.localSessionId)),
       ...this.#pendingBlanks.keys(),
-    ])
-    // A rename that already materialized a mirror may still be waiting for the
-    // host's title answer. Flush in-memory and stop; an accepted value was not
-    // yet appended locally, so do not pretend it was persisted or replayed.
-    await Promise.allSettled([
-      ...[...this.#pendingBlanks.values()].map(pending => pending.renaming),
-      ...[...this.#promotions.values()].flatMap(state => state.renamingDone === undefined ? [] : [state.renamingDone]),
     ])
     await settleAll([...shadowIds].map(id => async () => { await this.#deleteShadow(id) }))
     this.#approvals.dispose()
@@ -3922,83 +3902,27 @@ export class RemoteMirrorService {
       && canonicalPath(record.anchor) === owner.anchor)
   }
 
-  /** Rename a native mirrored-workspace draft by materializing its remote first. */
-  renameNativeDraftFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }> | undefined {
-    const live = this.#sessions.get(localSessionId as SessionId)
-    if (live === undefined) return undefined
-    if (live.header.parentSession !== undefined) return undefined
-    // Only an unsent native draft in a mirrored workspace belongs here. A titled
-    // mirror or a plugin draft is already in `mirrorFor`; an ordinary local
-    // Session outside the mirrored anchors goes straight back to DSH's method.
-    if (this.mirrorFor(localSessionId) !== undefined) return undefined
-    if (this.#nativeDrafts.has(localSessionId) === false) {
-      if (this.#renamedNativeDrafts.has(live)) {
-        return Promise.reject(new Error('this native draft has moved to its remote mirror; rename the mirrored Session instead'))
-      }
-      const events = live.snapshotEvents() as unknown as Array<{ type?: unknown }>
-      if (events.some(event => event.type === 'turn/start')) return undefined
-      if (this.#promotions.has(localSessionId) === false && this.#mirroredWorkspaceFor(live) === undefined) {
-        return undefined
-      }
-    }
-    return this.#renameNativeDraft(live, title)
-  }
-
-  #nativePromotion(agent: { id: SessionId; session: Session }, target: WorkspaceRecord): PromotionState {
+  async #promoteNativeDraft(
+    agent: { id: SessionId; session: Session },
+    messages: readonly unknown[],
+    target: WorkspaceRecord,
+  ): Promise<void> {
     if (target.remoteWorkspaceId === null || target.localWorkspaceId === undefined) throw new Error('mirrored workspace is unavailable')
-    const key = String(agent.id)
-    let promotion = this.#promotions.get(key)
+    const promotionKey = String(agent.id)
+    let promotion = this.#promotions.get(promotionKey)
     if (promotion === undefined) {
-      promotion = { hostId: target.hostId, remoteWorkspaceId: target.remoteWorkspaceId, sentMessageIds: new Set(), localDraftId: key }
-      this.#promotions.set(key, promotion)
+      promotion = { hostId: target.hostId, remoteWorkspaceId: target.remoteWorkspaceId, sentMessageIds: new Set() }
+      this.#promotions.set(promotionKey, promotion)
     } else if (promotion.hostId !== target.hostId || promotion.remoteWorkspaceId !== target.remoteWorkspaceId) {
       throw new Error('remote promotion target changed')
     }
-    this.#nativeDrafts.add(key)
     if (isAbandonedPromotion(promotion)) throw blankAbandonedError()
-    return promotion
-  }
-
-  /**
-   * Create the remote Session once and mount its one mirror for a native draft.
-   * Renaming and a first prompt await the same operation; a failed mount keeps
-   * the known remote id so a retry adopts it instead of creating another.
-   */
-  async #prepareNativeDraft(
-    agent: { id: SessionId; session: Session },
-    target: WorkspaceRecord,
-    promotion: PromotionState,
-  ): Promise<void> {
-    for (;;) {
-      if (promotion.mirrorLocalId !== undefined) return
-      if (promotion.preparing !== undefined) {
-        await promotion.preparing
-        continue
-      }
-      const operation = this.#prepareNativeOnce(agent, target, promotion)
-      promotion.preparing = operation
-      try {
-        await operation
-      } finally {
-        if (promotion.preparing === operation) delete promotion.preparing
-      }
-      return
-    }
-  }
-
-  async #prepareNativeOnce(
-    agent: { id: SessionId; session: Session },
-    target: WorkspaceRecord,
-    promotion: PromotionState,
-  ): Promise<void> {
-    if (target.remoteWorkspaceId === null || target.localWorkspaceId === undefined) throw new Error('mirrored workspace is unavailable')
-    if (isAbandonedPromotion(promotion)) throw blankAbandonedError()
+    this.#nativeDrafts.add(promotionKey)
     const host = this.#hosts.list().find(item => item.id === target.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
     const workspace = this.#workspaceRegistry.get(target.localWorkspaceId as WorkspaceId)
     if (workspace === undefined) throw new Error('mirrored workspace is not attached')
     if (promotion.remoteSessionId === undefined) {
-      await this.#checkDraftCapabilities(target.hostId, String(agent.id), undefined, promotion)
       const preset = this.#agentPresetFor(agent.session)
       const created = await this.#hosts.createSession(target.hostId, {
         workspaceId: target.remoteWorkspaceId,
@@ -4008,6 +3932,10 @@ export class RemoteMirrorService {
         throw new Error(`remote agent selected preset ${created.agentPreset ?? 'unknown'}, expected ${preset}`)
       }
       promotion.remoteSessionId = created.sessionId
+      // The draft can be archived (or released) during the await above, and the
+      // entry that carried it is already gone from `#promotions`. The remote
+      // Session exists now and will never receive its first prompt, so it is
+      // archived instead of left live and invisible.
       if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     }
     const remoteSessionId = promotion.remoteSessionId
@@ -4019,68 +3947,29 @@ export class RemoteMirrorService {
       live: true,
       eventCount: 0,
     }
+    // The remote protocol has no delete-session route. If mirror creation
+    // fails after createSession, the empty remote Session remains and the next
+    // sync may adopt it; the native draft is intentionally left intact.
     const record = await this.#ensureMirror(host, summary, { workspace, anchor: target.anchor })
     if (record === undefined) throw new Error('could not create the remote mirror')
     promotion.mirrorLocalId = record.localSessionId
+    // The archive landed while the mirror was mounting: tear it down rather than
+    // handing the caller a Session the sidebar cannot show.
     if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
-    if (this.#runtimes.get(record.localSessionId) === undefined) throw new Error('remote mirror Agent is unavailable')
-  }
-
-  /** Refuse before createSession what the host would be unable to apply afterwards. */
-  async #checkDraftCapabilities(
-    hostId: string,
-    localSessionId: string,
-    pending?: PendingBlankSession,
-    promotion?: PromotionState,
-  ): Promise<void> {
-    if (!this.#roster.supportsAgent(hostId, 'session.create')) {
-      throw outdatedAgent('session create', hostId, localSessionId)
-    }
-    if (!this.#roster.supportsAgent(hostId, 'session.rename')
-      && (pending?.renameIntent === true || promotion?.renaming === true)) {
-      throw outdatedAgent('session rename', hostId, localSessionId)
-    }
-    if (pending?.permissionPreset !== undefined && !this.#roster.supportsAgent(hostId, 'session.command')) {
-      throw outdatedAgent('permission preset', hostId, localSessionId)
-    }
-    if (pending?.approvalPolicy !== undefined && !this.#roster.supportsAgent(hostId, 'session.approval')) {
-      throw outdatedAgent('approval policy', hostId, localSessionId)
-    }
-  }
-
-  /** Promote the first prompt of a native local draft into a fresh remote mirror. */
-  async #promoteNativeDraft(
-    agent: { id: SessionId; session: Session },
-    messages: readonly unknown[],
-    target: WorkspaceRecord,
-  ): Promise<void> {
-    const promotionKey = String(agent.id)
-    const promotion = this.#nativePromotion(agent, target)
-    promotion.promptClaimed = true
-    await this.#prepareNativeDraft(agent, target, promotion)
-    const rename = promotion.renamingDone
-    if (rename !== undefined) {
-      // The first prompt is not the rename caller. A refused title must not
-      // swallow the user's message; the mounted mirror carries it under the
-      // remote's old (or empty) title, and a later rename can retry.
-      try { await rename } catch (error) {
-        this.#log.warn('dsh-waypoint: draft title did not reach the remote; sending the prompt on the existing mirror: %s', String(error))
-      }
-    }
-    if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
-    const remoteSessionId = promotion.remoteSessionId!
-    const localSessionId = promotion.mirrorLocalId!
-    const runtime = this.#runtimes.get(localSessionId)
+    const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
-    if (promotion.handedOver !== true) {
-      await this.#applyDraftSelection(target.hostId, remoteSessionId, agent.session, runtime)
-      await this.#applyDraftPermission(target.hostId, remoteSessionId, {
-        localSessionId,
-        permissionPreset: latestPermissionPreset(agent.session),
-        approvalPolicy: latestApprovalPolicy(agent.session),
-      })
-      promotion.handedOver = true
-    }
+    // The remote Session exists now, so the draft's pick can be delivered — before
+    // the prompts below, and only through the operation that owns model choices.
+    // Its pick is in its own log, because a native draft is an ordinary local
+    // Session while the user is choosing (`installSelection` answers `not-mirror`
+    // for it) and that log is archived rather than reused, so nothing local
+    // survives into the mirror. The preset and policy take the same route.
+    await this.#applyDraftSelection(target.hostId, remoteSessionId, agent.session, runtime)
+    await this.#applyDraftPermission(target.hostId, remoteSessionId, {
+      localSessionId: record.localSessionId,
+      permissionPreset: latestPermissionPreset(agent.session),
+      approvalPolicy: latestApprovalPolicy(agent.session),
+    })
     for (const message of messages) {
       if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
       const id = messageIdentityOf(message)
@@ -4088,120 +3977,25 @@ export class RemoteMirrorService {
       await this.#sendPrompt(runtime, message, 'queue')
       if (id !== undefined) promotion.sentMessageIds.add(id)
     }
-    if (promotion.finalized === true) {
-      // Rename already queued the opening of this mirror and released the
-      // original. Keep the one archive, not a second call from this retry path.
-      this.#promotions.delete(promotionKey)
-      this.#nativeDrafts.delete(promotionKey)
-      return
-    }
     this.#promotions.delete(promotionKey)
-    this.#nativeDrafts.delete(promotionKey)
-    this.#queueOpenSession(localSessionId, promotionKey)
-    setTimeout(() => { void this.#archivePromotedNative(agent.id) }, 0)
+    this.#queueOpenSession(record.localSessionId, promotionKey)
+    setTimeout(() => {
+      void this.#workspaceRegistry.archiveSession(agent.id, { stopActivity: true }).catch(error => {
+        this.#log.debug('dsh-waypoint: native draft archive after promotion failed: %s', String(error))
+      })
+    }, 0)
   }
 
-  async #archivePromotedNative(agentId: SessionId): Promise<void> {
-    try {
-      await this.#workspaceRegistry.archiveSession(agentId, { stopActivity: true })
-    } catch (error) {
-      this.#log.debug('dsh-waypoint: native draft archive after promotion failed: %s', String(error))
-      return
-    }
-    // DSH may announce native disposal asynchronously (or not at all in a double).
-    // Release the completed promotion once the original native Session is actually
-    // archived, so an in-flight pre-step can keep reusing the one mirror.
-    this.#nativeDrafts.delete(String(agentId))
-    // Keep the finalized promotion until disposal: an already-running native
-    // Agent still enters pre-step while its archive settles. That path reuses
-    // this mirror; only the original's disposal or plugin shutdown removes it.
-  }
 
-  /** Remove a native draft's temporary promotion after it was materialized and named. */
-  #retireRenamedNative(key: string, promotion: PromotionState): void {
-    if (this.#promotions.get(key) !== promotion) return
-    const original = this.#sessions.get(key as SessionId)
-    if (original !== undefined) this.#renamedNativeDrafts.add(original)
-    // Keep the promotion marker until the native Agent is retired. An archived
-    // local Session is still in the process briefly; its old Agent's pre-step
-    // must reuse the existing mirror, not turn into a second createSession.
-    promotion.finalized = true
-    promotion.handedOver = true
-    this.#queueOpenSession(promotion.mirrorLocalId!, key)
-    void this.#archivePromotedNative(key as SessionId)
-  }
-
-  /** Rename a native mirrored-workspace draft by materializing its remote first. */
-  async #renameNativeDraft(session: Session, title: string): Promise<{ title: string; seq: number }> {
-    const target = this.#mirroredWorkspaceFor(session)
-    if (target === undefined) throw new Error('this Session is not a native mirrored-workspace draft')
-    const key = String(session.id)
-    const hostId = this.#requireConnectedHost(key, target.hostId)
-    if (!this.#roster.supportsAgent(hostId, 'session.rename')) throw outdatedAgent('session rename', hostId, key)
-    const agent = { id: session.id, session }
-    const promotion = this.#nativePromotion(agent, target)
-    if (promotion.renamingDone !== undefined) {
-      return await promotion.renamingDone
-    }
-    if (promotion.finalized === true) {
-      return await this.#renameKnownRemote(hostId, promotion.mirrorLocalId!, promotion.remoteSessionId!, title)
-    }
-    promotion.renaming = true
-    let operation: Promise<{ title: string; seq: number }>
-    operation = (async () => {
-      await this.#prepareNativeDraft(agent, target, promotion)
-      if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
-      const mirrorId = promotion.mirrorLocalId!
-      const remoteSessionId = promotion.remoteSessionId!
-      const accepted = await this.#renameKnownRemote(hostId, mirrorId, remoteSessionId, title)
-      promotion.acceptedTitle = accepted.title
-      promotion.renamed = true
-      return accepted
-    })()
-    promotion.renamingDone = operation
-    let accepted: { title: string; seq: number }
-    try {
-      accepted = await operation
-    } finally {
-      promotion.renaming = false
-      if (promotion.renamingDone === operation) delete promotion.renamingDone
-    }
-    if (!promotion.promptClaimed && !isAbandonedPromotion(promotion) && this.#promotions.get(key) === promotion) {
-      // No first prompt is waiting on the old native Agent. Opening the accepted
-      // mirror and releasing the original makes the next prompt go straight to
-      // that same remote Session, never through a second materialization.
-      this.#retireRenamedNative(key, promotion)
-    }
-    return accepted
-  }
-
-  /** Materialize the remote Session behind one blank local Session. */
+  /**
+   * Materialize the remote Session behind one blank local Session.
+   *
+   * First-prompt callers and Forge's pre-prompt open share this operation.
+   * Only the first caller starts the remote create; the settled delegate is
+   * stored so a later caller reuses it instead of starting a second hand-over.
+   */
   async materializeBlank(pending: PendingBlankSession): Promise<RemoteMirrorAgent> {
-    for (;;) {
-      const rename = pending.renaming
-      if (rename !== undefined) {
-        // Wait for an in-flight title before a follow-up caller (a prompt or
-        // Forge) gets the delegate. A refused title does not fail the draft:
-        // the mounted mirror still serves the caller under the remote's name.
-        try {
-          await rename
-        } catch {
-          // The refusal is reported to the rename caller; the draft stays usable.
-        }
-      }
-      if (pending.delegate !== undefined) return pending.delegate
-      const delegate = await this.#materializeBlankOperation(pending)
-      // The single-flight adopted this delegate even when Forge opened the
-      // draft first. A rename that joined during the mount is awaited before
-      // returning, so a prompt cannot overtake its title. A failed mount lets
-      // the next caller retry the same known remote identity.
-      pending.delegate = delegate
-      if (pending.renaming === undefined) return delegate
-    }
-  }
-
-  /** Start or join the one materialization; all callers adopt the settled delegate. */
-  #materializeBlankOperation(pending: PendingBlankSession): Promise<RemoteMirrorAgent> {
+    if (pending.delegate !== undefined) return pending.delegate
     if (pending.materializing !== undefined) return pending.materializing
     const operation = this.#materializeBlankOnce(pending).then((delegate) => {
       pending.delegate = delegate
@@ -4213,31 +4007,6 @@ export class RemoteMirrorService {
     }).catch(() => {})
     return operation
   }
-
-  /** One remote rename of an unstarted draft; the first prompt awaits this same promise. */
-  #renameUnstartedBlank(pending: PendingBlankSession, title: string): Promise<{ title: string; seq: number }> {
-    if (pending.renaming !== undefined) return pending.renaming
-    pending.renameIntent = true
-    const operation = (async () => {
-      const delegate = await this.#materializeBlankOperation(pending)
-      pending.delegate = delegate as RemoteMirrorAgent
-      pending.agent.attachDelegate(delegate as RemoteMirrorAgent)
-      const accepted = await this.#renameKnownRemote(pending.hostId, pending.localSessionId, pending.remoteSessionId!, title)
-      pending.renamed = true
-      return accepted
-    })()
-    pending.renaming = operation
-    // A refused rename still lets the first prompt send under the remote's old
-    // (or empty) name; a successful one reuses the mounted runtime. Only a
-    // failed materialization leaves the draft ready to retry.
-    void operation.then(() => {
-      if (pending.renaming === operation) delete pending.renaming
-    }, () => {
-      if (pending.renaming === operation) delete pending.renaming
-    })
-    return operation
-  }
-
   /**
    * Install the Forge archive receipt sink and return its remover. Called by
    * the plugin's Forge adapter; the mirror never knows the adapter's type.
@@ -4299,8 +4068,9 @@ export class RemoteMirrorService {
     if (isAbandonedBlank(pending)) throw blankAbandonedError()
     const host = this.#hosts.list().find(item => item.id === pending.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
-    if (pending.remoteSessionId === undefined) {
-      await this.#checkDraftCapabilities(pending.hostId, pending.localSessionId, pending)
+    if (pending.remoteSessionId === undefined
+      && !this.#roster.supportsAgent(pending.hostId, 'session.create')) {
+      throw outdatedAgent('session create', pending.hostId, pending.localSessionId)
     }
     // The same pre-flight, for the two permission choices a draft can hold. Each
     // is handed over through the route that owns it: a preset as the
@@ -4389,9 +4159,8 @@ export class RemoteMirrorService {
     }
     this.#pendingBlanks.delete(pending.localSessionId)
     // These two are awaited in order and each is a remote round trip, so the
-    // prompt behind this materialization waits for both. A title is deliberately
-    // not among them: rename materializes the remote Session first and writes
-    // the title there directly; an unnamed draft has no title to hand over.
+    // prompt behind this materialization waits for both. A draft has no title
+    // handover: titles only come from the remote, and blank rows cannot be renamed.
     // A refusal or mount failure is reported to this caller, while the mounted
     // remote Session (if any) stays adopted for a Forge open or retry.
     try {
@@ -4671,29 +4440,21 @@ export class RemoteMirrorService {
     return false
   }
 
-  /** Only a native draft under a live exact object is mirror-owned by anchor. */
+  /** Only a native draft under a live exact object is protected by its mirrored workspace. */
   titleOwnedNativeDraft(session: Session): boolean {
-    if (this.#renamedNativeDrafts.has(session)) return false
     if (this.mirrorFor(String(session.id)) !== undefined) return false
     if (session.header.parentSession !== undefined) return false
     const events = session.snapshotEvents() as unknown as Array<{ type?: unknown }>
     if (events.some(event => event.type === 'turn/start')) return false
-    if (this.#promotions.get(String(session.id))?.finalized === true
-      || this.#nativeDraftSession(session) === true) return true
-    if (this.mirrorFor(String(session.id)) !== undefined) return false
+    if (this.#nativeDrafts.has(String(session.id)) || this.#promotions.has(String(session.id))) return true
     return this.#mirroredWorkspaceFor(session) !== undefined
   }
 
-  /** Whether the store still holds the exact Session under an id that is being moved. */
+  /** Whether this exact live native draft awaits first-prompt promotion or a title hand-off. */
   #nativeDraftSession(session: Session): boolean | undefined {
     if (this.#sessions.get(session.id) !== session) return undefined
     const id = String(session.id)
-    if (this.#nativeDrafts.has(id) || this.#promotions.has(id)) {
-      return this.#promotions.get(id)?.acceptedTitle === undefined
-    }
-    // A mirrored draft already claimed by rename or first prompt can't begin
-    // title generation. Before a claim, the native draft is unowned only when
-    // its canonical cwd is outside every live mirrored workspace.
+    if (this.#nativeDrafts.has(id) || this.#promotions.has(id)) return true
     return this.#mirroredWorkspaceFor(session) !== undefined
   }
 
@@ -7172,12 +6933,8 @@ export class RemoteMirrorService {
    * agent cannot rename a remote Session, or the host refuses the rename.
    */
   async renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }> {
-    const pending = this.#pendingBlanks.get(localSessionId)
-    if (pending !== undefined && pending.delegate === undefined) {
-      return await this.#renameUnstartedBlank(pending, title)
-    }
     const target = this.mirrorFor(localSessionId)
-    if (target === undefined || target.remoteSessionId === '') {
+    if (target === undefined || target.remoteSessionId === '' || this.#pendingBlanks.has(localSessionId)) {
       throw new Error('this Session is not a remote mirror')
     }
     return await this.#renameKnownRemote(target.hostId, localSessionId, target.remoteSessionId, title)

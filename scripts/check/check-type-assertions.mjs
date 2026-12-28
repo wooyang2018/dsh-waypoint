@@ -113,6 +113,10 @@ const ALLOWED = new Map([
       + 'and invoked without a local reconstruction or compatibility fallback',
   ],
   [
+    'packages/remote-agent/src/reference-agent.ts',
+    'resolves optional native `sessionController` and `agents` services through Cordis `ctx.get`, which returns an untyped value; the casts are confined to looking up those live services before checking the method called',
+  ],
+  [
     'packages/remote-agent/src/bundles.ts',
     'the managed-bundle ensurer reads the optional native `pluginManager`, `forgePanel`, `connection`, '
       + '`worktrees` and `timeline` services through Cordis `ctx.get` and subscribes to the native '

@@ -121,6 +121,20 @@ return [
 
 两者都由 `#agentReconciled` / `#modelReconciled` 限制成每个连接周期各一次，所以健康检查的心跳不可能把对账变成重装循环。
 
+健康检查 tick 只沿用当前连接的观察，不重新进入受管套件对账、不消耗重启授权；受管套件只在连接期由 `ManagedBundleEnableCoordinator` 处理，自动重连留在同一周期。手动关闭（`manually-disabled`）在周期内保留，同一周期的自动路径不会再启用它；远端 ledger 记住用户的手动关闭，周期清掉后的新一次对账仍读到该结果，直到用户在远端重新开启。
+
+### 受管套件的连接期对账
+
+版本与模型环境对上之后、主机发布为 `connected` 之前，`#doConnect` 调 `ManagedBundleEnableCoordinator.reconcile`（`packages/local-plugin/src/remote/bundle-enable.ts`，实例由 `RemoteHostsService` 持有），按固定顺序对当前组合需要的受管套件逐个调 `POST /bundles/ensure`（协议键 `MANAGED_REMOTE_BUNDLES`：`forge` 与 `timeline`）。这是唯一的连接期 ensure 入口：
+
+- 是否检查由主机生效的 `autoProvision` 决定（`#autoProvisionFor`：主机记录值，缺省回落到配置）；为 false 时不调 ensure 路由，套件标为 `not-managed`。
+- 自动重启授权是**每显式连接周期一次的主机级预算**，Forge 与 Timeline 共用。协调器在尝试自重启前就花掉这次授权；重启后的重连、自动重连定时器、健康 tick 都留在同一个周期，不能第二次重启。`remoteStart: none` 不授权重启，报告 `restart-required`；重启脚本失败也保留已花掉的授权与本周期内的 `failed` 观察，直到远端报告 `ready` 或周期被清掉。
+- `disconnect`、`remove`、显式的 `connect`、手动 `restart`、`provision` 或 `upgrade` 会清掉这个周期的观察与预算（`forget`）；进程退出也不持久化。
+- 远端 `ManagedBundleEnsurer`（`packages/remote-agent/src/bundles.ts`）只经原生 `pluginManager` 的 `listBundles` / `setBundleEnabled` 读写选择，并把结果分成 `ready`、`restart-required`、`manually-disabled`、`unavailable`。原生 manager 缺席或方法缺失时它不安装二进制、不 `setBundleEnabled`，只回 `unavailable`；`manually-disabled`（套件本身或必需行被用户关闭）在本地周期里保留，不转成再次启用调用。
+- 非就绪不阻断连接，只限制对应面板/编辑；`waypoint/forge-unavailable` 等具名原因见设置页与 [configuration.md](../usage/configuration.md#23-部署provisioning)。远端状态机与路由信封见 [protocol.md](protocol.md)，远端套件细节见 [files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)。
+
+Timeline 还有一条 adapter 侧的按需路径：镜像编辑经 `installHttpGuard` 转给 `forwardTimelineEdit` 后，若远端尚未广告 `session.timeline` 或远端报 `timeline/unavailable`，它经 `service.ensureManagedBundleOnDemand(hostId, 'timeline')` 走同一协调器的 `ensureOnDemand`。它单飞、每个周期最多一次、只授权一次 ensure 而不重启主机；ready 时把 `session.timeline` 补进当前连接的 HostInfo。能力缺失时先核对、ready 后只发送一次编辑；远端明确拒绝的编辑则按业务结果返回，不重放。编辑转发细节见 [session-adapters.md](session-adapters.md) 与 [protocol.md](protocol.md)。
+
 ## 5. 连接维持：健康检查、重连上限与降级边界
 
 `connected` 不是终态；三样东西维持它，或者把它拉下来。

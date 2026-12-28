@@ -15,12 +15,10 @@
  *
  * WHY THE SESSION IS RESOLVED HERE RATHER THAN SENT AS AN AGENT: an Agent object
  * cannot cross the tunnel, and a mirror façade carries no remote identity. The
- * caller names the remote Session; this side looks up the live Agent exactly as
- * `SessionSkillCatalog` does for a skill read. A Session that is merely cold —
- * its log is on this host but no Agent is bound to it, the ordinary state after
- * a restart — answers with no candidates rather than failing: that is what the
- * remote Web UI renders for a Session it has not resumed, and a menu that
- * reports an error instead would be a new failure mode nobody asked for.
+ * caller names the remote Session; this side resolves it through the Host's
+ * `sessionController.resolveAgent`, the same path the native Web UI uses when
+ * opening a Session. A cold Session is therefore resumed for the query, just as
+ * opening it natively resumes it; an unknown Session answers no candidates.
  *
  * WHY A MISSING PROVIDER IS AN ERROR: a profile can compose this agent without
  * `dsh-file-reference`. Answering empty there would assert "this project has no
@@ -33,13 +31,13 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   RemoteProtocolError,
   type RemoteFileReferenceCandidate,
   type RemoteFileReferenceRequest,
   type RemoteFileReferenceResult,
 } from '@dsh-waypoint/protocol'
+import { resolveReferenceAgent } from './reference-agent.ts'
 
 /**
  * The slice of the Host's `fileReferences` service this bridge calls.
@@ -58,11 +56,6 @@ interface FileReferenceProvider {
 interface RawFileReferenceCandidate {
   readonly path?: unknown
   readonly kind?: unknown
-}
-
-/** The slice of the Host's `agents` service this bridge reads. */
-interface AgentLookup {
-  get(id: SessionId): object | undefined
 }
 
 /**
@@ -89,7 +82,7 @@ export async function listFileReferences(
       message: 'this host composes no file-reference provider',
     })
   }
-  const agent = (ctx.get('agents') as unknown as AgentLookup | undefined)?.get(request.sessionId as SessionId)
+  const agent = await resolveReferenceAgent(ctx, request.sessionId)
   if (agent === undefined) return { candidates: [] }
   const listed = await provider.list(agent as never, request.query, signal)
   const candidates: RemoteFileReferenceCandidate[] = []

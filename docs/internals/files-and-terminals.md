@@ -1,6 +1,6 @@
 # 文件与终端
 
-这页写给要改 `packages/local-plugin/src/remote/` 下那些适配器的人：一个镜像会话的文件树、`@` 菜单、Git 面板、变更卡片与终端，各自被哪一层拦住，为什么只需要一层，以及为什么"在浏览器里再拦一次"是错的。锚点为什么是空的，在 [workspaces.md](workspaces.md) 里。
+这页写给要改 `packages/local-plugin/src/remote/` 下适配器的开发者：镜像会话的文件树、预览、`@` 菜单、Git/Forge 面板、变更卡片与终端，各自由哪个 Host 服务或远端原生控制器回答，边界的拒绝落在哪里，以及哪些行为还没有真实主机证据。锚点为什么是空的，见 [workspaces.md](workspaces.md)。
 
 ## 本页导航
 
@@ -13,47 +13,50 @@
 
 ## 1. 文件面板与单层拦截
 
-文件操作只在**一处**被拦：Host 侧的服务实例。下面几段说明为什么只需要这一层，以及一条看着合理、实则会把拦截点搬到浏览器里的读法错在哪。
+文件操作只在**一处**被拦：Host 进程里的服务实例。`installRemoteWorkspaceFiles`（`packages/local-plugin/src/remote/files.ts`）在 `workspaceFiles` 上替换 `read` / `readBytes` / `stat` / `list` / `search` / `changes` 六个方法；判据是**会话**，不是 scope 里的根路径。rc5 在调用前由 `workingDirectory` 投影或 `sandboxPolicy.resolve` 构造 scope；镜像重放远端的 `workspace-root/change` 后，scope 的根可以变成远端绝对路径。适配器先问 `mirrors.remoteFileContextForSession(scope.sessionId)`（`RemoteMirrorService#remoteFileContextForSession`）：活跃运行时、停顿但仍在会话表里的镜像记录，以及待物化的草稿镜像，都按本地会话 id 得到 `{ hostId, remoteRoot, anchor }`；只有没有会话 id 或组合没有提供这个方法时，才回退到按 `scope.workspaceRoot` 的 `mirrors.remoteFileContext` 锚点查找。非镜像会话继续走 stock 服务。
 
-`installRemoteWorkspaceFiles` 在 `workspaceFiles` 上包住 `read` / `readBytes` / `stat` / `list` / `search` / `changes` 六个方法，并用 `mirrors.remoteFileContextForSession(sessionId)` 判断这个会话是否属于某个被镜像的工作区。会话 id 是判据而不是 `scope.workspaceRoot`：rc5 在调用前由 `workingDirectory` 投影或 `sandboxPolicy.resolve` 构造 scope，镜像重放了远端的 `workspace-root/change`，所以远端 `/cd` 之后 scope 里的根是远端绝对路径，按锚点匹配会落回本地 stock 服务。会话 id 命中镜像后，主机、`remoteRoot` 与锚点从归属表取（`RemoteMirrorService#remoteFileContextForSession`），落在远端根之内的路径映射回本地锚点；scope 根在外时，远端绝对路径仍按远端拼写放行，相对名以该远端 cwd 为窗口解析（`targetOf` in `packages/local-plugin/src/remote/files.ts`）。草稿镜像按其记录的锚点/远端根路由；非镜像会话仍走 stock。本地独有拼写（`C:\…`、`\\…`）仍由本机回答。返回的 `absolutePath` 仍是本地锚点（供资源地址与 `/api/file` 使用），而不是执行世界路径。
+命中镜像后，`targetOf`（`remote/files.ts`）决定这次调用去远端还是留在本机：
 
-**跨 Gateway 的错误形状。** 这些方法在 Host 进程内是实例自有属性，浏览器经 `TypertGatewayService.invokeRpc` 直接调用它；Gateway 的 `rpcFailure` 只保留 `remoteErrorOf` 认得出的错误（`isDSHRemoteError === true` 且 `code` 为字符串），其余一律压成 `gateway/internal`。所以适配器在唯一出口 `guarded()`/`asWorkspaceFileRemoteError` 把失败归一为带该标记的 `Error`：agent 的 `workspace-file/*` 具名码原样保留且 details 归一为 rc5 声明的 `{path}` / `{path, kind}` / `{path, limit}` 形状；本地校验失败是 `gateway/bad-request`；旧 agent（`agent/unavailable`）、不可读目录等 rc5 没有专属码的原因记成 `gateway/internal` 并在 `details.remoteCode` 保留原因。流式 `changes` 中不重试的失败经同一出口抛出，因此目录节点只对 `workspace-file/watch-unsupported` 静默的分支能命中。
+- scope 的窗口根：草稿镜像、非 POSIX 绝对的 scope 根、或本身是某个镜像锚点的 scope 根，都归一成 `context.remoteRoot`；其余（远端 `/cd` 后的远端绝对 cwd）取 POSIX 解析后的 `scope.workspaceRoot`。相对名在这个窗口内按 `remotePath.resolve(scopeRoot, path)` 解析，窗口外则拒绝，见下。
+- 路径分类用 `classifyDirectory(path, platform, mirrors)`（`mirror/anchor-path.ts`）。命中锚点（`kind: 'anchor'`）的路径先用锚点翻译成远端路径；空路径或任一语法里的绝对路径（POSIX `/…`、Windows `C:\…`、UNC `\\…`）保留原名；窗口内的相对名解析到远端窗口；窗口外的相对名抛 `workspace-file/outside-workspace`（`details: { path }`）。
+- 分类结果交给 `resolveClassifiedFileTarget`（`remote/remote-path.ts`）：锚点和远端绝对路径在远端根内映射成锚点下的本地路径与 workspace 相对路径；远端根外仍交给所属主机，相对路径逃出锚点则报 `workspace-file/not-found`。返回值 `undefined` 表示只在本机成立，调用方交回原方法。
 
-`readBytes` 按 rc5 契约工作：无 `range` 时跨 agent 页聚合成完整文件（上限 32 MiB，超限返回 `workspace-file/too-large`，不截断）；显式 `range` 的 `length` 不得超 `maxBytes`（2 MiB，超限同样是 `workspace-file/too-large`）；`baseFile` 先在远端解析基础文件，再按它的目录拼相对子路径（与 rc5 一样不把 `..` 限制在工作区内）。`read` 由 `readTextWindow` 从 agent 的原始字节页自切 rc5 页：行以 `\n` 结束、保留行内 `\r`、不截断超长单行、UTF-8 非法字节或页面含 NUL 以 `workspace-file/not-text` 拒绝、页面字节数超 `maxBytes` 以 `workspace-file/too-large` 拒绝，而不是短返回——agent 的 `fileRead` 做不到这些（它归一 CRLF、把非法字节换成 U+FFFD、把 32 KiB 以上单行改写成截断标记）。`search` 直接调用远端 Host 自己的 `workspaceFiles.search`（ripgrep 与原生 ignore 语义）；`changes` 使用远端 `fs.watch` 事件流，`ready` 后只报告真实变化。
+**路径命名空间只有两个。** `remote/remote-path.ts` 把主机给出的 POSIX 远端路径与本地锚点路径分开保存：`resolveClassifiedFileTarget` 接收 `classifyDirectory` 已判定的命名空间（`anchor` / `remote` / `local`），只做两套路径的算术。`classifyDirectory`（`mirror/anchor-path.ts`）先查锚点，再把无人认领的 POSIX 绝对路径归为 `remote`（`localPossible` 只表示“本机语法是否也可能写出它”：Windows 上 `/…` 不属于本地可能），其余是 `unknown`。所以在 Windows 客户端上 `C:\…`、`\\server\share\…` 由本机回答，Linux 的 `/data/…` 交给远端；在 POSIX 客户端上锚点本身也是 `/…`，必须先按工作区表匹配，不能按前缀猜。文件适配器返回给面板的 `absolutePath` 是本地锚点（供资源地址与 `/api/file` 使用），执行世界路径是 `remotePath`。该模块还导出一个只按两套命名空间、不查工作区表的 `resolveRemoteFileTarget`，供没有工作区表的纯计算使用；`remote/files.ts` 等适配器不走它。
 
-**上限是 rc5 Host Config 的默认值，不是协议常量。** `read` 的 `maxLines` 5000 与 `maxBytes` 2 MiB、`readBytes` 的 `maxBytes` 2 MiB 与 `maxFileBytes` 32 MiB、`list` 的条目上限都取 rc5 `WorkspaceFiles.Config` 的默认（`DEFAULT_READ_LINES`、`DEFAULT_BYTE_WINDOW`、`MAX_COMPLETE_BYTES` in `packages/local-plugin/src/remote/files.ts`）。rc5 不在任何 Remote 方法上暴露生效配置，所以本地改过这些配置的 Host 与镜像会在边界上不一致；对齐需要远端共享配置或新路由。
+本机路径有真实来源：桌面端输入框把选中的非图片文件变成 `@<path>` 引用（[session-adapters.md](session-adapters.md#为什么选中的文件不总是附件)），镜像转写因此会带着本机绝对路径；适配器从本机磁盘读它。
 
-**Office 预览。** rc5 文档预览对 doc/docx/xls/xlsx/ppt/pptx 调本地 Host 的 `officeKit.render`；它先用 `workspaceFiles.stat` 取 `source.absolutePath`，再用 `ctx.fs.processPath(ctx.fs.resolve(source.absolutePath))` 与它比较。适配器返回的是本地锚点，而 `remote/fs.ts` 的 `processPath` 对 `wp-remote:` target 返回远端路径，两者永不相等，于是镜像上每个 Office 预览都以 `source-changed` 失败。`installRemoteOfficeKitRefusal`（`packages/local-plugin/src/remote/files.ts`）对镜像会话的 `render` 直接拒绝（`gateway/internal` + `details.remoteCode = 'mirror/unsupported'`，文案指向远端主机/Web UI），不再运行本地渲染器给出误导性的“文件已更改”；`generation` 与本地会话不动。真正转发需要 remote-agent 新增在远端 Host 执行 `officeKit.render` 的路由（把 scope 换成远端自己的会话/根，并允许源文件超过 32 MiB），这一批没有该路由。
+**错误跨 Gateway 的形状。** 这些方法由 Host 进程内的 `TypertGatewayService.invokeRpc` 直接调用实例自有属性。Gateway 的 `rpcFailure` 只保留 `remoteErrorOf` 认得出的错误（`isDSHRemoteError === true` 且 `code` 为字符串），其余压成 `gateway/internal`。适配器在唯一出口 `guarded()` / `asWorkspaceFileRemoteError` 把失败归一成带该标记的 `Error`：
 
-`search` 与其余方法一样列在 `REQUIRED_WORKSPACE_FILE_METHODS` 和 `WORKSPACE_FILE_METHOD_SIGNATURES` 里（`packages/local-plugin/src/remote/patch-contract.ts`）。rc.5 的 `WorkspaceFiles` 暴露 `search(scope, request, signal)`，所以它是当前契约的必选项；缺少它的 Host 会在启动契约检查里被报成 bypassed。
+- agent 返回的 `workspace-file/*` 具名码原样保留，`details` 归一为 rc5 声明的 `{ path }`、`{ path, kind }` 或 `{ path, limit }`；`not-regular-file` 的 `kind` 是 `directory` / `symlink` / `file` / `other`。
+- 本地校验失败 `request/invalid` 变成 `gateway/bad-request`；`directory/unreadable`、`agent/unavailable` 等 rc5 没有专属码的原因变成 `gateway/internal`，并在 `details.remoteCode` 保留原码。
+- 流式 `changes` 的失败也经同一翻译：`failingWatch` 返回在第一次 `next()` 才拒绝的 iterable，`watch-unsupported` 等永久失败直接结束流。
 
-**浏览器侧刻意没有代理。** Host 的 Typert Gateway 是**每次调用**解析一次 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, method)`），所以上面那个 Host 侧适配器已经回答了每一次浏览器调用，客户端代理根本看不到这次解析；而且客户端代理只能把 base64 字符串交给 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。`host/files/*` 路由服务的是本插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`packages/local-plugin/src/host-api/handler.ts`），不是一个 `workspaceFiles` shim。`packages/local-plugin/src/client/` 下没有 `remote-files.ts`，而且它也不该有。
+**字节与文本读取按 rc5 契约切页。** `readBytes` 无 `range` 时跨 agent 页聚合完整文件，上限 32 MiB（`MAX_COMPLETE_BYTES`），超限是 `workspace-file/too-large`，不截断；显式 `range` 的 `offset` / `length` 须为安全整数且 `length` 不超过 2 MiB（`DEFAULT_BYTE_WINDOW`），超限同样是 `too-large`。`baseFile` 先校验 `path` 是相对名（不得绝对、带 scheme 或 NUL），在远端解析基础文件并要求 `fileStat.type === 'file'`，再按基础文件目录与相对子路径解析目标；和 rc5 一样不把 `..` 限制在工作区内。`read` 由 `readTextWindow` 从 agent 原始字节页自切 rc5 页：行以 `\n` 结束、保留行内 `\r`、不截断超长单行；页面按 UTF-8 `fatal` 解码，非法字节或页面含 NUL 报 `workspace-file/not-text`；页面字节数超过 `maxBytes` 报 `workspace-file/too-large` 而不是短返回。`read` 的 `offset` 从 1 起、默认 1，`limit` 默认且最大 `DEFAULT_READ_LINES`（5000），越界是 `gateway/bad-request`；`eof` 只在到达最后一行时为真。`stat` 向所属主机做 `fileStat`，返回锚点 `absolutePath` 与远端 `version` / `bytes`。
 
-**路径翻译**由 `resolveRemoteFileTarget` 处理两个命名空间：远端绝对路径优先（这样转写里的链接和工具卡片继续能用），然后是锚点内的相对或绝对路径，最后锚点外的远端绝对路径也仍然放行给 agent（`resolveRemoteFileTarget` in `packages/local-plugin/src/remote/remote-path.ts`）。这条规则正是"Windows 客户端能浏览 Linux 工作区"的原因。只在**本地**语法里才绝对的路径——`C:\…`、`\\server\share\…`——则回答 `undefined`，由适配器已有的"未镜像"分支从原生服务里服务。任何 POSIX 远端根都不可能含有这种路径，转发出去只会指名一个远端没有的文件，所以从本机磁盘读它是唯一能成功的答案。真正剩下的拒绝比那句提示所暗示的要窄：它覆盖**相对**路径逃出锚点这一种，那是"请求形状"规则，不是关于镜像的断言。
+**上限来自 rc5 Host Config 的默认值，不是协议常量。** `DEFAULT_READ_LINES`（5000 行）、`DEFAULT_BYTE_WINDOW`（2 MiB）、`MAX_COMPLETE_BYTES`（32 MiB）在 `remote/files.ts` 命名；rc5 不在任何 Remote 方法上暴露生效配置，所以本地改过这些配置的 Host 与镜像会在边界上不一致。`list` 的条目上限是两端共享的协议常量 `MAX_LISTED_ENTRIES`（2000，`protocol/src/files.ts`）：agent 的 `fileList` 截断并报告 `truncated`，适配器按同一常量返回并把 `path` 映射为 `relativePath`。
 
-只在本机成立的那种情况不是假想，[session-adapters.md §5](session-adapters.md#为什么选中的文件不总是附件) 的"为什么选中的文件不总是附件"正是它的来源：桌面端输入框把一个选中的非图片文件变成一个 `@<path>` 引用，所以镜像会话的转写里按设计就带着本机的绝对路径。这些从本机磁盘读，因为任何 POSIX 远端根都装不下一个 `C:\…`。
+**搜索与变更跟随。** `search` 走 agent 的 `fileSearch`，在远端 Host 调它自己的 `workspaceFiles.search`（`remote-agent/src/search.ts`），沿用 ripgrep、ignore 文件、隐藏路径规则；空查询被本地拒为 `request/invalid`，具名失败按 rc5 码返回。`changes` 走 agent 的 `file.watch`，远端用 `fs.watch` 观察并在去抖后比较版本（`remote-agent/src/files.ts` 的 `watchFile`），只在 `ready` 后报告真实变化；连接失败按 2 s 起、翻倍至 30 s 重试且一次失败只告警一次，重试不可改变的失败（`auth/missing`、`auth/invalid`、`auth/forbidden`、`route/not-found`、`protocol/version-mismatch`、`request/invalid`、`workspace-file/watch-unsupported`，或 `retryable === false`）在首次报告后结束流，中止会立即取消退避计时器。方法所需能力为 `file.bytes`、`file.stat`、`file.list`、`file.search`、`file.watch`；缺失时适配器报 `agent/unavailable`（`ui.error.agentOutdated`），经出口成为 `gateway/internal` + `remoteCode`。
 
-**工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `workspace-root/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
+**Office 预览。** rc5 文档预览对 doc/docx/xls/xlsx/ppt/pptx 调本地 Host 的 `officeKit.render`；它先用 `workspaceFiles.stat` 取 `source.absolutePath`，再与 `ctx.fs.processPath(ctx.fs.resolve(source.absolutePath))` 比较。适配器返回本地锚点，而 `remote/fs.ts` 的 `processPath` 对 `wp-remote:` 目标返回远端路径，两者永不相等，镜像预览会误报 `source-changed`。`installRemoteOfficeKitRefusal`（`remote/files.ts`）对 `mirrors.mirrorFor(sessionId) !== undefined` 的 `render` 直接抛 `gateway/internal` 的 `RemoteError`：`details = { operation: 'officeKit.render', path, remoteCode: 'mirror/unsupported' }`、`ui.error.mirrorUnsupported`，文案让用户到所属主机的 DSH Web UI 预览或下载到此机；`generation` 与本地会话保留原实现。远端 agent 没有在远端执行 `officeKit.render` 的路由，预览目前不能镜像。
 
-`set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `workspace-root/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和没有这条能力或路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——`mirror/path-owner.ts` 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答：文件面板按会话 id 路由（`mirrors.remoteFileContextForSession`），以该远端 cwd 为窗口解析相对名；`fs` 适配器没有会话 id，仍通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-被架构决定的边界)）。
+**桌面打开只服务本机路径。** `installMirroredPathOpening`（`remote/namespaces.ts`）替换 `desktopFiles.open` 与 `desktopFiles.applications`：路径属于镜像（锚点内先用 `remoteFileContext` 认领，其余按 `attributeRemotePath` 的 `claims` → `provenance`）时抛 `RemoteError` `gateway/bad-request`，文案 `"<path>" lives on <owner>; open it there`；两主机争用或只被镜像根包围时用通用 `a mirrored host`；本机路径交还原方法。`applications` 同样拒绝而不是给空列表。另一入口 `POST /open-in-app/open` 由 `remote/http-guard.ts` 的 `installHttpGuard` 在 `webserver/request` 上拦：命中已认证 owner、JSON 请求且路径属于镜像时回 HTTP 403 `{ code: 'forbidden', message, ui: { key: 'error.mirrorOpenInAppRemotePath', params: { host } } }`，不属于镜像或无法解析的请求带原请求体交回 stock 路由。
 
-那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是必需字段；缺少它的响应在协议校验处就被拒绝，`remote/fs.ts` 也直接报 `FS_IO_ERROR`，不再探测目录或把缺失读成 `file`。
+**`@` 菜单由 host 的 `fileReferences` provider 回答，不在浏览器重排。** 浏览器的 `@` 源调 `ctx.remote.fileReferences.list`，Gateway 把它解析到 Host 的 `fileReferences` 服务实例上的实现方法 **`remoteList`**；组合出的 provider 是 `dsh-file-reference-local`，用 `node:fs` 遍历**本机**树。`installRemoteFileReferences`（`remote/file-references.ts`）替换的是 `remoteList` 而不是 `list`：Gateway 先解析并调用原型上的 `remoteList`，基类实现之后才转 `this.list`，只补 `list` 到不了线上入口。
 
-两个决定由此而来，第二个是重构最容易弄丢的那个。**读**欠下的那次拒绝住在 `statRegular`（`packages/remote-agent/src/files.ts`），不在 `fileStat` 里：`fileStat` 会回答"这是个目录"，而对着一个目录 `createReadStream` 在 Linux 上抛 EISDIR，行读取器把不可读的流当成空流处理——于是一个目录会被读成 **0 行**，与空文件无法区分。本地适配器则把那次拒绝映射成 `FS_NOT_REGULAR_FILE` 而不是 `FS_IO_ERROR`，因为分不清"这是个目录"和"这次失败了"的调用方会去重试、或者把面板藏起来，而不是说出它发现了什么。
+- 无会话 id、本地会话和草稿镜像（`mirrorFor(localSessionId)` 缺省或 `remoteSessionId === ''`）交回原 `remoteList`：草稿还没有远端会话可承载 provider，保留本机候选而不是造 Agent 或给假空表。
+- 已物化镜像要求 host 广告 `file.references`，否则抛 `LocalError` `agent/unavailable`、`ui.error.agentOutdated`；随后经 `hosts.agentFor(hostId).fileReferences({ sessionId: remoteSessionId, query }, signal)` 调远端 `POST /file-references`。
+- 远端 `listFileReferences`（`remote-agent/src/file-references.ts`）用 `ctx.get('fileReferences').list(agent, query, signal)`，`agent` 来自 `resolveReferenceAgent`（优先 `sessionController.resolveAgent`，与 rc5 原生打开会话相同地 resume 冷会话；回退 `ctx.agents.get`）：缺 provider 抛 `request/invalid`（固定句子 `this host composes no file-reference provider`，本地按该句子映射为 `agent/unavailable` 并提示重装）；冷会话（日志在、Agent 未绑定）答 `{ candidates: [] }`，与远端 Web UI 一致；provider 返回的行只保留非空字符串 `path` 且 `kind` 为 `file` 或 `directory`，顺序不变。远端查询失败时本地告警并抛 `LocalError` `agent/error`（`ui.error.directoryUnreadable`），不退回本地列表；项目为空时如实返回空清单。
+- 本地把 `answer.candidates` 原样返回：不改路径拼写、不重排、不重筛、不截断；对每个候选调 `mirrors.noteMintedRemotePath(candidate.path, hostId)` 记下来源，供提示转发判定所有权。`file.references` 能力由 agent 的路由表声明，不在每次查询前探测 profile 是否装了 provider。
 
-**`@` 菜单是同一个 cwd 问题，但由一个 provider 而不是服务来回答。** 浏览器的 `@` 源调 `ctx.remote.fileReferences.list`，解析到 Host 的 `sessionFileReferences` 服务，再从那里到组合出来的 `fileReferences` provider——`dsh-file-reference-local`，用 `node:fs` 走**本机**的树。cwd 正确在这里不够：`WorkspaceFileSearch` 从不走 `ctx.fs`，没有层可以拦，所以即使 §1 的工作目录修复到位了，那次遍历读的还是错的磁盘。`installRemoteFileReferences`（`packages/local-plugin/src/remote/file-references.ts`）替换那个服务上的 `list`，与 `packages/local-plugin/src/remote/` 里每个适配器用的是同一种实例补丁，把查询转发给拥有该会话的主机；远端跑的是它自己 Web UI 跑的那个 provider（`POST /file-references`，见 [protocol.md](protocol.md)）。本地不做任何重排、过滤或截断，返回的路径保持远端的写法——这正是选中的引用在那边仍然能解析的原因。
+**`@` 提及在提示一侧按所有权与来源改写。** `MirrorService#resolveTextReferences`（`mirror/service.ts`）对每个 `@` 路径先问 `#isRemoteReference`：`#isRemoteMenuPath` 先看 `mintedHostForPath`（本进程远端菜单铸出的路径，哪怕落在所有镜像根之外），再看 `remoteContextForRemotePath(path, hostId)` 是否认领，再看会话自己的远端根（经 `remoteFileContext(anchor)`）；这些远端所有的引用作为文本原样发给远端。其余交给 `classifyDirectory`：`kind: 'remote'` 且 `!localPossible`（Windows 上的 `/…`）也算远端文本；`localPossible` 的 `/…`（POSIX 客户端上既可能是本机文件也可能是远端路径）若不在上述所有权里，按本机文件读取为字节并随提示转发，按 `sha256` 去重，文本中的 `@token` 换成 `[name]`；不可读的本机路径抛 `request/invalid`，目录抛 `request/invalid` 拒绝转发，host 缺 `session.file-attachment` 时抛 `outdatedAgent('file attachment', …)`。`C:\…`、`\\…` 在两种客户端上都算本机可写出的绝对路径，只有被会话远端工作区认领或是远端菜单来源时才作为文本。完整规则在 [session-adapters.md §6](session-adapters.md#6--的所有权规则)。
 
-两条规则让它安全。一次失败的远端读会记下主机名并以具名错误拒绝，因为空菜单等于断言"这个项目没有文件"，那是假的，而且很可能被当真，列出本机文件同样错。而本地 `#resolveTextReferences` 里的 `@` 改写按**所有权优先、写法其次**判断：会话自己远端工作区里的引用来自远端菜单，在所有客户端上作为文本传递；只有工作区不认领的才交给本机磁盘（`C:\…` 与 `\\…` 随处都算，`/…` 只在非 Windows 上算）。一个**未分组**会话——它的锚点不被任何工作区覆盖——退回用那个会话自己的远端根，因为它来自的菜单搜索的正是那个目录。在 POSIX 客户端上远端路径与本地路径形状相同，所以光看写法决定不了；这条规则在提示一侧的完整表述在 [session-adapters.md §6](session-adapters.md#6--的所有权规则)。
-
-**草稿态镜像的 `@` 菜单仍然是本地的，这不是疏忽。** 旁边的 `/` 菜单能回答草稿，因为命令登记表只需要一个**作用域**——远端租用预设的组合，不创建任何东西（[session-adapters.md §9](session-adapters.md#9-斜杠菜单与命令执行)）。文件引用 provider 不是这样：它解引用的是一个真实 Agent（一个工作目录、一个项目根），不是一个作用域键，所以那条路由按会话 id 寻址，而草稿没有 id。与其为一个不存在的会话在远端主机上凭空造一个 Agent，草稿保留本机的菜单——表现为一份错的清单，而不是空清单。**冷**会话（日志在、Agent 未绑定）是中间情形：它答 `candidates: []`，这正是远端 Web UI 显示的。
+草稿镜像的 `@` 菜单仍是本机的：`remoteList` 对草稿交回原方法，`#resolveTextReferences` 对草稿不物化。旁边的 `/` 菜单能回答草稿是因为命令登记表只需要作用域（[session-adapters.md §9](session-adapters.md#9-斜杠菜单与命令执行)）；文件引用 provider 解引用真实 Agent 的工作目录，所以按远端会话 id 寻址。
 
 ## 2. 原生文件面板为什么一层拦截就够
 
-Host 自带右栏文件面板（`@deepseek-ai/dsh-client-ui-sidebar-files`，**Workspace files** 页面）。它通过 `remote.workspaceFiles.list(sessionId, path)` 读一个会话的树，通过 `read`/`stat`/`readBytes` 预览，通过 `search` 搜索，通过 `changes` 跟随外部变化——从不经过 `node:fs`。因为镜像会话的 cwd 是**空的本地锚点**，那个面板本来会显示一棵空树；§1 的适配器才是让它去浏览远端工作区的东西。没有任何第三方侧栏插件参与。
+Host 自带右栏文件面板（`@deepseek-ai/dsh-client-ui-sidebar-files` 的 **Workspace files** 页面）通过 `remote.workspaceFiles.list(sessionId, path)` 读树，以 `read` / `stat` / `readBytes` 预览，以 `search` 搜索，以 `changes` 跟随外部改动，不直接碰 `node:fs`。镜像会话的 cwd 是空锚点，§1 的适配器让这些调用去远端。面板只读：不提供上传、编辑、重命名或删除，往锚点写入会为远端拥有的字节造第二个权威。
 
-这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理：
-
-**Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，不是挂载时解析一次。**
+这个机制只要 Host 一层，因为 **Typert Gateway 每次调用解析一次 Remote 方法**：
 
 ```ts
 // prepareInvocation
@@ -63,132 +66,129 @@ if (typeof method !== 'function') throw new TypertGatewayError('gateway/method-u
 return await Reflect.apply(prepared.method, prepared.receiver, prepared.args)
 ```
 
-`callReceiver` 是服务实例，而 `installRemoteWorkspaceFiles` 把它的实现装成**那个实例的自有属性**，对这个进程里每一个调用方都遮蔽原型。于是浏览器生成的 Remote 方法、原生侧栏树、文档预览全都到达适配器，无论浏览器里有没有打过补丁。
+`callReceiver` 是服务实例，适配器把实现装成实例的**自有属性**，覆盖原型方法，不论调用方是浏览器生成的 Remote 方法、原生侧栏树还是文档预览。浏览器侧代理看不到这次解析，只会多出第二个拦截点，而且会拿到错误的数据形状：转发线上 JSON 会把 base64 **字符串**交给 `readBytes` 调用方，而 `WorkspaceFileBytes.data` 按契约是 `Uint8Array`；适配器把 base64 解码为 `Buffer` 并留在生成路径上，由 Typert 编解码器编码。`packages/local-plugin/src/client/` 没有 `remote-files.ts`；`host/files/*` 路由是插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`host-api/handler.ts`），不是 `workspaceFiles` 代理。
 
-浏览器侧代理看不到这次解析，所以它只能增加第二个拦截点——而且是个**错的**拦截点：转发线上 JSON 会把 base64 **字符串**交给 `readBytes` 的调用方，而 `WorkspaceFileBytes.data` 按契约是 `Uint8Array`。适配器把 base64 解码成 `Buffer`，把调用留在生成路径上则让 Typert 的编解码器正确地编码那个 Buffer。
+因此：
 
-三个后果值得知道：
-
-- **只有一层要维护。** `read`、`readBytes`、`stat`、`list`、`search`、`changes` 全在那里被替换；加一个新能力就是多一条赋值，不是再铺一条穿过浏览器的管道。
-- **Host 方法被改名是静默失败，所以它被检查和上报。** `packages/local-plugin/src/remote/patch-contract.ts` 在安装时把活服务与 `REQUIRED_WORKSPACE_FILE_METHODS` 比一遍；缺一个名字就记下确切的方法名，并在设置页读的状态里把 `fileRouting` 置成 `'bypassed'`，于是症状是"路由关了"而不是"远端目录是空的"。
-- **替换是可逆的。** 安装器返回一个在 `ctx.effect` 里跑的 restorer；它只删自己建的自有属性，于是原型方法重新可见，而后来某个插件装的替换不会被碰。
-
-这个面板在本版本是只读的：不提供上传、编辑、重命名或删除，因为往锚点里写等于给远端已经拥有的字节造第二个权威。
+- **只有一层要维护。** 六个方法都在 `installRemoteWorkspaceFiles` 一次替换；加能力是改适配器，不是再铺穿过浏览器的管道。
+- **契约漂移被报告。** `packages/local-plugin/src/remote/patch-contract.ts` 用 `REQUIRED_WORKSPACE_FILE_METHODS` 与 `WORKSPACE_FILE_METHOD_SIGNATURES` 检查活实例。`installChecked`（`index.ts`）先核方法名和参数个数/是否返回 Promise，失败时不安装并在设置页状态里把 `fileRouting` 置为 `'bypassed'`、记 warning；`installReplacements` 自己再做一次同样的检查，不符时返回空 restorer。`search` 是 rc5 `WorkspaceFiles` 的必选方法，缺失同样归入 `bypassed`。
+- **替换可逆。** `replaceMethods` / `installReplacements`（`remote/install.ts`）在赋值前记录原属性描述符，恢复时只在当前槽仍是自己装进去的值时才恢复描述符或删除自有属性；后来的安装器或重载不会被撤销。
 
 ## 3. 审查数据：Forge 面板、worktree 与变更卡片
 
-两个原生界面展示"改了什么"，它们按设计互不相干；第三个原生界面 **Forge 面板**还有一套工作树流程，它在镜像会话上整面板由拥有该会话的远端原生控制器回答：
+两个原生界面展示“改了什么”，数据通路不同：
 
-| 界面 | 归属 | 它回答什么问题 |
-|---|---|---|
-| Forge 页签里的 **Local changes** | `@deepseek-ai/dsh-experimental-client-ui-forge` | 这个分支相对它的 fork 点差在哪？ |
-| 一轮对话上的 **Changed files** 卡片 | `dsh-client-ui-deliverables` over `dsh-workspace-changes` | **这一轮**改了什么？ |
+| 界面 | 宿主组件 | 它回答什么问题 | 镜像会话由谁回答 |
+|---|---|---|---|
+| Forge 页签里的 **Local changes** 与工作树流程 | `@deepseek-ai/dsh-experimental-client-ui-forge` 的原生 `forgePanel` | 这个分支相对 fork 点差在哪、工作树怎样创建/恢复/清理 | 所属主机的原生 `forgePanel`，整面板委托 |
+| 一轮对话上的 **Changed files** 卡片 | `dsh-client-ui-deliverables` over `dsh-workspace-changes` | **这一轮**改了什么 | `remote/workspace-changes.ts` 的摘要预取缓存 + 远端 `changesDiff` |
 
-两者在镜像工作区上都会退化成空，而两者都**在数据层**修好，不碰任一 UI。下面三个适配点承担这件事：
+原生 Forge 面板还通过 `ctx.subprocess`（Git）、`ctx.fs`（文件内容）和 `ctx.sandbox` 读检出；这些适配器仍为镜像工作区上的 Git 查询与其它经由这些服务的原生/第三方表面服务，但它们不再是镜像 Forge 面板的执行路径：
 
-### Forge 面板通过 `ctx.subprocess` 访问 Git
+- `packages/local-plugin/src/remote/subprocess.ts` 把 `cwd` 属于镜像工作区的 `spawn` spec 路由到 agent 的 Git 桥 `gitExec`。它不是通用远端 exec：只有可执行文件名是 `git` / `git.exe` 才转发，非 Git 程序在本地以 `request/invalid` 拒绝（`details: { cwd, program }`）。`cwd` 用 `classifyDirectory` 认锚点，否则按 `attributeRemotePath` 的 `claims` → `session` → `provenance` 规则（`sessionId` 取 `mirrors.lastResolvedSession()`）定主机；两主机争用抛 `request/invalid`，无人能归属的镜像路径报告后由本机执行。环境只转发 `GIT_*` 与 `LC_ALL`，经 `git.exec` 发给 agent；agent 的 `runGit`（`remote-agent/src/git.ts`）再按子命令白名单（含 `write-tree`、`worktree`、`add`、`restore`、`reset` 等）和参数拒绝 `--ext-diff` / `--textconv` / `--output`，转发 `--no-optional-locks`、`--literal-pathspecs`、`-c`、`--work-tree`、`--git-dir` 等全局选项，清除继承的 Git 选择器环境，在宿主环境上叠加 `GIT_*` 覆盖（过滤客户端 `HOME`/`PATH` 等本机路径变量）并加防交互/防锁前缀。它不是权限边界：远端 agent 本身有终端，仓库配置也可能在普通 Git 查询里执行外部程序。
+- `packages/local-plugin/src/remote/fs.ts` 为自己铸造的 `wp-remote:` 目标（host id + 远端路径）提供 `resolve`、`processPath`、`stat`、`lstat`、`readText`、`readBytes`、`readByteRange`、`listDir`；写操作不替换。远端 `processPath` 返回远端路径，供 Forge 对 Git 输出的 `--show-toplevel` / git dir 规范化。读失败映射成 `FsError`：`workspace-file/not-found` → `FS_NOT_FOUND`，`workspace-file/not-regular-file` → `FS_NOT_REGULAR_FILE`，缺 `type` 的 stat 报 `FS_IO_ERROR`；聚合上限 `MAX_ASSEMBLED_BYTES` 为 50 MiB，超限 `FS_TOO_LARGE`。
+- `packages/local-plugin/src/remote/sandbox.ts` 的 `installRemoteConfine` 对属于镜像工作区的 `policy.workspaceRoot` 原样返回 argv，并以 `enforcement: 'partial'` 说明本机包装器没有在远端执行，也不声称远端检出被本机策略验证过。本地包装器（Windows job object、macOS `sandbox-exec`、bubblewrap 等）在远端不存在，发过去只会启动失败。仅 Git 走这条路径，远端子命令白名单不变。
 
-`gitIn()` 把每一条 Git 命令灌进 `resolveExecutable` + `spawn`，文件内容则通过 `ctx.fs` 读。所以替换这两个服务就够让面板自己的逻辑——分支检查、fork 点解析、diff、变更文件清单、暂存/取消暂存/恢复/reindex——原样跑在一个远端检出上。
+### Forge 面板由远端原生控制器回答
 
-- `packages/local-plugin/src/remote/subprocess.ts` 把 `cwd` 属于镜像工作区的 spec 路由给 agent 的 Git 桥。它不是通用远端 exec：非 `git` 的 `argv[0]` 会被同步拒绝；agent 接受 rc5 Forge/worktree 实际使用的读写子命令（包括 `write-tree` 与 `--literal-pathspecs`），并按 rc5 的做法清除继承的 Git 选择器环境变量，再把调用方显式覆盖叠加上去。
-- `packages/local-plugin/src/remote/fs.ts` 为它自己铸造的目标（`wp-remote:` key）提供 `resolve`、`processPath`、`stat`、`lstat`、`readText`、`readBytes`、`readByteRange`、`listDir`。写操作不动：镜像会话的文件工具跑在远端主机上，把一次本地写路由过去，等于为同一批字节开出第二个互相竞争的权威。
-- `packages/local-plugin/src/remote/sandbox.ts` 对镜像工作区原样返回 argv。`confine` 会把 argv 包进一个**本地**执法程序——Windows job object 启动器、macOS `sandbox-exec`、bubblewrap——它在远端主机上不存在，而且描述的是错的文件系统。结果报 `enforcement: 'partial'` 而不是声称 `'full'`，因为关于那个远端检出，什么都没被验证过。
-- **镜像会话的 Forge 面板与 worktree 由远端原生 `forgePanel` 回答。** `packages/local-plugin/src/remote/forge-controller.ts` 的 `installRemoteForgeController` 在 `ctx.inject(['forgePanel'], …)` 里替换 `FORGE_PANEL_METHODS`（`packages/protocol/forge.ts`）列出的 Session 作用域原生方法。非镜像会话原样交给原方法（保留每次调用的 `this` 与调用参数）；镜像会话交给 `RemoteForgePanels`（`packages/local-plugin/src/remote/forge.ts`），经 `RemoteAgentClient` 的 `callForgePanel` / `watchForgePanel` 调远端 agent 的原生桥 `NativeForgeBridge`（`packages/remote-agent/src/forge.ts`），由它用 `typertGateway.invoke` / `stream` 以 owner peer 调远端原生 `forgePanel`。工作树因此建在远端，阶段、阻塞、失败与恢复就是原生值；全局或 URL 寻址的原生方法不在表里，仍留在本地原生实现。原生拒绝保留 `code`、`message`、`details` 回到浏览器的原生分支；只有 waypoint 自己的故障（未连接、能力缺失、ensure 未就绪、传输失败、草稿物化失败）是 `waypoint/forge-unavailable`。协议面、信封与回执映射见 [protocol.md](protocol.md)；启用协调与一次有界重启见 [operations.md](../usage/operations.md#8-镜像的原生规则)。
-- **本地 worktree 服务拒绝只是安全网，不是功能开关。** `packages/local-plugin/src/remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 仍在本地 `ctx.worktrees` 上安装；若某个原生或第三方调用误把镜像会话交给本地工作树服务，它在碰本地目录前拒绝（`mirror/unsupported`），不产生半截写入。正常委托路径（Forge 面板创建/进入/恢复、远端 `worktree_enter` / `worktree_exit` 工具、归档清理）不经过它；客户端曾有的 Forge 拒绝守卫与 `error.mirrorWorktreeUnsupported` 文案已移除，客户端不再拦截这些控件。
+**镜像会话的 Forge 面板与工作树整体委托给所属主机的原生 `forgePanel`，本地不运行 Forge 的 `WorktreeCreations` 状态机。**
 
-**两个命名空间都必须被认出来，不能只认锚点。** 第一次检查会把 Git 打印出来的路径过一遍 `ctx.fs`，所以它一跑完，面板就在**远端**命名空间里工作：它 runner 的 `cwd` 是远端检出，每个变更文件都按相对它的路径读。只认本地锚点的拦截点因此在下一次调用就失效——`spawn` 看到一个它不认识的 POSIX `cwd`，委派给本地 provider，`resolve` 又把一条本地路径交给面板。`attributeRemotePath` in `packages/local-plugin/src/mirror/path-owner.ts` 就是回答这个的分层查找——先看认领该路径的工作区，再看最后一次解析出路径的会话，最后才看来源。`packages/local-plugin/src/remote/subprocess.ts` 直接调它（拿 `lastResolvedSession` 当会话证据），而 `packages/local-plugin/src/remote/fs.ts` 与 `packages/local-plugin/src/remote/sandbox.ts` 把同一套根路径测试与 `ownsMirroredRemotePath` 组合起来。`mirror/path-owner.ts` 与 `mirror/attribution.ts` 的模块注释写清了它们实现的规则。
+- `packages/local-plugin/src/remote/forge-controller.ts` 的 `installRemoteForgeController` 在 `ctx.inject(['forgePanel'], …)` 里替换 `FORGE_PANEL_METHODS`（`packages/protocol/forge.ts`）列出的 Session 作用域原生方法（`PATCHED_FORGE_METHODS`）。非镜像会话以 `Reflect.apply` 交回原方法，保留每次调用的 `this` 与完整参数；镜像会话由 `RemoteForgePanels`（`packages/local-plugin/src/remote/forge.ts`）的 `call` / `watch` 处理，表中只有 `follow` 与 `changesLens` 是流。全局或 URL 寻址的原生方法不在表里，仍走本地原生实现。
+- 本地 `RemoteForgePanels` 只做路由，不计算检出、worktree 或 editable 状态，也不缓存面板帧：一次调用是携带远端 `sessionId` 的 `callForgePanel` / `watchForgePanel` 请求。agent 的 `NativeForgeBridge`（`packages/remote-agent/src/forge.ts`）用 `typertGateway.invoke` / `stream` 以 `connection.browserPeer` 为 owner peer 调远端原生 `forgePanel`（`namespace: 'forgePanel'`，`sessionId` 写在生成 wire 字段里）。能力 `forge.panel` 只在 `typertGateway`、`forgePanel` 与 `connection.browserPeer` 三者都存在时由 `available()` 广告；服务每次调用重新解析，热移除后不会通过过期引用调用。
+- 原生拒绝（`ok: false` 或流在首帧前被拒）保留 `code`、`message`、`details`，本地重建为带 `isDSHRemoteError` 标记的 `Error` 交回浏览器分支；流已经开始输出后的失败只结束迭代，不再合成错误帧，由原生客户端按自己的规则重开。waypoint 自己的故障才使用 `waypoint/forge-unavailable`（`ForgeUnavailableError`），`details.reason` 为 `not-connected`、`capability-missing`、`ensure-not-ready`、`transport-failed`、`materialize-failed` 之一；调用方取消保持 `gateway/cancelled`，其它非 `internal` 的 `RemoteProtocolError` 保留自己的码。
+- 是否 owns 一次调用由 `RemoteForgePanels.owns(localSessionId, method)` 决定：活跃镜像拥有其全部表内方法；只有 `worktreeCleanup` 在活动镜像缺失时才查归档回执 `mirrors.forgeArchiveReceipt(localSessionId)`。归档清理的远端原生 `WorktreeReclamation` 与内存回执属于会话归档生命周期，见 [sessions.md](sessions.md) 的归档清理一节。
+- 可用性门在发出任何调用前检查 `hosts.forgeAvailability(hostId)`：`autoProvision` 下以连接期 `ManagedBundleEnableCoordinator`（`remote/bundle-enable.ts`，`RemoteHostsService` 的 `#forgeCycles`）的 ensure 结果为准；未托管时只要求健康文档广告 `forge.panel`。`not-connected`、`capability-missing`、`ensure-not-ready` 都在复制或转发前以 `waypoint/forge-unavailable` 拒绝；套件启用、一次有界重启与 `/bundles/ensure` 协议见 [protocol.md](protocol.md)、[operations.md](../usage/operations.md#8-镜像的原生规则) 与 [connection.md](connection.md)。
+- **草稿的首次 Forge 调用只触发一次共享物化。** `RemoteMirrorService.remoteSessionForForgePanel`（`mirror/service.ts`）对没有远端 id 的镜像草稿调用同一个 `materializeBlank` 单飞，与首条提示和其它并发调用共用一次远端 `POST /sessions`；完成后重新读映射，不缓存旧 id，本地 id 不变，也不写本地 `plugin:client-ui-forge` / `plugin:worktree` 记录。只有当前连接能提供 Forge 时才会物化。带原生 Forge UI 的客户端打开草稿页即会订阅 `forgePanel.follow`，因此**打开这样的草稿页就可能物化一个空远端 Session**（之后在远端侧栏可见）；不带 Forge UI 的客户端打开草稿不创建远端会话。细节见 [sessions.md](sessions.md)。
+- **本地 `ctx.worktrees` 的拒绝只是安全网。** `packages/local-plugin/src/remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 替换本地 `worktrees` 的 `create` / `restore` / `enter` / `exit`：若某个原生或第三方调用误把镜像会话交给本地工作树服务，它在碰本地目录前抛 `LocalError` `mirror/unsupported`（`ui.error.mirrorUnsupported`），不写半截状态；正常委托路径（Forge 面板的创建/进入/恢复/清理、远端 `worktree_enter` / `worktree_exit` 工具、归档清理）不经过它。它是安全网而不是功能开关；客户端没有自加的 Forge 拒绝守卫或对话框，控件由远端原生状态决定。
+
+**路径归属同时认锚点和远端命名空间。** Git 首次检查后，面板的 runner `cwd` 与变更文件都是远端绝对路径：`remote/subprocess.ts` 用 `classifyDirectory` 认锚点、再以 `attributeRemotePath`（`mirror/path-owner.ts`）的 `claims` / `session` / `provenance` 分层找主机；`remote/fs.ts` 与 `remote/sandbox.ts` 用同一套根路径测试与 `ownsMirroredRemotePath`。`remote/sandbox-policy.ts` 记录 `sandboxPolicy.resolve` 看到的镜像锚点，作为 `lastResolvedSession` 的证据。一个路径永远不反向决定主机：远端路径要么被恰好一个真实工作区认领，要么由已知会话或本进程的来源记录归属；真正争用才拒绝。规则细节在 [architecture.md](architecture.md#4-被架构决定的边界)。
 
 ### 变更卡片通过 `ctx.workspaceChanges` 读
 
-`workspaceChanges.summary(sessionId, seq)` 是**同步**的，而 `seq` 是宣告它的那个 `workspace/changes` 事件的**本地**序号。然而记录活在远端进程里。于是：
+`workspaceChanges.summary(sessionId, seq)` 是**同步**的，`seq` 是宣告它的 `workspace/changes` 事件的**本地**序号；记录本身只在远端进程。`installRemoteWorkspaceChanges`（`remote/workspace-changes.ts`）替换 `summary` 与 `diff`：
 
-1. 宣告到达时，镜像自己解析**远端**坐标——主机、远端会话、轮次——并在投影事件**之前** `await` `prefetchChangesSummary`。先取才让那次同步读是完整的：客户端一旦能看到这个事件，它的 summary 就已经在了。
-2. 投影事件随后在 `changesTurns` 里记下 `localSeq → turn`，这正是让之后一次读能够寻址那张卡片的东西。
-3. `packages/local-plugin/src/remote/workspace-changes.ts` 从这份缓存答 `summary`，用一次往返回 `diff`。
+1. 宣告到达时，镜像按远端事件解析**远端**坐标（主机、远端会话、轮次），在投影事件**之前** `await prefetchChangesSummary`；实时跟随路径 `#followStream`、快照重放路径都先取摘要，种子挂载后还对 `built.seededChanges` 逐轮次预取（`runBounded` 限并发）。这样客户端一见到事件，同步 `summary()` 已有答案。
+2. 投影随后把 `localSeq → turn` 写入 `changesTurns`；失败或超时的宣告不投影，事件记录为 skipped 并留占位，不会渲染一张永不填充的空卡。
+3. 适配器从共享的 `RemoteChangesCache`（`MAX_CACHED_SUMMARIES = 256`，按 `(sessionId, turn)` 键控）同步回答 `summary`，用一次 `changesDiff` 往返回答 `diff`（保留调用方 `signal`，取消抛回）。
 
-这个顺序要紧，不是附带品。`summary()` 是同步的，所以一份在事件可见**之后**才填满的缓存，会产出一张渲染为空、永远填不上的卡片。坐标是被传进去的而不是查出来的，恰恰因为 `changesTurns` 由那个必须排在**第二**的投影写入：一个先取、再在取的过程里查映射的实现，永远查不到东西。两条到达路径——快照重放与实时事件流——都 await 同一个 helper，所以一轮对话无论是在重启后被重放的、还是连着的时候产生的，都能拿到它的卡片。
-
-等待最多每宣告轮次一次往返，上限是 `PREFETCH_TIMEOUT_MS`（5 s，`packages/local-plugin/src/remote/workspace-changes.ts`）；超时或请求失败会让宣告事件被记录为跳过并留下占位，而不是悄悄变成"没有卡片"。
-
-缓存未命中或 Session 已释放时返回 `undefined`，对应原生的"这个 Host 不提供那份 summary"；缺少能力或预取失败则抛出错误，由到达路径把事件记为跳过。
+`prefetchChangesSummary` 单次预取上限 `PREFETCH_TIMEOUT_MS = 5_000` ms（`remote/workspace-changes.ts`），超时 abort 远端请求；缓存已有同一轮则不再请求；host 缺 `workspace.changes` 时抛 `outdatedAgent`，失败也向上传播由到达路径记为跳过。`summary` / `diff` 缺少该能力时同样抛 `outdatedAgent`；`changesEvent` 找不到运行时或轮次时交回原实现；缓存未命中或会话已释放返回 `undefined`，即原生的“这个 Host 不提供这份 summary”。`diff` 的 `cwd` 使用远端工作目录，卡片打开文件时由远端路径适配器解析。
 
 ### 跨重启行为与原生一致
 
-`dsh-workspace-changes` 把 summary 存在提供进程的内存里（`recorder.ts` 的 `records`、`index.ts` 的 `byId`）。所以本地会话的历史在 Host 重启后丢掉变更卡片，而 `Deliverables.tsx` 对一份它已经不再提供的 summary 渲染不出卡片。远端行为一致，只除了一种严格来说**更好**的情形：
+`dsh-workspace-changes` 把 summary 存在提供进程的内存里（recorder 的 `records` 与按 id 的索引）。因此：
 
-| 情形 | 本地 | 镜像 |
+| 情形 | 本地会话 | 镜像会话 |
 |---|---|---|
 | 当前进程里的轮次 | ✅ | ✅ |
-| 本地重启后的历史轮次 | ❌ | ❌ |
+| 本地 Host 重启后的历史轮次 | ❌ | ❌ |
 | 远端 DSH 重启后的历史轮次 | — | ❌ |
-| **远端 DSH 还在跑时本地重启** | — | ✅ |
+| **远端 DSH 仍在运行时本地 Host 重启** | — | ✅（新镜像重新 seed 后按远端摘要预取） |
 
-Summary 刻意不持久化。`diff` 依赖 recorder 的快照目录，那是远端重启恢复不了的，所以只持久化 summary 会产出"文件清单在、每次比较都是空"——比诚实的全有或全无更糟。
+summary 不持久化：`diff` 依赖 recorder 的快照目录，远端重启后它不可恢复，只持久化 summary 会留下“文件清单在、每次比较为空”的不一致。
 
 ### 替换一个被提供的服务：什么可以、什么不可以
 
-`workspaceChanges` 是用 `ctx.provide` 注册的，而 Cordis 守的是**注册槽**：
+`workspaceChanges` 等设备服务用 `ctx.provide` 注册，Cordis 守的是**注册槽**而不是对象：`reflect.set` 拒绝由非提供者 fiber 设置属性，`reflect.provide` 拒绝重复注册；但 `ctx.get` 对没有 tracker 的普通对象直接返回被提供的值本身，所以对对象自有属性的赋值对所有消费者可见。`remote/install.ts` 的 `replaceMethods` 因此先保存描述符再赋值，恢复时只撤销自己安装的值；`installReplacements` 先核对整套方法名和形状，不符时整体不安装（`installChecked` 同时把路由状态记成 `bypassed`）。
 
-```js
-// cordis/lib/index.js — reflect.set
-if (impl.ctx.fiber !== this.ctx.fiber) throw new Error(`cannot set property "${name}" in multiple fibers`)
-// reflect.provide
-if (this.store[key]) throw new Error(`service "${name}" has been registered at <…>`)
-```
+两个后果：
 
-两者都拒绝一个不是提供者 fiber 的插件。两者都不守**对象**：`ctx.get` 对没有 tracker 的普通对象直接返回被提供的那个值本身（`getTraceable` 原样返回它），所以一次自有属性赋值对每个消费者都可见。`packages/local-plugin/src/remote/` 里每个适配器因此都赋值属性并通过 `packages/local-plugin/src/remote/install.ts` 恢复它们，而 `packages/local-plugin/src/remote/install.ts` 在赋值**之前**先抓下属性描述符——一次朴素的 `delete` 会把一个恰好是自有属性的实现删掉，而不是恢复它。
-
-两个后果由此而来，两个都是真的：
-
-- **一个重新挂载的 provider 会产生新对象**，于是打在旧对象上的补丁静默失效。这就是 `summary()` 从镜像填的缓存里答、而不依赖补丁是唯一路径的原因。
-- **`packages/local-plugin/test/node/cordis-service-contract.test.ts` 钉住了这个行为。** 它断言 `ctx.get` 交回同一个对象、`ctx.set` 与第二次 `ctx.provide` 被拒绝、以及一个依赖它的插件上下文能到达被补丁过的方法。一次把被提供的值包起来的 Cordis 升级会让那个测试失败，而不是悄悄把所有面板的路由关掉。
+- 重新挂载的 provider 产生新对象，打在旧对象上的补丁不会跟过去；`workspaceChanges.summary()` 从镜像自己持有的缓存回答，不依赖补丁是唯一路径。
+- `packages/local-plugin/test/node/cordis-service-contract.test.ts` 钉住 `ctx.get` 返回同一对象、`ctx.set` 与重复 `ctx.provide` 被拒绝，以及依赖它的插件能到达补丁过的方法；Cordis 若中断这个契约，该测试先失败。
 
 ## 4. 终端
 
-终端沿用文件那一套分流机制：原生的 `terminal-controller` 提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。本地会话仍走 stock 实现；镜像会话交给 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）。Host 的 Typert Gateway 每次调用解析一次 Remote 方法，所以这次赋值到达浏览器、Agent 和工具，不需要任何客户端代理。
+终端沿用文件的实例补丁机制：原生 `terminal-controller` 提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）替换 `PATCHED_TERMINAL_METHODS` 列出的方法：`environment`、`shells`、`list`、`create`、`openForAgent`、`readScreen`、`inspectActivity`、`watch`、`retain`、`attach`、`rename`、`handBack`、`close`。非镜像调用用 `Reflect.apply` 交回捕获的原方法并保留调用时 `this`（Gateway 的每次调用视图带着 `ctx.invocation`，stock `attach` 要读它的 `uplink`）；镜像调用交给 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）。Host 的 Typert Gateway 每次调用解析一次，因此这层替换同时到达浏览器、Agent 与工具。
 
-**镜像终端由远端 DSH 原生的 `terminalController` 提供。** 它在远端 DSH 进程里持有 PTY、headless xterm 屏幕、输出缓冲、配额、`retain` 窗口保持与空闲回收，原样产生 `snapshot.screen`、`output`、`state`、`ack`（可带 `read-only`/`not-running` refusal）以及 snapshot 上的 `inputWindow`。waypoint agent 的 `NativeTerminalBridge`（`packages/remote-agent/src/terminal.ts`）只做代理：
+**镜像终端由远端 DSH 原生的 `terminalController` 提供。** PTY、headless xterm 屏幕、输出缓冲、配额、`retain` 窗口保持、空闲回收与 `ack` / refusal 都在远端进程里产生；帧以原生形状 `snapshot.screen`、`output`、`state`、`ack`（可带 `read-only` / `not-running` refusal）到达。waypoint agent 的 `NativeTerminalBridge`（`packages/remote-agent/src/terminal.ts`）只代理：
 
-- Remote 导出的普通方法与流经进程内 `typertGateway.invoke` / `stream` 调用，`connection.browserPeer` 作为 owner peer；`watch`、`retain`、`attach` 是流，`list`/`shells`/`environment`/`create`/`rename`/`close` 是普通方法。
-- `readScreen`、`inspectActivity`、`handBack` 不是 `@Remote` 导出方法，先解析远端 live Agent 再直接调 `terminalController` 上的公开方法（经 `gateway.invoke` 会得到 `gateway/invocation-unavailable`）。
-- 能力名是 **`terminal.native`**，仅当 `typertGateway`、`connection.browserPeer`、`terminalController` 都存在时广告。PTY、屏幕、历史、配额、保留与空闲回收全部归远端原生控制器所有，agent 不保存终端历史或输出缓冲。
-- 远端终端的保留、输入限额、列宽/scrollback、空闲回收由远端 DSH 自己的终端配置（`unattendedTimeoutMs`、`maxTerminals`、`maxAgentTerminals` 等）决定；插件不提供终端专用配置键。
+- Remote 导出的方法与流经进程内 `typertGateway.invoke` / `stream` 调 `namespace: 'terminal'`，`connection.browserPeer` 作为 owner peer；`watch`、`retain`、`attach` 是流，`list`、`shells`、`environment`、`create`、`rename`、`close` 是普通调用。
+- `readScreen`、`inspectActivity`、`handBack` 不是 `@Remote` 导出方法：先用远端 `resolveAgent(remoteSessionId)` 解析 live Agent，再直接调 `terminalController` 上的公开方法（经 Gateway 会得到 `gateway/invocation-unavailable`）。
+- 能力名是 **`terminal.native`**，仅当 `typertGateway`、`connection.browserPeer`、`terminalController` 三者都存在时由 `NativeTerminalBridge.available()` 广告。本地 `RemoteHostsService.supportsAgent` 在 `allowRemoteTerminal` 关闭时对 `terminal.native` 返回 `false`。agent 不保存终端历史、输出缓冲或 PTY。
+- 保留、输入限额、列宽/scrollback、空闲回收由远端 DSH 的终端配置（如 `unattendedTimeoutMs`、`maxTerminals`、`maxAgentTerminals`）决定；插件不增加终端专用配置键。
+- 原生错误经 `mapNativeError` 翻译：保留 `terminal/unavailable`、`session/not-found`、`session/not-live`、`terminal/limit-reached` 的码与 `details`，其它变成 `terminal/error`；本地 `translateError` 再把 `terminal/unavailable`、`terminal/limit-reached`（保留数值 `details.limit`）包成本地 `LocalError`（`retryable: false`），其它原样传递。
 
 ### 4.1 会话映射与 attachment
 
-本地 `RemoteTerminals` 只做路由，不持有终端登记表。每个方法先用 `mirrors.mirrorFor(localSessionId)` 得到 `{ hostId, remoteSessionId }`；草稿镜像（`remoteSessionId === ''`）以 `terminal/unavailable` 拒绝，**绝不退回本地终端**。原生名单是唯一事实源，本地 Host 重启后按会话现场查询即可。
+本地 `RemoteTerminals` 只做路由，不保存终端登记表。每个操作先由 `mirrors.mirrorFor(localSessionId)` 得到 `{ hostId, remoteSessionId }`；草稿镜像（`remoteSessionId === ''`）对需要远端终端的操作以 `terminal/unavailable` 拒绝，不退回本地终端；`environment` 对草稿走本地合成。安全开关 `allowRemoteTerminal` 关闭时：`list` / `shells` / `watch` / `retain` 返回空结果，写操作与 `create` / `attach` / `input` / `readScreen` / `inspectActivity` / `handBack` 以 `LocalError` `terminal/disabled`（`ui.error.remoteTerminalDisabled`）拒绝。远端原生名单是唯一事实源。
 
-远端 terminal id 是 Session 作用域内的，所有终端路由都带 `sessionId`（远端会话 id）查询参数；attach 与 input 还带本地生成的 `attachment` 标识。浏览器每次 attach 对应一个原生 attachment：本地控制器 patch 生成 UUID，启动输入泵读浏览器 uplink，命令**原样**携带 `sequence`/`typed` 发给 `POST /terminals/:id/input?sessionId=&attachment=`；远端 bridge 把它压入只属于该 attachment 的有界有序队列，作为原生 `attach` 的 `uplink`。原生的 `ack`/refusal 帧从同一条 attachment 的 SSE 流返回浏览器，从而释放 DSH 客户端的输入预算；snapshot 的 `inputWindow` 取本地 Gateway 的 `invocation.uplinkWindow`（经 attach 查询参数传入）。
+远端 terminal id 是 Session 作用域内的；协议路由都带远端 `sessionId`，attach 与 input 还带本地生成的 `attachment` id。浏览器每次 attach 对应一个原生 attachment：本地控制器 patch 用 `randomUUID()` 生成本地 attachment id，启动输入泵读 Gateway 的 `invocation.uplink()` 命令流，并把命令的 `sequence` / `typed` 等字段原样发给远端 `terminalInput`；远端 `NativeTerminalBridge.attach` 为这个 attachment 建一个只属于它的有序 `TerminalInputQueue`，作为原生 `terminal/attach` 的 `uplink`。原生的 `ack` / refusal 帧从同一条 attachment 的 SSE 流回到浏览器，释放 DSH 客户端的输入预算。snapshot 的 `inputWindow` 是本地 Gateway 的 `invocation.uplinkWindow` 经 attach 查询参数传过去的值；未提供时 bridge 用 `DEFAULT_UPLINK_WINDOW = { maxBytes: 256 * 1024, frameOverheadBytes: 64 }`。
 
-输入泵首条命令立即发送；该 POST 在飞期间读到的后续命令按序累积，POST 返回后作为下一批发出（每批至多 64 条、编码后 192 KiB；远端队列 256 条/1 MiB）。任何 input POST 失败都会 abort 整条 attachment 并结束帧流，**不重试、不重放未确认命令**：浏览器重连时开新的 attachment，命令序列从 1 开始。
+输入泵首条命令立即发送；该 POST 在飞期间读到的后续命令按序累积，POST 返回后作为下一批发送：每批最多 `MAX_INPUT_BATCH_COMMANDS = 64` 条、编码后 `MAX_INPUT_BATCH_BYTES = 192 KiB`（单条命令本身超过也直接报错），远端队列上限 `MAX_ATTACHMENT_QUEUE_COMMANDS = 256` 条与 `MAX_ATTACHMENT_QUEUE_BYTES = 1 MiB`，超限以 `terminal/error`（HTTP 429）拒绝；attachment 不存在、会话或终端不匹配、队列已关闭答 `terminal/unavailable`；同一 `attachmentId` 重复 attach 被拒为 `request/invalid`。输入 HTTP 2xx 只表示已入队，原生接受与否由同一 attachment 流上的 `ack` 告知。任何 input POST 失败都会 abort 整条 attachment 并结束帧流，**不重试、不重放未确认命令**：浏览器重连时新建 attachment（新 UUID），命令序列从 1 重新开始。
 
-原生仍决定单写者：第二个 attachment 成为 controller 后，旧流收到 `writable:false` 的 `state`，旧流继续发送的命令得到带 `read-only` refusal 的 `ack`；旧流输出照常送达。
+单写者由原生控制器决定：第二个 attachment 成为 controller 后，旧流收到 `writable: false` 的 `state`，旧流继续发送的命令得到带 `read-only` refusal 的 `ack`，旧流输出仍照常到达。原生保留 `retain` 窗口的流式帧原样转发；流中止或浏览器取消时本地代理的 `AbortController` 与远端流都被取消。
 
 ### 4.2 本地 Host 剩下的职责
 
-- **`environment` 保持同步**：stock 签名是同步返回，而原生 controller 在隧道另一端。本地返回每会话缓存的原生 `TerminalEnvironment`；无缓存时合成——cwd 取会话投影的远端当前目录（若它指回本地锚点则用镜像 `remoteRoot`），limits 取每 host 已缓存的原生值，否则 DSH rc.5 默认值（64 KiB / 2 MiB / 500 / 200 / 1000）。每次调用后台触发一次 `GET /terminals/environment` 刷新缓存；创建终端本身由原生按远端 Session 当前目录完成，不依赖这份缓存。
-- **`openForAgent`：远端 Agent 使用远端原生路径，本地 Host 对镜像会话拒绝误路由**。镜像会话的 Agent 终端由远端 `dsh-terminal-panel` 的 `terminal_open` 调远端 `terminalController.openForAgent()` 创建（需要远端 DSH 组合了 terminal-panel），不经过本地适配器；这些终端出现在原生 roster 中，本地界面可以列出、attach、读屏并通过 `handBack` 交回给 Agent。只有到达本地 Host 的镜像 `openForAgent` 调用会被拒绝为 `terminal/unavailable`（`details.reason = "remote-agent-terminal-unavailable"`）：`AgentTerminal` 的沙箱、同步读屏与控制权移交属于持有 PTY 的远端进程，本地不把自己变成第二个执行环境。
-- **安全开关与卸载分开了**：`allowRemoteTerminal` 关闭时调用 `closeOwned()` —— abort 所有本地代理流，并关闭本插件创建的原生终端；归属集合持久化在 `stateDir/owned-terminals.json`，跨本地 Host 重启仍能清理。远端已不存在的条目会被移除，主机暂时不可达的条目保留以便后续重试；远端 DSH 自己开的终端不属于本插件，不受影响。插件卸载时 `dispose()` 只 abort 代理流、清缓存并 flush 持久化队列，不关闭原生终端。
-- 能力检查只要求 `terminal.native`；缺少时明确报告远端没有原生终端服务，不回退本地或别的路由。
+- **`environment` 保持同步。** stock 签名是同步返回，而原生 controller 在隧道另一端。`RemoteTerminals.environment` 返回每会话缓存的原生 `TerminalEnvironment`；无缓存时本地合成：cwd 优先取会话投影 `workingDirectory.get` 中不是锚点的值，否则已缓存环境的 cwd，再否则取 `remoteFileContext(header.cwd)` 的 `remoteRoot`（或 `/`）；limits 取每 host 已缓存的原生值（`#knownLimits`），未观察过时用协议常量 `NATIVE_TERMINAL_DEFAULT_LIMITS`（`maxInputBytes` 64 KiB、`maxBufferedBytes` 2 MiB、`maxCols` 500、`maxRows` 200、`scrollback` 1000）。每次调用后台触发一次 `terminalEnvironment`（`GET /terminals/environment`）刷新该会话缓存与 host limits，同一会话已有刷新在飞时不重复发起，失败只记 debug。创建终端本身由原生控制器按远端 Session 当前目录完成，不依赖这份缓存。
+- **`openForAgent`：远端 Agent 用远端原生路径，本地 Host 拒绝镜像误路由。** 镜像会话的 Agent 终端由远端 `dsh-terminal-panel` 的 `terminal_open` 调远端 `terminalController.openForAgent()` 创建（需要远端 DSH 组合了 terminal-panel），不经过本地适配器；这些终端出现在原生 roster 中，本地界面可以列出、attach、读屏并通过 `handBack` 交回给 Agent。到达本地 `openForAgent` 的镜像调用直接以被拒绝的 Promise 返回 `Error`（`code: 'terminal/unavailable'`、`details: { reason: 'remote-agent-terminal-unavailable' }`）；原生 `AgentTerminal` 的沙箱、同步读屏与输入控制移交属于持有 PTY 的远端进程，本地不变成第二个执行环境。
+- **安全开关与卸载分开。** `allowRemoteTerminal` 关闭时（`dsh-waypoint/security-changed` 或 `start()` 发现策略已关）调用 `RemoteTerminals.closeOwned()`：abort 本地全部活跃代理流，对记录的每个本插件创建的原生终端调所属 host 的 `closeTerminal`，随后 flush 持久化队列。归属集合持久化在 `stateDir/owned-terminals.json`（`OwnedTerminalStore`，`remote/owned-terminals.ts`；键为 hostId、remoteSessionId、terminalId，写入串行且原子，缺失或损坏的文件按空集并告警），跨本地 Host 重启仍能清理；`create` 记入、用户正常 `close` 移除。远端已不存在的条目（`terminal/unavailable`）会被移除；host 暂时不可达等其它失败保留记录以便后续重试。远端 DSH 自己开的终端（包括其 Agent 终端）不属于本插件，不受影响。插件卸载时 `dispose()` 只 abort 本地代理流、清 environment/limits/refreshing 缓存并 flush 持久化队列，不关闭任何远端原生终端；agent 的 `NativeTerminalBridge.dispose()` 只关闭并 abort 它代理的 attachment 流与队列，原生终端保留。
+- **能力检查只要求 `terminal.native`。** 缺失时 `RemoteTerminals.#client` 抛 `LocalError` `agent/unavailable`（`ui.error.remoteTerminalUnavailable`），文案说明远端没有原生终端服务，不回退本地或别的路由。
 
 ### 4.3 验证与兼容
 
-进程内探针已在隔离的真实 DSH 0.3.0-rc.5 Web Host 上跑通 20 项检查（`connection.browserPeer.principal.kind === 'owner'`；`gateway.invoke` 创建/读取环境/shells/rename/close；`gateway.stream` 的 attach 收到真实序列化 snapshot、写入后收到 `ack`、resize 生效；第二 attach 使旧流 `writable:false`、旧流写入得到 `read-only` refusal 且不触达 PTY；`readScreen` 直调成功；`retain`/`watch` 可用）。单测与真机验收分别见 §5。
+另有进程内探针在隔离的真实 DSH 0.3.0-rc.5 Web Host 上验证原生终端桥的 20 项行为：`connection.browserPeer.principal.kind === 'owner'`；`gateway.invoke` 创建终端、读 environment、shells、rename、close；`gateway.stream` 的 attach 收到真实序列化 snapshot、写入后收到 `ack`、resize 生效；第二个 attach 使旧流 `writable: false`，旧流写入得到 `read-only` refusal 且不触达 PTY；`readScreen` 直调成功；`retain` / `watch` 可用。单测与真机验收见 §5；该进程内探针不等于真实主机的全部原生 UI 验证。
 
-**协议版本为 `PROTOCOL_VERSION = 2`，两端只接受修订版 2**；版本不一致在握手阶段就返回 `protocol/version-mismatch`。终端能力仍由 `terminal.native` 标明远端是否组合了所需的三项原生服务。Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收覆盖（§5）。
+**协议版本为 `PROTOCOL_VERSION = 2`，两端只接受修订版 2**（`MIN_SUPPORTED_PROTOCOL_VERSION` / `MAX_SUPPORTED_PROTOCOL_VERSION`）；版本不一致在握手阶段返回 `protocol/version-mismatch`。终端能力由 `terminal.native` 标明远端同时组合了原生网关、owner peer 与 `terminalController`；Linux 上的真实 PTY provider 由同一原生 controller 契约承载，由真机验收覆盖（§5）。
+
+
+### `/api/file` 的远端媒体读取
+
+rc5 的 `SessionMediaReferences` 用 `attachments.imageLimits.maxImageBytes`（默认 50 MiB）作为 `/api/file` 的字节上限，并只接受绝对路径（含 `v` 版本的 302 重定向）。本地 Host 的 [filesystem 适配器](../../packages/local-plugin/src/remote/fs.ts) 对该调用按自己的宿主归属规则解析：落在某个已镜像远端 workspace 根下的绝对路径由远端 `fileStat` / `readBytes` 取回，单次聚合上限 `MAX_ASSEMBLED_BYTES` 同样是 50 MiB；落在所有镜像根之外、且不属于本地锚点的远端绝对路径仍委托给本地 `ctx.fs`，结果与本地文件系统一致（不存在即 404），不会被误当成远端文件，也不会跨主机猜测。要在镜像会话里显示远端工作区之外的媒体，先把该目录注册为镜像 workspace。
+
+**已核实的事实**（`reports/rc5-verify.md`、`test-results/rc5-evidence/evidence.json`）：在一次性 rc5 Host 上，镜像 workspace 内的 18 B 文本返回 200 与完整字节，33 MiB 文件一次返回 200 与 34 603 008 字节，51 MiB 文件在 `file exceeds byte limit` 处返回 413；工作区外的远端绝对路径返回 404，符合本地回退语义。`/api/file` 的 `Content-Type`、版本重定向与缓存头由 rc5 原生路由决定，插件不复制。
 
 ## 5. 这一层怎么被验证
 
-一个适配器可以由单元测试证明「形状对」，而它要回答的是「远端那台机器真的答得出这些字节吗」。所以每一块表面都有一个比单测贵的层：
+适配器单测证明“形状与路由对”，真主机场景证明“远端那台机器真的答得出这些字节”。各表面的覆盖如下：
 
-| 表面 | 便宜层 | 真主机那一层 |
+| 表面 | 单测/替身层 | 真主机层与缺口 |
 |---|---|---|
-| 文件树、预览、搜索 | `test/node/remote-fs.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
-| `@` 菜单 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts` | **没有验收场景**：候选来自远端 fixture 目录这件事只由单元测试证明，还没有一条真主机场景敲 `@` 并读到那棵远端树 |
-| Git / 变更卡片 | `test/node/remote-fs.test.ts`、`test/node/remote-subprocess.test.ts`、`test/node/remote-workspace-changes.test.ts` | **没有真实主机证据**：见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口) |
-| Forge 面板与 worktree | `test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`（本地安全网）；protocol 的 `forge-panel.test.ts` 与 remote-agent 的 `forge.test.ts`（替身原生网关与 manager） | **没有真实主机证据、验收矩阵未跑**：真实 rc5 主机的原生 Forge UI 尚未完整验证（[open-items.md](../contributing/open-items.md#验收覆盖的缺口)）。单测只证明表内方法映射、原生失败保真、草稿单飞与协调器分类；原生网关对 `forgePanel` 的 owner-peer 授权、原生 `follow` 首帧、真实创建/恢复/归档清理与 `restart-required` 实况仍需真机场景证明，不能由这些单测代替 |
-| 终端 | `test/node/remote-terminal-controller.test.ts`、`test/node/remote-agent-adapters.test.ts`、remote-agent 的 `terminal.test.ts` | `terminal-remote`（提示符停在远端路径）、`terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`）；探针另行验证了原生 ack、单写者与序列化快照 |
+| 文件树、预览、搜索、watch | `test/node/remote-workspace-files-rc5.test.ts`（会话路由、页面语义、`workspace-file/*` 码、Office 拒绝）、`test/node/remote-workspace-bytes.test.ts`（分页聚合与 `baseFile`）、`test/node/remote-file-watch.test.ts`（重试、永久失败、ready）、`test/node/remote-fs.test.ts`（`ctx.fs` 读适配） | `files-panel-remote`：`remote.write` 在远端写带唯一标记的文件，在右侧边栏 **Workspace files** 列出并打开读回正文。`/api/file` 的远端媒体读取与 50 MiB 边界尚未在真实 Host 请求级验证（[open-items.md](../contributing/open-items.md#验收覆盖的缺口)） |
+| `@` 菜单与提及 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts`、`test/client/` 中引用测试；`packages/remote-agent/test/file-references.test.ts`（远端路由与过滤） | **没有验收场景**：候选来自远端 fixture 目录、冷会话返回空候选，以及 POSIX 客户端远端路径所有权只由单测证明，还没有真主机场景敲 `@` 并对照远端树（见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口)） |
+| Git 与变更卡片 | `test/node/remote-subprocess.test.ts`、`remote-fs.test.ts`、`remote-workspace-changes.test.ts`、`workspace-changes` 预取与超时用例、`remote-routing-integration.test.ts` | **没有真实主机验收证据**：变更卡片时序、远端 Git 读取和路径归属只在服务与替身层验证，见 [open-items.md](../contributing/open-items.md#验收覆盖的缺口) |
+| Forge 面板与 worktree | `test/node/forge-controller.test.ts`、`forge.test.ts`、`remote-worktree.test.ts`（本地安全网）、`mirror-forge-drafts.test.ts`（草稿单飞）；`packages/protocol/test/forge-panel.test.ts`、`packages/remote-agent/test/forge.test.ts`（替身原生网关与 manager） | **没有真实主机证据、验收矩阵未跑**：单测只证明表内方法映射、原生失败保真、草稿单飞与协调器分类；真实 rc5 主机的 owner-peer 授权、原生 `follow` 首帧、创建/恢复/归档清理、`restart-required` 实况仍需真机场景（[open-items.md](../contributing/open-items.md#验收覆盖的缺口)） |
+| 终端 | `test/node/remote-terminal-controller.test.ts`（路由、本地 `openForAgent` 拒绝、批处理、输入失败不重放）、`remote-agent-adapters.test.ts`、`owned-terminals.test.ts`；`packages/remote-agent/test/terminal.test.ts`、`terminal-capability.test.ts` | `terminal-remote`（提示符停在远端路径）、`terminal-input`（`ui.keyboard` 逐字键入 `pwd` 与 `echo WP-$((6*7))` 并读到 `WP-42`）、`terminal-reconnect`（重载页面后由原生 snapshot 恢复屏幕）；另有进程内探针验证原生 ack、单写者与序列化快照（§4.3）。真实主机的 Agent 终端 `openForAgent`/`handBack` 与归档/多终端配额仍以原生控制器的行为为准 |
 
-终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
+终端的提示符在远端只证明 PTY 在远端；按键到达 PTY 还要证明输入路径通。xterm 只转发真实按键事件，`fill` 写进缓冲区而 shell 收不到，因此 `terminal-input` 用 `ui.keyboard` 逐字键入。
 
-相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[open-items.md](../contributing/open-items.md#验收覆盖的缺口)（没有真实主机证据的行为）。
+相关页：[workspaces.md](workspaces.md)（空锚点）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威、命名空间分类）、[protocol.md](protocol.md)（`/file-references`、`/terminals/*`、`/forge-panel/*` 与错误表）、[open-items.md](../contributing/open-items.md#验收覆盖的缺口)（没有真实主机证据的行为）。

@@ -49,12 +49,15 @@
 
 ## 本地写入的身份
 
-本地写入分两类，只是它们都落在同一份本地日志里，才需要登记：
+本地日志里可能由本机追加的类型只有 `LOCAL_WRITE_REGISTRY`（`packages/local-plugin/src/mirror/replay/local-writes.ts`）登记的四种，每一种都带写者、恢复依据、是否与远端重叠和理由：
 
-- **有意保留的本地事件。** `request/header` 锚点只声明 `ask_user_question`，不表达远端工具表；标题类型与请求头、诊断记录不同：`session/title` 与 `session/title-llm-request` 不在 `MIRROR_WRITES_TOO` / `MIRROR_LOCAL_APPENDS` 中，本地没有 pin 或兜底写点；镜像只从远端日志经 `appendRemoteEvent` 的 `withRemoteTitleReplay` 一次性授权重放这两类事件，保留原来源。`installTitleWriteGuard` 拒绝其他直接 `Session.append`，所以它们出在记录水位线之上是远端内容证据。另有 `plugin:dsh-waypoint/log-gap` 与 `plugin:dsh-waypoint/routing-miss` 两个诊断插件记录。
-- **仅由本机按固定标记恢复的事件。** 无法表示的远端摘要不追加，而用 `compaction/end` 关闭已打开的事务；它带固定文本 `SYNTHETIC_COMPACTION_END_ERROR`，不靠类型猜测，并仍在重叠名单中，因为崩溃可能发生在合成追加与记水位之间。
+- **`request/header`**：镜像自己的锚点，只声明 `ask_user_question`，不表达远端工具表；它与远端同名，所以标为重叠，写入与恢复按类型容忍（远端 header 在重放时被丢弃）。
+- **`compaction/end`**：无法表示的远端摘要不追加，而用带固定错误文本 `SYNTHETIC_COMPACTION_END_ERROR` 的合成 `compaction/end` 关闭已打开的事务；恢复靠日志标记而不是类型猜测，它同样与远端重叠，因为崩溃可能发生在合成追加与记水位之间。
+- **`plugin:dsh-waypoint/log-gap` 与 `plugin:dsh-waypoint/routing-miss`**：本插件命名空间下的诊断插件记录，`overlapRemote` 为 false，只由本机写、按插件记录恢复。
 
-`MIRROR_LOCAL_APPENDS` 与 `isMirrorLocalAppend`（`packages/local-plugin/src/mirror/events.ts`）把重叠名单与 `local-only` 类型合为可判定的谓词，并包含本插件命名空间。它告诉 `#transcriptBeyondRecord` 哪些内容可能是本机追加的；远端 `plugin:` 记录与只由远端产生的 `user/message`、`turn/end`、`model/selection` 都不在内，因此不会被误当本地内容抬水位。
+标题类型 `session/title` 与 `session/title-llm-request` **不在** `LOCAL_WRITE_REGISTRY`、`MIRROR_WRITES_TOO` 或 `MIRROR_LOCAL_APPENDS` 中，本地没有写点。远端的这两类事件只由 `appendRemoteEvent` 经 `withRemoteTitleReplay`（`packages/local-plugin/src/mirror/title-write-guard.ts`）的私有一次性授权追加，并保留原 `source`；授权凭 Session 对象本身发放、在回调的 `finally` 中撤销。`installTitleWriteGuard` 包装镜像 Session 的两种 `append` 形式，拒绝授权之外的本地标题写入；`installRemoteTitleServiceGuard`（`packages/local-plugin/src/remote/title-service-guard.ts`）在本机 `sessionTitle` 服务的 rename、自动回调和 fallback 上对镜像早退，避免它们产生无意义的本地追加或辅助请求。因此水位线以上出现标题事件是远端重放内容的证据，而不是本机噪声。
+
+`MIRROR_LOCAL_APPENDS`（`packages/local-plugin/src/mirror/events.ts`）是 `MIRROR_WRITES_TOO` 与角色为 `local-only` 的已知类型的并集；`isMirrorLocalAppend(type)` 在其上再认本插件自己的 `plugin:dsh-waypoint/` 命名空间，其他 owner 的 `plugin:` 记录是远端事实。它告诉 `#transcriptBeyondRecord` 哪些内容可能是本机追加的；远端 `plugin:` 记录与只由远端产生的 `user/message`、`turn/end`、`model/selection` 都不在内，因此不会被误当本地内容抬水位。
 
 ## 压缩事务为什么要有显式状态机
 
