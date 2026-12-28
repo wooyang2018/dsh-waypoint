@@ -30,20 +30,6 @@ export const LOCAL_WRITE_REGISTRY: readonly LocalWriteDescriptor[] = [
     reason: 'the mirror writes its own anchor while remote headers are dropped on replay',
   },
   {
-    type: 'session/title',
-    writer: 'title pin via titleService.rename',
-    recovery: 'type-tolerant',
-    overlapRemote: true,
-    reason: 'a user-sourced pin stops the local title service for a mirror-owned conversation',
-  },
-  {
-    type: 'session/title-llm-request',
-    writer: 'local title service when a pin could not be written',
-    recovery: 'type-tolerant',
-    overlapRemote: true,
-    reason: 'the local provider records its auxiliary request in the same log shape as the remote',
-  },
-  {
     type: 'compaction/end',
     writer: 'synthetic error end for an unrepresentable summary',
     recovery: 'log-marker',

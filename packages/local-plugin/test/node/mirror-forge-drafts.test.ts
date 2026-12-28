@@ -59,7 +59,7 @@ async function draft(options: {
     ? { status: 'not-managed' }
     : options.availability === 'unavailable'
       ? { status: 'unavailable', problem: { kind: 'unavailable', result: { status: 'unavailable', changed: false, reason: 'native-failed', message: 'native ensure refused' } } }
-      : { status: 'ready' }, ['health', 'session.rename', 'session.command', 'session.approval', 'session.archive', 'session.unarchive',
+      : { status: 'ready' }, ['health', 'session.create', 'session.rename', 'session.command', 'session.approval', 'session.archive', 'session.unarchive',
     'session.prompt-identity', 'session.snapshot', 'session.event-page', 'session.follow', 'session.pending', 'session.snapshot-pending',
     'session.queue', 'session.preset', 'llm.catalog', 'approval.follow', 'approval.answer',
     ...options.capability === false ? [] : ['forge.panel']])

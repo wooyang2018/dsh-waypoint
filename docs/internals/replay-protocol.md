@@ -7,7 +7,7 @@
 一个镜像会话同时存在三份状态：
 
 - **远端日志**是权威事实，序号连续，但可能被截断、压缩、重启或由新版本 DSH 写出。
-- **本地 DSH Session** 是只能追加的投影。它会被丢弃远端注入上下文、追加标题 pin、问题锚点、缺口记录和合成的压缩结束事件，因此本地序号与远端序号不相等。
+- **本地 DSH Session** 是只能追加的投影。它会被丢弃远端注入上下文、写入本地问题锚点、缺口记录和合成的压缩结束事件，因此本地序号与远端序号不相等。远端标题（`session/title`、`session/title-llm-request`）原样重放，本地没有 pin 或兜底标题写点。
 - **`mirrors.json` 只保存工作区绑定与测试可见性**（`version`、`workspaces`、`testHidden`）；会话的 `lastSeq`、序号映射与已验证窗口只活在内存的已挂载运行时里。影子被删除或进程崩溃后，本地投影与内存表一起消失，下一次启动从远端快照重新 seed 一个新本地 id 的影子和一张新表，不存在需要对齐的磁盘进度。
 
 所以重放的核心不是“抄事件”，而是维持一个不变量：**本地效果、记录水位、内存表格最终收敛到同一份可解释的历史，且任何异常都留下可观察证据。**
@@ -39,7 +39,7 @@
 2. 按 `eventRole`、`isInjectedContext`、`unrepresentableRemoteEvent`、`unplaceableCheckpoint` 和压缩 ledger 决定追加、跳过还是请求补全。
 3. `replay-references.ts` 把 payload 内审计过的同日志引用翻译成本地序号；`remapRemoteEvent`/`toSeedEvent` 都走这层。
 4. 需要外部数据的卡片先在 append 前预取附件和 change summary，因为客户端渲染是同步的。
-5. DSH `append` 返回真实本地序号，`ReplayEngine.recordProjected()` 写映射和 `workspace/changes` turn 索引；若同步本地写入（例如标题 pin）也追加了事件，不会让远端事件映射到别人的序号。
+5. DSH `append` 返回真实本地序号，`ReplayEngine.recordProjected()` 写映射和 `workspace/changes` turn 索引；若同步本地写入（例如本地提问锚点或合成的压缩结束）也追加了事件，不会让远端事件映射到别人的序号。标题重放只在 `appendRemoteEvent` 经 `withRemoteTitleReplay` 的一次专用授权内追加，不产生第二条本地标题。
 6. 成功后 `advance()` 推进水位并延长已验证窗口；失败则 `skip()` 记住该 seq 并记录洞，后续引用它的事件会降级而不是指向错误事件。
 
 ## 压缩事务为什么要有显式状态机

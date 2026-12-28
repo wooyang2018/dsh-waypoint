@@ -59,8 +59,30 @@ export class FakeNode {
   textContent = ''
   /** `innerHTML`, kept verbatim so a case can assert on the icon markup. */
   innerHTML = ''
-  /** From `style.cssText` / `style.left`, joined into one string for assertions. */
-  style: Record<string, string> & { cssText?: string } = {}
+  /**
+   * Inline style as the small CSSStyleDeclaration surface browser adapters use.
+   * Existing cases still read `style.left`/`style.display` directly; the methods
+   * share the same symbol-keyed backing fields so both views stay in sync.
+   */
+  /** Inline CSSStyleDeclaration such as `display` alongside the typed methods. */
+  style: Record<string, string> & { cssText?: string } = (() => {
+    const values = new Map<string, { value: string; priority: string }>()
+    const api: Record<string, unknown> = {
+      getPropertyValue: (name: string): string => values.get(name)?.value ?? '',
+      getPropertyPriority: (name: string): string => values.get(name)?.priority ?? '',
+      removeProperty: (name: string): string => {
+        const previous = values.get(name)?.value ?? ''
+        values.delete(name)
+        Reflect.deleteProperty(api, name)
+        return previous
+      },
+    }
+    api.setProperty = (name: string, value: string, priority = ''): void => {
+      values.set(name, { value, priority })
+      Reflect.set(api, name, value)
+    }
+    return api as Record<string, string> & { cssText?: string }
+  })()
   /** Input value; only `input` nodes use it. */
   value = ''
   disabled = false
@@ -98,8 +120,8 @@ export class FakeNode {
    * placement needs it to answer something deterministic rather than throw.
    */
   getBoundingClientRect(): { top: number; left: number; right: number; bottom: number; width: number; height: number } {
-    const top = Number.parseFloat(this.style.top ?? '0') || 0
-    const left = Number.parseFloat(this.style.left ?? '0') || 0
+    const top = Number.parseFloat(String(this.style.top ?? '0')) || 0
+    const left = Number.parseFloat(String(this.style.left ?? '0')) || 0
     return { top, left, right: left + 120, bottom: top + 24, width: 120, height: 24 }
   }
 
@@ -181,7 +203,16 @@ export class FakeNode {
     const found: FakeNode[] = []
     const walk = (node: FakeNode): void => {
       for (const child of node.children) {
-        if (child.tagName === wanted) found.push(child)
+        // Attribute predicates such as `[data-row-key]` are the other selector shape
+        // the DOM adapters use; tag selectors keep their existing uppercase rules.
+        const attribute = /^\[([^=\]]+)\]$/u.exec(selector)
+        if (attribute !== null) {
+          if (child.getAttribute(attribute[1] as string) !== null) found.push(child)
+        } else if (/^[A-Za-z][\w-]*$/u.test(selector)) {
+          if (child.tagName === wanted) found.push(child)
+        } else {
+          throw new Error(`fake-dom: unsupported selector ${selector}`)
+        }
         walk(child)
       }
     }

@@ -221,28 +221,20 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * It is a real remote type as well — membership here says "the mirror may have
  * written this", not "the remote did not".
  *
- * `session/title` and `session/title-llm-request` are here for the same reason,
- * and they are the entries where being wrong costs the most. Pinning is how this
- * machine's title service is made to stand down, and a pin is a `session/title`
- * this process appended; when no pin could be made, a provider run on the mirror
- * logs its request as `session/title-llm-request`. Reading either as remote
- * content the record does not account for moves the replay floor to the snapshot
- * cursor, which silently drops every remote event that arrived in between and
- * records a hole where there is none. The other direction costs a missed
- * detection only: a *remote* title the record lost would be replayed a second
- * time, and a repeated title folds to itself.
+ * `session/title` and `session/title-llm-request` are deliberately **absent**.
+ * The title is the `remoteTitle` of a conversation, not a local annotation: the
+ * host's log is its only writer, and the mirror replays it through the protected
+ * path. A local pin, fallback or provider request of either type above the
+ * recorded floor is remote-looking content this process invented, exactly what
+ * `#transcriptBeyondRecord` must surface rather than hide.
  *
- * Three types are deliberately absent, and each was here for a local write that no
- * longer exists: `user/message` for the optimistic copy `#sendPrompt` appended
- * before the host echoed the prompt, `turn/end` for the end the mirror wrote
- * when it cancelled a turn or found one abandoned, and `model/selection` for the
- * draft pick `LazyRemoteMirrorAgent.model.select` recorded on the blank log.
- * Above the recorded floor they are now exactly what they look like — remote
- * content the record does not account for — and reading them as the mirror's own
- * work would hide the one condition this set exists to detect. The draft pick
- * lives on `PendingBlankSession.selection` instead, since materialization reuses
- * that log and a local node would replay into the mirror as a fact the host never
- * recorded.
+ * Four other types moved out for the same reason: `user/message` (the old
+ * optimistic prompt copy), `turn/end` (the old local cancel close),
+ * `model/selection` (the old draft pick written on the blank log) and the title
+ * pair (the removed pin and auxiliary title model request). Above the recorded
+ * floor they are remote-looking content the record does not account for; the
+ * draft's pick lives on `PendingBlankSession.selection`, and the Session's own
+ * write boundary refuses local title appends to a mirror.
  */
 /**
  * What one event type is to the mirror.
@@ -491,6 +483,7 @@ import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-s
 import { isLocalAbsolutePath } from './anchor-path.ts'
 import { MIRROR_WRITES_TOO } from './replay/local-writes.ts'
 import { isUnrepresentableEvent, remapEventData } from './replay-references.ts'
+import { withRemoteTitleReplay } from './title-write-guard.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
 /** The one write path for plugin records, injectable for test doubles. */
@@ -1073,6 +1066,12 @@ export function appendRemoteEvent(
     commitPluginRecord(session, event.type, event.data, recordWriter)
     return session.seq > before ? session.seq - 1 : undefined
   } else {
+    // A title is the single remote fact that DSH's own services also try to
+    // write locally. Admit it through the runtime's private replay grant only
+    // for this one append, then the Session's guard refuses every other writer.
+    if (event.type === 'session/title' || event.type === 'session/title-llm-request') {
+      return withRemoteTitleReplay(session, [event.type], () => appendedSeq(append(event.type, event.data)))
+    }
     return appendedSeq(append(event.type, event.data))
   }
 }
@@ -1242,10 +1241,9 @@ export function latestSelection(session: Session): { provider: string; model: st
 /**
  * Read the newest title from a Session log.
  *
- * The log is the source of truth: DSH's title service folds exactly this event,
- * so scanning it answers the same question without a service lookup the plugin
- * might not be composed with. Used for a draft, whose rename was written locally
- * before any remote Session existed.
+ * The log is the source of truth: DSH's title service folds exactly this event.
+ * A title is not stored on a draft's local log; rename materializes the remote
+ * Session first, so this helper is no longer used for local title handoff.
  *
  * @param session - Session whose log to scan.
  * @returns the newest accepted title, or undefined when the Session has none.
