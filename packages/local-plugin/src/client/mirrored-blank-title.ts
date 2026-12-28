@@ -4,8 +4,9 @@
  * DSH treats a blank Session as a placeholder: its list row shows the localized
  * New Session label, hides the row menu and ignores title double-clicks. That
  * rule stays intact here. A remote host can already have saved a title for a
- * Session with no `turn/start`, and only the row that is currently selected may
- * reveal it.
+ * Session with no `turn/start`, and only a currently selected mirror blank row
+ * may reveal it. An unmaterialized plugin draft keeps the native blank label
+ * but still offers Rename, because naming it materializes the remote Session.
  *
  * The installed client has no public seam that changes just that label, and the
  * plugin may not edit DSH packages. This module therefore adapts the rendered
@@ -13,7 +14,7 @@
  * adds one Rename button to the same row. The list summary (`blank`, `title`,
  * ordering and search inputs) is never rewritten. React re-rendering is handled
  * by observing the row and restoring the native presentation as soon as the
- * Session stops being the selected, materialized blank mirror.
+ * Session stops being the selected, mirror-owned blank.
  *
  * Rename itself is not local. The dialog calls the Session controller's public
  * `using(...).binding.session.rename(title)` entry, whose host adapter forwards
@@ -80,6 +81,18 @@ export function isMaterializedMirrorTarget(target: MirrorTarget): target is Excl
 }
 
 /**
+ * Whether the host says this row belongs to a mirror, including a plugin blank
+ * draft whose remote Session has not been created yet. Such a draft has no
+ * remote title to display, but it still needs the rename entry: renaming it is
+ * what materializes the remote Session and gives it a title.
+ */
+export function isMirrorOwnedBlankTarget(target: MirrorTarget): target is Exclude<MirrorTarget, null> {
+  return target !== null
+    && typeof target.hostId === 'string' && target.hostId.trim() !== ''
+    && typeof target.remoteSessionId === 'string'
+}
+
+/**
  * Derive the title to render on one row without changing its summary.
  *
  * All four conditions are necessary: this is the selected row, DSH still calls
@@ -109,12 +122,12 @@ export function mirroredBlankTitle(
 interface AppliedRow {
   readonly rowId: string
   readonly row: HTMLElement
-  readonly title: HTMLElement
-  readonly titleInner: HTMLElement
+  readonly title?: HTMLElement
+  readonly titleInner?: HTMLElement
   readonly button: HTMLButtonElement
   readonly nativeTitle: HTMLElement
   readonly savedDisplay: string
-  renderedTitle: string
+  renderedTitle?: string
 }
 
 /** The narrowing cast lives at the one boundary where Cordis hands over an untyped service. */
@@ -263,7 +276,7 @@ function restoreNativeTitle(element: HTMLElement, saved: string): void {
  * unsubscribes the list and selection observers.
  *
  * @param ctx - browser context carrying `uiSession` and optional `sessions`.
- * @param api - host API whose `sessionMirror` decides whether the row is a materialized mirror.
+ * @param api - host API whose `sessionMirror` decides whether the row belongs to a mirror.
  * @param t - plugin locale face.
  * @returns an idempotent disposer suitable for `ctx.effect`.
  */
@@ -287,7 +300,7 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
   let generation = 0
   let currentRowId: string | undefined
   let currentTitle: string | undefined
-  let materialized = false
+  let renameable = false
   let applied: AppliedRow | undefined
   let activeDialog: { close(force?: boolean): void } | undefined
   const mirrored = new Map<string, Exclude<MirrorTarget, null>>()
@@ -297,8 +310,8 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
     if (applied === undefined) return
     const current = applied
     applied = undefined
-    restoreNativeTitle(current.nativeTitle, current.savedDisplay)
-    current.title.remove()
+    if (current.title !== undefined) restoreNativeTitle(current.nativeTitle, current.savedDisplay)
+    current.title?.remove()
     current.button.remove()
     const previous = current.row.getAttribute(TITLE_MARKER)
     if ((previous === '1' || previous === 'true') && typeof current.row.removeAttribute === 'function') {
@@ -448,45 +461,58 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
 
   const syncDom = (): void => {
     if (disposed) return
-    if (!materialized || currentRowId === undefined || currentTitle === undefined) {
+    if (!renameable || currentRowId === undefined) {
       cleanupApplied()
       return
     }
     if (applied !== undefined && (applied.rowId !== currentRowId
-      || applied.row.parentNode === null || applied.title.parentNode !== applied.row
+      || applied.row.parentNode === null
+      || (applied.title !== undefined && applied.title.parentNode !== applied.row)
       || applied.button.parentNode !== applied.row)) {
       cleanupApplied()
     }
     if (applied !== undefined) {
-      hideNativeTitle(applied.nativeTitle)
-      if (applied.renderedTitle !== currentTitle) {
-        applied.titleInner.textContent = currentTitle
-        applied.renderedTitle = currentTitle
-        applied.button.setAttribute('aria-label', t('mirrorTitle.rename'))
+      // A pending draft gains its remote title after the rename materializes it.
+      // Rebuild the row presentation when the title appears or disappears.
+      if ((currentTitle === undefined) !== (applied.title === undefined)) {
+        cleanupApplied()
+      } else {
+        if (applied.title !== undefined) {
+          hideNativeTitle(applied.nativeTitle)
+          if (applied.renderedTitle !== currentTitle) {
+            if (applied.titleInner !== undefined) applied.titleInner.textContent = currentTitle ?? ''
+            applied.renderedTitle = currentTitle
+            applied.button.setAttribute('aria-label', t('mirrorTitle.rename'))
+          }
+        }
+        return
       }
-      return
     }
     const row = findRow(currentRowId)
     if (row === undefined) return
     const nativeTitle = row.children[1] as HTMLElement | undefined
     if (nativeTitle === undefined || nativeTitle === null || nativeTitle.getAttribute(TITLE_MARKER) !== null) return
     const savedDisplay = nativeTitle.style.display
-    const titleEl = document.createElement('span')
-    titleEl.className = `${nativeTitle.className} dshwp-mirrored-blank-title`
-    titleEl.setAttribute(TITLE_MARKER, '1')
-    const titleInner = document.createElement('span')
-    const firstChild = nativeTitle.children?.[0] as HTMLElement | undefined
-    const nativeInner = (firstChild ?? nativeTitle.firstElementChild ?? null) as HTMLElement | null
-    if (nativeInner !== null && typeof nativeInner.className === 'string') titleInner.className = nativeInner.className
-    titleInner.textContent = currentTitle
-    titleEl.append(titleInner)
+    let titleEl: HTMLElement | undefined
+    let titleInner: HTMLElement | undefined
+    if (currentTitle !== undefined) {
+      titleEl = document.createElement('span')
+      titleEl.className = `${nativeTitle.className} dshwp-mirrored-blank-title`
+      titleEl.setAttribute(TITLE_MARKER, '1')
+      titleInner = document.createElement('span')
+      const firstChild = nativeTitle.children?.[0] as HTMLElement | undefined
+      const nativeInner = (firstChild ?? nativeTitle.firstElementChild ?? null) as HTMLElement | null
+      if (nativeInner !== null && typeof nativeInner.className === 'string') titleInner.className = nativeInner.className
+      titleInner.textContent = currentTitle
+      titleEl.append(titleInner)
+    }
     const button = document.createElement('button')
     button.type = 'button'
     button.className = BUTTON_CLASS
     button.textContent = t('mirrorTitle.rename')
     button.setAttribute('aria-label', t('mirrorTitle.rename'))
     const rowId = currentRowId
-    const titled = currentTitle
+    const titled = currentTitle ?? ''
     button.addEventListener('click', (event: unknown) => {
       const click = event as { stopPropagation?: () => void; preventDefault?: () => void }
       click.stopPropagation?.()
@@ -495,8 +521,12 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
       // from what the row currently presents rather than the creation title.
       openDialog(rowId, applied?.renderedTitle ?? titled, button)
     })
-    hideNativeTitle(nativeTitle)
-    row.append(titleEl, button)
+    if (titleEl !== undefined) {
+      hideNativeTitle(nativeTitle)
+      row.append(titleEl, button)
+    } else {
+      row.append(button)
+    }
     row.setAttribute(TITLE_MARKER, '1')
     applied = {
       rowId: currentRowId,
@@ -522,20 +552,21 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
       ? (raw as { readonly byId?: Readonly<Record<string, BlankTitleSummary>> }).byId
       : undefined
     if (byId === undefined || byId === null || typeof byId !== 'object') {
-      materialized = false
+      renameable = false
       syncDom()
       return
     }
     const currentId = currentIdOf(selection, byId)
     const summary = currentId === undefined ? undefined : byId[currentId]
     if (currentId === undefined || summary === undefined || summary.id !== currentId
-      || summary.blank !== true || typeof summary.title !== 'string' || summary.title.trim() === '') {
+      || summary.blank !== true) {
       ++generation
       if (activeDialog !== undefined) activeDialog.close(true)
-      materialized = false
+      renameable = false
       syncDom()
       return
     }
+    const title = typeof summary.title === 'string' && summary.title.trim() !== '' ? summary.title : undefined
     // A rename dialog belongs to the row that opened it. Selecting any other
     // Session ends that edit, even while the new row's ownership is still being
     // asked for (the old row remains visible until that answer arrives).
@@ -543,34 +574,40 @@ export function installMirroredBlankTitle(ctx: Context, api: Pick<HostsApi, 'ses
       activeDialog.close(true)
     }
     const known = mirrored.get(currentId)
-    if (known !== undefined) {
+    if (known !== undefined && isMaterializedMirrorTarget(known)) {
       // Positive ownership for one local id survives list refreshes; a row that
       // stops being the current named blank was already restored above.
       currentRowId = currentId
-      currentTitle = summary.title
-      materialized = true
+      currentTitle = title
+      renameable = true
       syncDom()
       return
     }
     currentRowId = currentId
-    currentTitle = summary.title
+    currentTitle = title
     if (applied?.rowId !== currentId) {
-      materialized = false
+      renameable = false
       syncDom()
     }
     const token = ++generation
     void api.sessionMirror(currentId).then((target) => {
       if (disposed || token !== generation) return
-      if (isMaterializedMirrorTarget(target)) {
-        mirrored.set(currentId, target)
-        materialized = true
+      if (isMirrorOwnedBlankTarget(target)) {
+        renameable = true
+        if (isMaterializedMirrorTarget(target)) {
+          mirrored.set(currentId, target)
+        } else {
+          mirrored.delete(currentId)
+        }
       } else {
-        materialized = false
+        renameable = false
+        mirrored.delete(currentId)
       }
       syncDom()
     }, () => {
       if (disposed || token !== generation) return
-      materialized = false
+      renameable = false
+      mirrored.delete(currentId)
       syncDom()
     })
   }

@@ -20,6 +20,7 @@ import { zh, type Translate } from '../../src/client/locale.ts'
 import {
   installMirroredBlankTitle,
   isMaterializedMirrorTarget,
+  isMirrorOwnedBlankTarget,
   mirroredBlankTitle,
   renameMirroredSessionTitle,
   type BlankTitleSummary,
@@ -138,13 +139,14 @@ function harness(options: HarnessOptions = {}) {
     get(name: string): unknown { return name === 'sessions' ? sessions : undefined },
   } as unknown as Context
   const apiCalls: string[] = []
+  let mirrorAnswer = options.mirror
   const api = {
     sessionMirror: async (id: string): Promise<MirrorTarget> => {
       apiCalls.push(id)
       if (options.gate !== undefined) return await options.gate
-      if (options.mirror === 'error') throw new Error('host unreachable')
-      if (options.mirror === null) return null
-      return options.mirror ?? { hostId: 'host-1', hostLabel: 'lab', remoteSessionId: `remote-${id}` }
+      if (mirrorAnswer === 'error') throw new Error('host unreachable')
+      if (mirrorAnswer === null) return null
+      return mirrorAnswer ?? { hostId: 'host-1', hostLabel: 'lab', remoteSessionId: `remote-${id}` }
     },
   }
   const rebind = (): void => {
@@ -160,7 +162,8 @@ function harness(options: HarnessOptions = {}) {
     for (const listener of selectionListeners) listener()
   }
   const dispose = installMirroredBlankTitle(ctx, api, t)
-  return { dispose, apiCalls, renameCalls, usingCalls, sessionListeners: listeners, selectionListeners, setRows, select }
+  const setMirror = (next: MirrorAnswer | null | 'error'): void => { mirrorAnswer = next }
+  return { dispose, apiCalls, renameCalls, usingCalls, sessionListeners: listeners, selectionListeners, setRows, select, setMirror }
 }
 
 describe('mirrored blank title derivation', () => {
@@ -199,6 +202,8 @@ describe('mirrored blank title derivation', () => {
     assert.equal(isMaterializedMirrorTarget(live), true)
     assert.equal(isMaterializedMirrorTarget(null), false)
     assert.equal(isMaterializedMirrorTarget({ hostId: 'host', hostLabel: 'lab', remoteSessionId: '' }), false)
+    assert.equal(isMirrorOwnedBlankTarget({ hostId: 'host', hostLabel: 'lab', remoteSessionId: '' }), true)
+    assert.equal(isMirrorOwnedBlankTarget(null), false)
   })
 })
 
@@ -270,6 +275,62 @@ describe('the selected blank mirror row', () => {
     const row = dom.document.body.children[0] as FakeNode
     assert.equal(row.children.length, 2)
     assert.equal(row.children[1]?.fullText, '新会话')
+  })
+
+  it('offers Rename on a selected pending mirror draft without inventing a remote title', async () => {
+    addRow('mirror-blank', '新会话')
+    const h = harness({
+      rows: [{ id: 'mirror-blank', blank: true, title: '' }],
+      mirror: { hostId: 'host-1', hostLabel: 'lab', remoteSessionId: '' },
+    })
+    await settle()
+    const row = dom.document.body.children[0] as FakeNode
+    assert.equal(row.children.length, 3)
+    assert.equal(row.children[1]?.fullText, '新会话')
+    assert.equal((row.children[1] as FakeNode).style.display, undefined)
+    const button = row.children[2] as FakeNode
+    assert.equal(button.tagName, 'BUTTON')
+    assert.equal(button.textContent, '重命名')
+    button.dispatch({ type: 'click' })
+    const dialog = dom.document.body.findAll(node => node.getAttribute('role') === 'dialog')[0] as FakeNode
+    const input = dialog.children[1] as FakeNode
+    const confirm = (dialog.children[3] as FakeNode).children[1] as FakeNode
+    assert.equal(input.value, '')
+    assert.equal(input.focused, true)
+    assert.equal(confirm.disabled, true)
+    input.value = '草稿命名'
+    input.dispatch({ type: 'input' })
+    assert.equal(confirm.disabled, false)
+    confirm.dispatch({ type: 'click' })
+    await settle()
+    assert.deepEqual(h.renameCalls, [{ sessionId: 'mirror-blank', title: '草稿命名' }])
+    // The remote Session now exists and the projection carries its accepted title.
+    h.setMirror({ hostId: 'host-1', hostLabel: 'lab', remoteSessionId: 'remote-new' })
+    h.setRows([{ id: 'mirror-blank', blank: true, title: '草稿命名' }])
+    await settle()
+    assert.equal(row.children.length, 4)
+    assert.equal((row.children[1] as FakeNode).style.display, 'none')
+    assert.equal(row.children[2]?.children[0]?.textContent, '草稿命名')
+    assert.equal(row.children[3]?.tagName, 'BUTTON')
+  })
+
+  it('keeps the native label and offers Rename for a materialized blank without a remote title', async () => {
+    addRow('mirror-blank', '新会话')
+    const h = harness({
+      rows: [{ id: 'mirror-blank', blank: true, title: '' }],
+      mirror: { hostId: 'host-1', hostLabel: 'lab', remoteSessionId: 'remote-blank' },
+    })
+    await settle()
+    const row = dom.document.body.children[0] as FakeNode
+    assert.equal(row.children.length, 3)
+    assert.equal(row.children[1]?.fullText, '新会话')
+    assert.equal((row.children[1] as FakeNode).style.display, undefined)
+    assert.equal(row.children[2]?.tagName, 'BUTTON')
+    h.setRows([{ id: 'mirror-blank', blank: true, title: '远端标题' }])
+    await settle()
+    assert.equal(row.children.length, 4)
+    assert.equal((row.children[1] as FakeNode).style.display, 'none')
+    assert.equal(row.children[2]?.children[0]?.textContent, '远端标题')
   })
 
   it('does not rename an unselected blank through a stale pending lookup', async () => {
@@ -466,6 +527,7 @@ describe('the blank title rename dialog', () => {
     assert.equal(h.renameCalls.length, 0)
     input.dispatch({ type: 'keydown', key: 'Escape' })
     assert.equal(dom.document.body.findAll(node => node.getAttribute('role') === 'dialog').length, 0)
+    assert.equal((row.children[3] as FakeNode).focused, true, 'closing returns focus to the Rename button')
     ;(row.children[3] as FakeNode).dispatch({ type: 'click' })
     dialog = dom.document.body.findAll(node => node.getAttribute('role') === 'dialog')[0] as FakeNode
     const secondInput = dialog.children[1] as FakeNode

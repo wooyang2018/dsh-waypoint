@@ -13,7 +13,7 @@
 1. 已物化镜像改名继续远端先、远端是唯一写入者；成功只展示远端接受的标题，拒绝不动旧标题。
 2. 插件空白草稿与镜像工作区里的原生空白草稿，改名先物化远端会话，再远端改名；首条提示复用同一远端会话，原草稿日志不出现本地 `session/title`。
 3. 本机标题服务不得为镜像写 fallback、pin，不得启动标题 provider 或模型调用，也不得响应显式 refresh / rename；即使绕过标题服务向镜像 Session 写标题事件，也在镜像自己的写入边界被拒绝。保护装不上时不挂该镜像。
-4. 当前正在打开或选中的空白镜像行，若远端日志已经有标题，就显示该远端标题；`blank` 仍由有无 `turn/start` 决定，空白行排序、新建复用、非当前不列入历史、搜索与其他管理动作不变。
+4. 当前正在打开或选中的空白镜像行，若远端日志已经有标题，就显示该远端标题；尚未物化、没有远端标题的插件空白草稿仍显示本地新建文案，但同样可以从当前行打开重命名入口。`blank` 仍由有无 `turn/start` 决定，空白行排序、新建复用、非当前不列入历史、搜索与其他管理动作不变。
 
 成功信号：改名草稿后、发送首条提示前，远端日志和客户端当前行都出现远端接受的标题，原始草稿本地日志没有标题写入；未打开的命名空白行仍不进入历史或搜索；镜像的日志只有重放远端标题事件，没有本地生成的标题或标题模型请求。
 
@@ -56,7 +56,7 @@
 - **R8 写入边界只放行专用远端重放。** 每个由镜像拥有的真实 Session 在进入前安装 append 保护，单条与批量追加都在写入前检查：非专用远端重放路径的 `session/title`、`session/title-llm-request` 抛错且日志、投影、通知均不变；普通事件行为、返回值、同步性不变。专用重放携带不可由事件数据伪造的信任，重放用户/provider/fallback 标题不触发本机标题逻辑。验收：真实 Session 的错误直写、批量混入、直接调用标题服务与镜像专用重放的成功用例。
 - **R9 边界装不上 fail closed。** 镜像 Session 无法安装标题保护时不宣布、不进入 store、不挂盘，并清理建到一半的资源；不影响其他本地会话。验收：夹具返回不可包装的 Session，挂载拒绝且镜像登记不存在，控制台有诊断；可包装路径照常挂载。
 - **R10 当前空白行展示远端标题。** `blank` 仍按 DSH `sessionListMetadata` 的 `turn/start` 规则为真；当前选区（正在打开或选中的镜像）的空白行在有远端标题时拿到用于渲染的标题。数据层的「是否为当前」与远端归属必须同时成立；非当前、非镜像或没有远端标题时保留原有空标题。验收：客户端数据派生测试覆盖当前命名空白、非当前命名空白、普通空白、已物化非空白、切换选区；真实 UI 截图/文本断言覆盖打开前后的行标题。
-- **R11 保留空白语义且可重命名。** 命名后 `blank` 不改，空行排序与新建复用仍依据既有 blank / cwd / preset / archived；非当前不进历史与搜索；命名空白的归档、置顶等既有空白管理仍受限，但当前命名空白镜像提供重命名入口并走远端先的会话改名。验收：数据测试保留 blank 字段并验证复用与搜索输入；React 或真实 UI 交互验证当前行可见标题和双击/菜单改名，空白保护非目标动作未被开启。
+- **R11 保留空白语义且可重命名。** 命名后 `blank` 不改，空行排序与新建复用仍依据既有 blank / cwd / preset / archived；非当前不进历史与搜索；命名空白的归档、置顶等既有空白管理仍受限，但当前命名空白镜像以及当前选中的未物化插件空白草稿都提供重命名入口，并走远端先的会话改名。验收：数据测试保留 blank 字段并验证复用与搜索输入；真实浏览器交互验证当前插件空白草稿的重命名入口、对话框焦点以及改名后被远端接受的标题被当前行显示，空白保护非目标动作未被开启。
 - **R12 质量与范围。** `pnpm build`、`pnpm typecheck`、`pnpm test` 全绿；规格索引与 living docs 描述新实现；真主机验收只使用隔离 profile，如果当前环境无可用主机或无法运行，实施结果如实列出未验证项，不用夹具结果冒充真实 UI。
 
 ## 设计与状态机
@@ -75,7 +75,7 @@
 
 ### 空白行的展示
 
-远端已经保存名字不意味着对话开始。客户端的 `blank` 是选择、历史、搜索、新建复用的依据，不因标题改变。只改变标题呈现的输入：客户端派生当前行时，已知该行属于镜像且 `blank` 为真，并且远端标题存在，才把当前行的展示名改为远端标题；原始 `blank`、时间、分组键、排序键与持久 summary 不变。当前选区由主视图的 retained id 决定；退出选区后恢复 DSH 原本的空白文案。命名空白的重命名入口只在可重命名且标题允许显示的当前镜像上出现。
+远端已经保存名字不意味着对话开始。客户端的 `blank` 是选择、历史、搜索、新建复用的依据，不因标题改变。只改变标题呈现的输入：客户端派生当前行时，已知该行属于镜像且 `blank` 为真，并且远端标题存在，才把当前行的展示名改为远端标题；原始 `blank`、时间、分组键、排序键与持久 summary 不变。当前选区由主视图的 retained id 决定；退出选区后恢复 DSH 原本的空白文案。重命名入口除了已命名、已物化的当前镜像，也覆盖宿主确认归属镜像但尚无远端 id 或标题的当前插件空白草稿：前者隐藏原生文案并显示远端标题，后者保留本地新建文案，只附加按钮，不虚构标题。原生空白草稿由 DSH 自己管理，不在 `mirrorFor` 的归属答复内，客户端适配层不把它当成插件空白草稿。
 
 ### 取舍、风险与证据等级
 
@@ -91,22 +91,22 @@
 
 - 主机层：`mirror/service.ts` 的远端标题写入保护（`#createSession` 在 announce 前安装）、`mirror/title-write-guard.ts` 的私有单次重放授权、事件来源归类（`session/title` 与 `session/title-llm-request` 只保留为远端重放类型）、已物化镜像、插件草稿（`#renameUnstartedBlank`、`materializeBlank`）及镜像工作区原生草稿（`renameNativeDraftFor`、`#renameNativeDraft`、`#prepareNativeDraft`）的物化-改名-首条提示复用状态机。没有新增远端协议或能力名，没有在本地持久化标题字段。
 - 上层标题服务：`remote/title-service-guard.ts` 由 `index.ts` 在 `sessionTitle` 注入时安装，对镜像与镜像工作区的原生空白草稿在本机标题入口早退，普通本地 Session 仍走原方法。它修改 Cordis 实际注册的原始服务（`ctx.reflect._getImpl(...).value`），不修改 tracker 快照或共享原型，并把撤下真正还原为 stock 方法。未发现可用的本地标题服务时无需额外兜底；形状或方法名变化返回 inactive 并记录警告，Session 写入保护仍然成立。
-- 客户端：`src/client/mirrored-blank-title.ts` 由 `client/index.tsx` 注册，只对当前选中、`blank === true` 且宿主确认已物化的镜像行显示远端投影标题，并在本插件自己的挂载物上提供重命名按钮与对话框；`blank`、summary 标题、排序/搜索/新建复用字段不被改写。重命名调用 `ctx.sessions.using(...).binding.session.rename(title)`，远端拒绝在 `role="alert"` 内显示，原行不变；切换选区或卸载恢复 DSH 原生空白文案并移除控件。它读取列表、环境字体及 DOM 行形状是已安装 DSH rc.5 的内部呈现结构，未修改 `node_modules` 或 DSH 核心包。
+- 客户端：`src/client/mirrored-blank-title.ts` 由 `client/index.tsx` 注册，对当前选中、`blank === true` 且宿主确认归属镜像的插件行提供重命名按钮与对话框；只有已物化且有非空远端标题时才隐藏 DSH 原生文案并显示远端投影标题。宿主回答 `remoteSessionId === ''` 的未物化插件草稿保留原生「新会话」并只增加重命名入口，提交后在原本地 id 上挂载镜像并改显远端标题。`blank`、summary 标题、排序/搜索/新建复用字段不被改写。重命名调用 `ctx.sessions.using(...).binding.session.rename(title)`，拒绝在 `role="alert"` 内显示，原行不变；切换选区或卸载恢复 DSH 原样并移除控件。它读取列表、字体及 DOM 行形状是已安装 DSH rc.5 的内部呈现结构，未修改 `node_modules` 或 DSH 核心包。
 
 **实际执行并通过的节点与客户端测试（本轮最终质量门）：**
 
-- `pnpm build` 成功；`pnpm typecheck` 成功（完整脚本、四个工作区包与 Node/DOM 测试项目均通过，文档链接与符号检查通过）；最终 `pnpm test` 退出码 0，所有测试项目共 **1,622 pass / 0 fail / 0 cancelled**。其中根脚本与 `local-plugin` 等项目的平台条件跳过 16 条（根脚本报告 3 条、远端 agent 1 组 11 条跳过、客户端和本地镜像已有 2 条跳过等，详见当次输出）；首次全量跑中 `protocol` 一条回环 socket 测试曾出现 `ECONNRESET`，清理后重跑退出 0，该失败不是标题行为断言，未列为通过项本身。
+- `pnpm build` 成功；`pnpm typecheck` 成功（完整脚本、四个工作区包与 Node/DOM 测试项目均通过，文档链接与符号检查通过）；最终 `pnpm test` 退出码 0：根脚本 490 pass / 3 skipped，`@dsh-waypoint/protocol` 151 pass，`dsh-waypoint-agent` 125 pass / 11 skipped，`@dsh-waypoint/installer` 425 pass / 2 skipped，`local-plugin` 1,624 pass / 0 fail，合计 **2,815 pass / 0 fail / 16 skipped**。首次全量跑中 `protocol` 一条回环 socket 测试曾出现 `ECONNRESET`，清理后重跑退出 0，该失败不是标题行为断言，未列为通过项本身。
 - 标题服务真实对象：`test/node/title-service-real.test.ts` **9 pass / 0 fail**。使用真实安装的 `SessionTitleService`、`SessionStore`／真实 `Session`、`SessionProjectionRegistry` 与 `AgentRegistry`，内存持久层由真实 `ArraySessionData` 与 `checkSessionLog` 支持。验证真实单条/批量拒绝不改日志、投影与通知、专用一次授权与撤销、不可包装 Session fail closed、真实服务镜像入口早退、已排队模型调用不到达 `provider.generate`，以及同服务的普通本地 Session 仍由 fallback 走到 marked `llm/stream` 的真实 provider 生成。该文件用窄所有权端口隔离测试标题适配器；整插件 `apply` 的真实主机端到端不在该文件范围内。
 - 主流程：`test/node/remote-rename.test.ts`（14 条，含改名与首条提示并发时的单次创建、拒绝后重试已知 id 和无本地标题）、`test/node/native-draft-title.test.ts`（5 条，并发改名与首条提示共用一次创建、只发一次提示和一次远端改名、能力/断连拒绝、原日志无标题）、`test/node/lazy-session.test.ts`（41 pass，含空白草稿遇到不可包装 Session 时在 announce 之前拒绝并清理，随后可包装路径仍成功）、`test/node/mirror-continuation.test.ts`（3 pass）与 `test/node/mirror-embedded-references.test.ts`（9 pass，远端标题/标题模型请求重放原来源且不出现本地 pin）。测试证据覆盖远端先顺序、成功/拒绝后的本地日志、重试和并发首条提示；未使用真实主机传输。
-- 客户端：`test/client/mirrored-blank-title.test.ts` **20 pass / 0 fail**，使用提供 DOM 事件与属性行为的测试夹具；另 `test/client/*.test.ts` 回归 **235 pass / 0 fail**。覆盖当前/非当前选区、普通本地空白、非空白、远端归属门、DOM 重渲染修复、卸载清理、已物化／未物化与返回值拒绝、控制器错误与传输失败、请求中禁用、Escape 和切换选区关闭对话框。这是本地 DOM 夹具层证据，**不是隔离真实主机 UI 断言或截图**。
+- 客户端：`test/client/mirrored-blank-title.test.ts` **22 pass / 0 fail**，使用提供 DOM 事件与属性行为的测试夹具；覆盖当前/非当前选区、普通本地空白、非空白、远端归属门、DOM 重渲染修复、卸载清理、已物化／未物化草稿的入口、空白草稿命名后原位切显远端标题、返回值拒绝、控制器错误与传输失败、请求中禁用、Escape 恢复焦点和切换选区关闭对话框。本地 DOM 夹具仍保留为回归层，不代替以下真实浏览器证据。
 - 文档：本页、`docs/README.md`、双语根 README 及 `docs/internals/` 的会话、适配层、事件、重放协议与本地状态归属页已按当前实现同步更新，过时的本机 pin/草稿本地标题交接叙述和已删符号引用已移除；`check-docs-links` 与 `check-doc-symbols` 通过。
 
-### 实际未验证项与限制
-
-- **未执行真实隔离主机／真实 UI 验收，未生成截图。** 本轮没有在隔离 profile 上运行 `session-row-rename`、`blank-promotion` 或新增真实 UI 场景；R10 的「真实 UI 截图/文本断言覆盖打开前后」与 R11 的真实浏览器交互证据仍缺。节点和 DOM 夹具结果不能代替这两项，因此 R12 的「全部门绿 + 真实 UI 证据」不能整体标为已满足。就本实现而言，需在隔离开发 profile 与临时远端目录中核验：当前命名空白镜像行显示远端接受的标题；切换去向时原生空白文案恢复；远端拒绝时原行/旧标题不变；发送首条提示仍进入同一远端会话。此段只做实现与自动化验证记录，不把真实 UI 标为已验证。
+- **已执行真实隔离主机与真实 Chrome 验收（2026-12-28，自动化驱动）。** 通过 `scripts/acceptance/drivers/host.mjs` 的 `startHost` 在一次性本地 DSH home、真实 SSH `native3` 的空目录与独立 `DSH_HOME` 上安装本分支插件归档。远端为真实 rc.5 agent，本地使用真实 DSH rc.5 Web Host 与系统 Chrome；为让不消耗真实凭据的命名流程经过真实模型交接，使用仓库的 `localScriptedModel` 和 `fixtureModel`（本机 loopback 的脚本化 provider、非秘密占位 key，经插件本地代理发布到远端）。创建镜像工作区并同步后，从真实侧栏工作区行点击新建会话，实际观察到：未物化草稿的当前行只显示「新会话」和「重命名」按钮，远端仍 0 个会话；打开对话框后焦点在空的「会话名称」输入框，确认按钮禁用；键入后启用；Esc 关闭并把焦点还给「重命名」按钮；重开输入为空；空格被禁用；输入「远端验收标题」确认后，同一本地 id 被物化为一个远端会话，当前行显示「远端验收标题」，原生标题叶子被隐藏，重命名按钮仍在。真实远端返回的持久事件有 `model/selection`（`acceptance-scripted/acceptance-scripted`）和 `session/title`（`source.kind: "user"`，标题「远端验收标题」）；镜像本地日志仍是本地事实的投影。随后断开真实 host 隧道再点重命名，对话框保持打开并显示 `role="alert"` 的未发送拒绝，原行标题不变；重连后远端标题仍只有原接受值。
+- 验收截图保留在本机忽略目录 `test-results/title-authority-real/isolated-plugin-draft/`（`checks.json`、`page-flow.txt`、`02-pending-draft-with-rename.png`、`03-dialog-open-focused.png`、`04-after-escape-focus-restored.png`、`06-current-row-accepted-title.png`、`07-offline-rename-refusal.png`、`08-after-reconnect-title-preserved.png`）；不提交本机绝对路径、个人 profile 或截图。
+- **真实 UI 余下缺口。** 本轮真实 UI 证据覆盖 R1/R4/R11 的插件空白草稿与断连拒绝、焦点与可见状态；没有在真实 UI 完成原生草稿（R5 的界面入口）或已物化命名空白镜像的远端标题展示验收。前者的适配层只识别 `mirrorFor`，DSH 工作区内的原生空白草稿当前不会由该入口处理；后者只在客户端 DOM 夹具层验证，真实 Chrome 中尝试重开/重新选中一个尚无 `turn/start` 的已物化镜像时 DSH 回到了本地空白行，未给出该镜像的当前选区。没有运行原有的 `session-row-rename`、`blank-promotion` 套件场景，也没有验证切换选区后真实页面恢复、零历史/搜索可达性或首条提示在真实主机上复用同一 id；这些仍是有界缺口，不标为真实 UI 已通过。真实验收只覆盖插件当前构建的隔离主机，没有修改生产 profile，也不替代桌面载体验证。
 - 标题服务上层适配依赖 DSH rc.5 的私有回调名与形状及 Cordis 的 raw-service 访问路径；已由真实对象测试与失败关闭形状检查约束。DSH 升级改名或改形状时上层会报告 inactive，不能自动假定仍覆盖全部入口；下层写入拒绝仍是最终边界。
-- 前端适配依赖 rc.5 的 DOM 行位置、样式结构与 Cordis 服务对象；它通过每次列表变化、选区变化和行结构变化后重新派生与修补呈现，不使用 DSH 的持久列表写入。真实 UI 尚未运行，因此浏览器渲染、焦点与外观仍待隔离主机场景确认。
+- 前端适配依赖 rc.5 的 DOM 行位置、样式结构与 Cordis 服务对象；它通过每次列表变化、选区变化和行结构变化后重新派生与修补呈现，不使用 DSH 的持久列表写入。真实 Chrome 确认了当前插件草稿的渲染、焦点与错误呈现，但没有覆盖已物化命名空白重开路径或真实原生草稿 UI。
 
 ### 分支与提交状态
 
-分支 `shadow-title-authority`，基于 `main` `4ffb19a`。本轮修改与新增文件见分支工作区；未发版，未执行远端推送。
+分支 `shadow-title-authority`，基于 `main` `4ffb19a`。后续将本轮提交合入 `main`；未发版，未执行远端推送。
