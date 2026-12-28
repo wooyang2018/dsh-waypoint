@@ -58,6 +58,7 @@ import type {
   SubagentInterruptReceipt,
   SubagentPromptReceipt,
   SubagentResultValue,
+  SelectedModelResult,
 } from '@dsh-waypoint/protocol'
 import type {
   ForwardOutcome,
@@ -301,7 +302,11 @@ export interface ForwardingPort {
    * `undefined` means this Session is not a mirror, which is the answer that
    * leaves DSH's own local start in place.
    */
-  forwardSubagentStart(localSessionId: string, spec: ForwardedSubagentSpec): Promise<ForwardedSubagentStart | undefined>
+  forwardSubagentStart(
+    localSessionId: string,
+    spec: ForwardedSubagentSpec,
+    signal?: AbortSignal,
+  ): Promise<ForwardedSubagentStart | undefined>
   /**
    * Deliver one browser-authored message to a mirrored child on its host.
    *
@@ -320,6 +325,17 @@ export interface ForwardingPort {
    * keeps DSH's synchronous local interrupt.
    */
   forwardSubagentInterrupt(localChildId: string): Promise<SubagentInterruptReceipt | undefined>
+  /**
+   * Apply a user-selected model to a materialized subagent on its owning host.
+   *
+   * `undefined` means the Session is not a materialized subagent. The host's
+   * normalized choice comes back after its persistence barrier; refusal throws.
+   */
+  forwardSubagentModel?(
+    localChildId: string,
+    request: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string },
+    signal?: AbortSignal,
+  ): Promise<SelectedModelResult | undefined>
   /**
    * Write per-message feedback on the host that owns the mirrored Session.
    *
@@ -500,13 +516,15 @@ export interface SessionLaunchPort {
   ): Promise<{ localSessionId: string }>
   /** Record a model selection chosen for one mirrored Session. */
   setSelection(localSessionId: string, selection: MirrorModelSelection): void
+  /** Whether the newest model pick is uncertain rather than a usable current value. */
+  selectionUnconfirmed?(localSessionId: string): boolean
   /**
    * Install one model selection on the Session that owns it.
    *
    * `false` means this Session is not a mirror, which is the answer that leaves
    * the stock implementation in place.
    */
-  installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean>
+  installSelection(localSessionId: string, selection: MirrorModelSelection, signal?: AbortSignal): Promise<SelectedModelResult | false>
 }
 
 /**

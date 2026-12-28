@@ -81,7 +81,7 @@ function localSelections(localSessionId: string, test: { sessions: Map<string, {
 describe('forwarding a model selection', () => {
   it('forwards a materialized pick without writing it into the local log', async () => {
     await withMounted(async test => {
-      assert.equal(await test.service.installSelection(test.record.localSessionId, SELECTION), true)
+      assert.deepEqual(await test.service.installSelection(test.record.localSessionId, SELECTION), { selected: SELECTION })
       assert.deepEqual(test.selections, [{ provider: SELECTION.provider, model: SELECTION.model }],
         'the host hears the pick exactly once')
       // The log belongs to the host. A local copy would be a second writer of a
@@ -165,7 +165,7 @@ describe('forwarding a model selection', () => {
 
       // A draft has no remote Session: the pick is recorded on the blank Session
       // and forwarded by the materialization, never by the pick itself.
-      assert.equal(await test.service.installSelection(blank.localSessionId, SELECTION), true)
+      assert.deepEqual(await test.service.installSelection(blank.localSessionId, SELECTION), { selected: SELECTION })
       assert.deepEqual(test.selections, [], 'a draft cannot address a remote Session yet')
 
       const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {

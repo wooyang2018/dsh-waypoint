@@ -51,6 +51,8 @@ import type {
   SessionStreamFrame,
   StartSubagentResult,
   SubagentInterruptReceipt,
+  SelectedModel,
+  SelectedModelResult,
   SubagentObservation,
   SubagentPromptReceipt,
   SubagentStopReason,
@@ -462,6 +464,20 @@ export function isSubagentPromptReceipt(value: unknown): value is SubagentPrompt
  */
 export function isSubagentInterruptReceipt(value: unknown): value is SubagentInterruptReceipt {
   return isRecord(value) && value.accepted === true
+}
+
+/** Guard for the normalized child model choice DSH reports after a durable pick. */
+function isSelectedModel(value: unknown): value is SelectedModel {
+  return isRecord(value)
+    && isString(value.provider) && value.provider !== ''
+    && isString(value.model) && value.model !== ''
+    && (value.reasoningEffort === undefined
+      || (isString(value.reasoningEffort) && value.reasoningEffort !== ''))
+}
+
+/** Guard for `subagent.model-selection`; the normalized choice is authoritative. */
+export function isSelectedModelResult(value: unknown): value is SelectedModelResult {
+  return isRecord(value) && isSelectedModel(value.selected)
 }
 
 /** One per-message feedback item, with the fields a caller branches on. */

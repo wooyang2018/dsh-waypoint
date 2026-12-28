@@ -84,7 +84,11 @@ describe('mirrored namespace policy', () => {
     for (const [endpoint, refusal] of Object.entries(MIRRORED_REFUSALS)) {
       const [namespace, method] = endpoint.split('/')
       assert.ok(namespace !== undefined && method !== undefined)
-      assert.equal(policyFor(namespace, method), 'refuse', `${endpoint} must be a refusal`)
+      assert.ok(
+        policyFor(namespace, method) === 'refuse'
+          || (endpoint === 'subagents/selectModelByUser' && policyFor(namespace, method) === 'forward'),
+        `${endpoint} must be a refusal, or a forward whose unavailable route uses this refusal`,
+      )
       assert.ok(
         (UI_TEXT_KEYS as readonly string[]).includes(refusal.ui),
         `${endpoint} names an unknown ui key ${refusal.ui}`,
@@ -137,15 +141,16 @@ describe('mirrored namespace policy', () => {
 
   it('keeps a service-level start out of the wire table', () => {
     // Child control acts on that child's live process, which this side can read
-    // but not own — so both are forwarded through the Gateway. Select-model is
-    // the one verb with no forwarded route yet and stays refused explicitly. A
-    // *start* has no wire face at all: the caller holds the live parent Agent in
+    // but not own — so every verb is forwarded through the Gateway, including the
+    // user-authority model pick; only an unavailable forwarding route stays an
+    // explicit named refusal. A *start* has no wire face at all: the caller holds
+    // the live parent Agent in
     // this process, so it is intercepted on the service instance and recorded as
     // a patch contract instead. A `forward` entry here would claim a route that
     // the Host's Typert registry does not expose.
     assert.equal(policyFor('subagents', 'prompt'), 'forward')
     assert.equal(policyFor('subagents', 'interruptByUser'), 'forward')
-    assert.equal(policyFor('subagents', 'selectModelByUser'), 'refuse')
+    assert.equal(policyFor('subagents', 'selectModelByUser'), 'forward')
     assert.equal(policyFor('subagents', 'startActivation'), undefined)
     assert.ok(REQUIRED_SUBAGENT_METHODS.includes('startActivation'))
   })

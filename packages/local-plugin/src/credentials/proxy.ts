@@ -298,6 +298,13 @@ export class ModelCredentialProxy {
       if (!res.headersSent) writeError(res, 502, 'model provider request failed')
       else res.destroy(error)
     })
+    // A browser or the reverse tunnel can close the downstream leg while a model
+    // is still streaming. The incoming request's body is already complete, so its
+    // `aborted` event need not fire; the response closing before it finished is
+    // the reliable signal to cancel the provider connection and stop its work.
+    res.once('close', () => {
+      if (!res.writableEnded) upstream.destroy()
+    })
     req.on('aborted', () => upstream.destroy())
     req.pipe(upstream)
   }

@@ -4,9 +4,10 @@
  * A mirrored Session is a local Session whose Agent is a façade
  * (`RemoteMirrorAgent`) registered in this Host's `agents` registry. That is what
  * makes the conversation render — and it is also why every `Agent`-addressed
- * service in this Host treats the Session as local. The services then read and
- * write this machine's state on behalf of a conversation that runs somewhere
- * else. Three outcomes follow, and only one of them is tolerable:
+ * service in this Host treats the Session as local unless an adapter redirects
+ * it. The services then read and write this machine's state on behalf of a
+ * conversation that runs somewhere else. Without adaptation three outcomes
+ * follow, and only the first is tolerable:
  *
  * - the read is right, because the fact arrives in the replayed event log
  *   (`goals.get`, todos, permission presets, plan mode, agent preset, model);
@@ -16,6 +17,10 @@
  *   Team mode, subagent control, message feedback) — a data-loss trap, because
  *   the local state is not merely lost later, it is *wrong now* and drives
  *   behaviour.
+ *
+ * The policy words below record which writes and reads this plugin adapts or
+ * refuses, so those traps are not the default behaviour of the classified
+ * surfaces.
  *
  * This module is the classification itself, as data. A new namespace is then an
  * intentional decision instead of an omission, and `namespace-policy.test.ts`
@@ -171,14 +176,16 @@ export const MIRRORED_METHOD_POLICY = {
   'subagents/prompt': 'forward',
   'subagents/interruptByUser': 'forward',
   /**
-   * Selecting a child's model is not forwarded yet.
+   * Selecting a child's model is forwarded through the owning host's
+   * user-authority path.
    *
-   * It would be a third route over the same live child state, and no caller
-   * here selects a child's model through the façade: the picker this mirror
-   * shows is the Session's own. Refusing keeps the surface explicit instead of
-   * leaving it uncovered; the remote agent still serves no route for it.
+   * The adapter uses the dedicated child-session route when the mirror's
+   * forwarding port exposes `forwardSubagentModel`; a missing port or an
+   * outdated host remains an explicit named refusal and never falls back to
+   * this machine's catalog or a local projection. Ordinary local Sessions and
+   * drafts keep their stock behavior.
    */
-  'subagents/selectModelByUser': 'refuse',
+  'subagents/selectModelByUser': 'forward',
   /**
    * A preset switch on a **materialized** mirror is forwarded, not refused.
    *
@@ -332,10 +339,13 @@ export interface MirrorRefusal {
  * check each one against {@link policyFor} without a second classification.
  */
 export const MIRRORED_REFUSALS = {
+  // `subagents/selectModelByUser` is forwarded when the forwarding port has
+  // the child-model route; this named refusal is used when that route is not
+  // available, rather than falling back to the local model catalog.
   'subagents/selectModelByUser': {
     reason: 'subagent-control',
-    message: 'selecting a subagent child model is not forwarded through a mirrored Session yet; '
-      + 'choose it in the remote DSH web UI',
+    message: 'selecting a subagent child model is unavailable because this mirrored Session has '
+      + 'no forwarding route; reinstall the remote agent or choose the model in the remote DSH web UI',
     ui: 'error.mirrorSubagentControlUnsupported',
   },
 } as const satisfies Record<string, MirrorRefusal>

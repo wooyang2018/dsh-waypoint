@@ -296,7 +296,11 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 ### 插件自己的清理不走工作区归档
 
-移除工作区、剪子代理镜像、测试隐藏、Restore mirror、远端归档或删除与进程退出时，插件一律直接 `#deleteShadow`，不通过 `workspaceRegistry.archiveSession`，不写 DSH 本地归档集合。没有“本地-only 归档”标记：用户归档入口只服务已实体化镜像，且只在远端成功后删除影子；原生本地会话仍走 DSH 自己的归档语义。`#deleteShadow` 先递归删除父记录指向的子影子，再清本会话。
+移除工作区、剪子代理镜像、测试隐藏、Restore mirror、远端归档或删除与进程退出时，插件一律直接 `#deleteShadow`，不通过 `workspaceRegistry.archiveSession`，不写 DSH 本地归档集合。`#deleteShadow` 先递归删除父记录指向的子影子，再清本会话；`#ensureMirrorOnce` 复用前还会核对 record 的角色与本地 header 的 `origin`/`parentSession` 是否一致，错配时先删除旧影子再新建。没有“本地-only 归档”标记：用户归档入口只服务已实体化镜像，且只在远端成功后删除影子；原生本地会话仍走 DSH 自己的归档语义。
+
+### 启动被取消或镜像失败时的补偿
+
+转发 start 后这一侧若取消（`AbortSignal` 已触发）或 `ensureRemoteSession` 返回空/抛错而无法建立子镜像，对已在主机上创建的子会话一律调专用的 `disposeRemoteSubagent`（能力 `subagent.control`，不是会话取消）；先清理该子会话已记录的本地影子（若有），再抛 `AbortError`（取消）或带 `cleanup` 的 `mirror/unsupported`（镜像失败；抛错时原错误在 `cause`）。dispose 失败不隐藏：warn 日志与 `cleanup: 'failed'` 让调用方知道子会话可能仍在主机上运行。
 
 ### 一个顺序陷阱
 

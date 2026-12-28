@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest, type ClientRequest } from 'node:http'
 import { after, before, describe, it } from 'node:test'
 
 import { listenReachable } from '../../../../scripts/test/listen.ts'
@@ -257,6 +257,59 @@ describe('credential proxy streaming', () => {
   })
 })
 
+  it('closes the upstream provider connection when the downstream tunnel disconnects mid-stream', async () => {
+    let upstreamClosed = false
+    let upstreamRequestError = false
+    let release: () => void = () => {}
+    const paused = new Promise<void>(resolve => { release = resolve })
+    const server = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: {"choices":[{"delta":{"content":"still streaming"}}]}\n\n')
+        release()
+      })
+      res.once('close', () => { upstreamClosed = true })
+      res.once('error', () => { upstreamRequestError = true })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address() as { port: number }
+    const proxy = new ModelCredentialProxy({
+      routes: [{ id: 'stream', upstreamBaseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: DEFAULT_KEY }],
+      isTokenValid: token => token === PROXY_TOKEN,
+    })
+    const url = (await proxy.start()).baseUrl
+    let downstream: ClientRequest | undefined
+    try {
+      const firstChunk = new Promise<void>((resolve, reject) => {
+        downstream = httpRequest(`${url}/p/stream/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-key': PROXY_TOKEN },
+        }, res => {
+          res.once('data', () => resolve())
+          res.once('error', reject)
+        })
+        const client = downstream
+        client.once('error', reject)
+        client.end(JSON.stringify({ model: 'acceptance-scripted', stream: true }))
+      })
+      await withDeadline(firstChunk, 'the forwarded SSE chunk')
+      await paused
+      // The request body was fully sent; only the response stream is open. This is
+      // how a closed browser/tunnel connection looks to the proxy's socket.
+      downstream?.destroy()
+      const deadline = Date.now() + 3_000
+      while (!upstreamClosed && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(upstreamClosed, true, 'the provider receives the socket closure, not an orphaned held reply')
+      assert.equal(upstreamRequestError, false)
+    } finally {
+      downstream?.destroy()
+      release()
+      await proxy.stop()
+      server.closeAllConnections?.()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 describe('credential proxy without a catch-all', () => {
   it('refuses a bare path rather than guessing a provider', async () => {
     const upstream = await startUpstream()

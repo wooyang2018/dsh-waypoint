@@ -1,0 +1,88 @@
+{
+  "id": "subagent-continuation-ui",
+  "title": "A real browser sends a continuation to a native continuable child and stops only that child's new turn",
+  "requires": {
+    "agent": false,
+    "driver": "ui",
+    "localScriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": true,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-native-child-ui/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-native-child-ui/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-PARENT-FIRST",
+        "title": "Real child continuation",
+        "reply": "WP-NATIVE-CHILD-PARENT-DONE",
+        "hold": false,
+        "requests": [
+          { "anchor": "WP-NATIVE-CHILD-CONTINUE", "script": { "hold": true, "reply": "WP-CHILD-CONTINUE-FINISHED" } },
+          { "anchor": "WP-NATIVE-CHILD-FIRST", "script": { "reply": "WP-STAGED-CHILD-FIRST-DONE", "hold": false } }
+        ]
+      },
+      "expect": { "ready": true, "toolCalls": 0 }
+    },
+    { "verb": "host.wait-connected", "args": { "timeoutMs": 600000 }, "expect": { "connected": true } },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "remote.mkdir", "args": { "path": "/tmp/waypoint-native-child-workspace" }, "expect": { "exists": true } },
+    { "verb": "workspace.create", "args": { "path": "/tmp/waypoint-native-child-workspace" }, "expect": { "path": "/tmp/waypoint-native-child-workspace" } },
+    { "verb": "workspace.reconcile", "expect": { "workspaces": { "min": 1 } } },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.text", "args": { "contains": "waypoint-native-child-workspace", "timeoutMs": 10000, "limit": 9000 }, "expect": { "contains": true } },
+    { "verb": "ui.wait", "args": { "role": "treeitem", "name": "$target · waypoint-native-child-workspace", "timeoutMs": 90000 }, "expect": { "appeared": true } },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    { "verb": "session.prompt", "args": { "text": "WP-PARENT-FIRST: API-staged parent turn before browser child continuation." }, "expect": { "accepted": true } },
+    { "verb": "session.snapshot", "args": { "until": { "promptCount": 1, "turnEndCount": 1 }, "timeoutMs": 90000 }, "expect": { "promptCount": 1, "turnEndCount": 1 } },
+    { "verb": "ui.click", "args": { "role": "treeitem", "name": "$target · waypoint-native-child-workspace" }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "row": "created", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "row": "created" }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.conversation-session", "args": { "record": true }, "expect": { "sessionId": { "matches": "^session-.+$" } } },
+    { "verb": "ui.screenshot", "args": { "name": "native-parent-staged" } },
+    { "verb": "session.remote-proof", "args": { "sentinel": "WP-PARENT-FIRST:", "expectMarker": true }, "expect": { "markerReceivedByParent": true, "parentTurns": 1 } },
+    { "verb": "ui.screenshot", "args": { "name": "native-parent-mirrored" } },
+    {
+      "verb": "session.stage-continuable-child",
+      "args": { "label": "Continuation fixture (staged real child)", "name": "wp-child", "prompt": "WP-NATIVE-CHILD-FIRST: a staged real child fixture, terminal before the browser continuation." },
+      "expect": { "stagedOnly": true, "childMirrored": true, "childInitialEnded": true }
+    },
+    { "verb": "ui.click", "args": { "selector": "[data-row-key^=\"session:\"]:has-text(\"Real child continuation\")" }, "expect": { "clicked": true } },
+    { "verb": "ui.conversation-session", "args": { "changed": true, "timeoutMs": 30000 }, "expect": { "changed": true } },
+    { "verb": "ui.conversation-session", "args": { "record": true }, "expect": {} },
+    { "verb": "ui.screenshot", "args": { "name": "native-parent-with-real-child" } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["会话面板", "Session panel"] }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "[data-activity-row] button", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.screenshot", "args": { "name": "native-child-activity-list" } },
+    { "verb": "ui.click", "args": { "selector": "[data-activity-row] button" }, "expect": { "clicked": true } },
+    { "verb": "ui.conversation-session", "args": { "changed": true, "timeoutMs": 30000 }, "expect": { "changed": true } },
+    { "verb": "ui.screenshot", "args": { "name": "native-child-before-browser-continuation" } },
+    { "verb": "ui.wait", "args": { "selector": "[data-conversation-session]", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.wait", "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.text", "args": { "contains": "WP-STAGED-CHILD-FIRST-DONE", "timeoutMs": 30000, "limit": 18000 }, "expect": { "contains": true } },
+    {
+      "verb": "ui.type",
+      "args": { "selector": "textarea, [contenteditable=\"true\"]", "text": "WP-NATIVE-CHILD-CONTINUE: a browser-authored continuation." },
+      "expect": { "typed": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "native-child-continuation-typed" } },
+    { "verb": "ui.wait", "args": { "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["发送消息", "Send message"] }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "button[aria-label=\"停止生成\"], button[aria-label=\"Stop generating\"]", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "session.remote-proof", "args": { "sentinel": "WP-NATIVE-CHILD-CONTINUE:", "expectMarker": true }, "expect": { "markerReceivedByChild": true, "markerReceivedByParent": false, "childTurnStarts": 2, "childTurnEnds": 1, "parentTurns": 1 } },
+    { "verb": "model.local-scripted-requests", "expect": { "active": 1 } },
+    { "verb": "ui.screenshot", "args": { "name": "native-child-running-stop-visible" } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["停止生成", "Stop generating"] }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "button[aria-label=\"停止生成\"], button[aria-label=\"Stop generating\"]", "state": "hidden", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "session.remote-proof", "args": { "sentinel": "WP-NATIVE-CHILD-CONTINUE:", "expectMarker": true }, "expect": { "markerReceivedByChild": true, "markerReceivedByParent": false, "childTurnStarts": 2, "childTurnEnds": 2, "parentEndKinds": { "matches": "^(completed,)*completed$" } } },
+    { "verb": "model.local-scripted-requests", "expect": { "active": 0 } },
+    { "verb": "ui.screenshot", "args": { "name": "native-child-after-stop" } },
+    { "verb": "ui.text", "args": { "contains": "WP-NATIVE-CHILD-CONTINUE", "timeoutMs": 30000, "limit": 18000 }, "expect": { "contains": true } }
+  ]
+}

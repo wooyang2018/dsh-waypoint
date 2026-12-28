@@ -302,6 +302,8 @@ describe('forwarding a file into a subagent start', () => {
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.files'))
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.images'))
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.start'))
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.control'))
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.receipt-lifecycle'))
   })
 
   it('advertises image admission only when the attachment service can admit images', async () => {

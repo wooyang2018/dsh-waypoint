@@ -1181,6 +1181,7 @@ function receiptHost(options: { readonly childId?: string; readonly refuseDispos
   let settle!: (value: unknown) => void
   let fail!: (error: unknown) => void
   const disposed: string[] = []
+  const starts: unknown[] = []
   const childId = options.childId ?? 'session-child'
   const activation = {
     childId,
@@ -1200,10 +1201,13 @@ function receiptHost(options: { readonly childId?: string; readonly refuseDispos
   }
   const services = new Map<string, unknown>([
     ['sessionController', { resolveAgent: async () => ({ agent: { id: 'agent-remote', session: { id: 'session-remote' } } }) }],
-    ['subagents', { getProvider: () => ({}), startActivation: async () => activation }],
+    ['subagents', {
+      getProvider: () => ({}),
+      startActivation: async (spec: unknown) => { starts.push(spec); return activation },
+    }],
   ])
   const ctx = { get: (name: string) => services.get(name) } as unknown as Context
-  return { ctx, settle, fail, disposed }
+  return { ctx, settle, fail, disposed, starts }
 }
 
 const RECEIPT_REQUEST = {
@@ -1312,7 +1316,7 @@ describe('a forwarded subagent activation', () => {
     })
   })
 
-  it('drops the oldest handle rather than growing without bound', async () => {
+  it('never evicts a running handle to make room for a new one', async () => {
     const receipts = new SubagentReceipts()
     const activation = (childId: string) => ({
       childId,
@@ -1322,10 +1326,114 @@ describe('a forwarded subagent activation', () => {
     })
     const first = 'child-first'
     receipts.record('session-remote', activation(first))
-    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT; index += 1) {
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT - 1; index += 1) {
       receipts.record('session-remote', activation(`child-${String(index)}`))
     }
-    assert.equal(receipts.observe('session-remote', first), undefined, 'the oldest handle was evicted')
-    assert.deepEqual(receipts.observe('session-remote', 'child-0'), { state: 'running' })
+    assert.deepEqual(receipts.observe('session-remote', first), { state: 'running' })
+    assert.throws(
+      () => receipts.record('session-remote', activation('child-overflow')),
+      /256 unreleased subagent activations/u,
+    )
+    assert.deepEqual(receipts.observe('session-remote', first), { state: 'running' }, 'the oldest running handle stays held')
+    assert.deepEqual(receipts.observe('session-remote', 'child-overflow'), undefined, 'no receipt exists for a refused record')
+  })
+
+  it('evicts only terminal receipts and remembers them as terminal tombstones', async () => {
+    const receipts = new SubagentReceipts()
+    const settled = (childId: string) => ({
+      childId,
+      name: childId,
+      result: Promise.resolve({ output: [], stopReason: 'completed' }),
+      dispose: async () => {},
+    })
+    const running = (childId: string) => ({
+      childId,
+      name: childId,
+      result: new Promise<unknown>(() => {}),
+      dispose: async () => {},
+    })
+    receipts.record('session-remote', settled('child-settled'))
+    receipts.record('session-remote', running('child-running'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT - 2; index += 1) {
+      receipts.record('session-remote', running(`child-${String(index)}`))
+    }
+    receipts.record('session-remote', running('child-last'))
+    assert.equal(receipts.observe('session-remote', 'child-settled'), undefined, 'oldest terminal handle was evicted')
+    assert.deepEqual(receipts.observe('session-remote', 'child-running'), { state: 'running' })
+    assert.equal(await receipts.closeActivation('session-remote', 'child-settled'), 'terminal')
+    assert.equal(await receipts.closeActivation('session-remote', 'child-unknown'), 'unknown')
+    assert.throws(
+      () => { receipts.record('session-remote', running('child-extra')) },
+      /256 unreleased subagent activations/u,
+    )
+  })
+
+  it('refuses a start at the receipt limit before the runtime creates an activation', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT; index += 1) {
+      receipts.record('session-remote', {
+        childId: `child-${String(index)}`,
+        name: `child-${String(index)}`,
+        result: new Promise<unknown>(() => {}),
+        dispose: async () => {},
+      })
+    }
+    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/refused')
+      assert.equal(error.details?.reason, 'RECEIPT_LIMIT_REACHED')
+      return true
+    })
+    assert.deepEqual(host.starts, [], 'the host runtime was never asked to create a child')
+  })
+
+  it('releases the reservation when the runtime refuses to start, then accepts the next real activation', async () => {
+    const failing = subagentHost({ refuse: 'DUPLICATE_CHILD' })
+    const receipts = new SubagentReceipts()
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT - 1; index += 1) {
+      receipts.record('session-remote', {
+        childId: `child-${String(index)}`,
+        name: `child-${String(index)}`,
+        result: new Promise<unknown>(() => {}),
+        dispose: async () => {},
+      })
+    }
+    await assert.rejects(startForwardedSubagent(failing.ctx, 'session-remote', RECEIPT_REQUEST, receipts), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/refused')
+      assert.equal(error.details?.reason, 'DUPLICATE_CHILD')
+      return true
+    })
+    assert.equal(failing.starts.length, 1, 'the runtime was asked once and refused')
+    // The only free slot was the failed start's reservation. Releasing it means
+    // the next start can obtain the slot and keep its own still-running handle;
+    // retaining the failed ticket would refuse this start at the bound forever.
+    const live = receiptHost()
+    const started = await startForwardedSubagent(live.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    assert.equal(started.childId, 'session-child')
+    assert.deepEqual(observeForwardedSubagent(receipts, 'session-remote', started.childId), { state: 'running' })
+    assert.deepEqual(live.starts.length, 1)
+  })
+
+  it('keeps the table bounded when the runtime rejects during a start that already holds a full table', async () => {
+    const failing = subagentHost({ refuse: 'UNSUPPORTED_CAPABILITY' })
+    const receipts = new SubagentReceipts()
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT; index += 1) {
+      receipts.record('session-remote', {
+        childId: `child-${String(index)}`,
+        name: `child-${String(index)}`,
+        result: new Promise<unknown>(() => {}),
+        dispose: async () => {},
+      })
+    }
+    await assert.rejects(startForwardedSubagent(failing.ctx, 'session-remote', RECEIPT_REQUEST, receipts), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/refused')
+      assert.equal(error.details?.reason, 'RECEIPT_LIMIT_REACHED')
+      return true
+    })
+    assert.deepEqual(failing.starts, [], 'a full table with only running receipts never reaches the runtime')
   })
 })

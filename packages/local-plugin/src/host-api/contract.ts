@@ -17,6 +17,7 @@ import type {
   CreateSessionResult,
   DeleteWorkspaceResult,
   ModelCatalogResult,
+  SelectedModelResult,
   PromptDeliveryMode,
   RemoteCommandExecuteResult,
   RemoteGoalView,
@@ -391,6 +392,8 @@ export type MirrorTarget = {
   readonly hostId: string
   readonly hostLabel: string
   readonly remoteSessionId: string
+  /** The newest remote model pick was not confirmed as durable; current is unknown. */
+  readonly selectionUnconfirmed?: boolean
 } | null
 
 /**
@@ -595,7 +598,7 @@ export interface HostApiValues {
   'host/ports/unpublish': HostView
   'host/model-catalog': ModelCatalogResult
   'host/session/mirror': MirrorTarget
-  'host/session/model': AcceptedResult
+  'host/session/model': SelectedModelResult
   'host/model-source': HostView
   'host/auto-provision': HostView
   'host/node-install': HostView

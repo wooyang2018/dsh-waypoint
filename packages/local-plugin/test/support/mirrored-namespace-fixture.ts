@@ -13,6 +13,7 @@ import {
   installMirroredGoals,
   installMirroredJobs,
   installMirroredMessageFeedback,
+  installMirroredModelSelection,
   installMirroredSessionFeedback,
   installMirroredSessionFork,
   installMirroredSubagentControl,
@@ -109,6 +110,8 @@ export interface MirroredNamespaceFixture {
   readonly childSessionId: string
   readonly goals: FakeGoalService
   readonly calls: HostCalls
+  /** Subagent model picks forwarded to the fake host. */
+  readonly subagentSelections: Array<{ hostId: string; sessionId: string; childId: string; request: Record<string, unknown>; signal?: AbortSignal }>
   /** Frames the fake roster stream will yield. */
   setJobRoster(frames: readonly RemoteJobListFrame[]): void
   /** Frames the fake job-output stream will yield. */
@@ -141,6 +144,11 @@ export interface MirroredNamespaceFixture {
   /** Make the next forwarded subagent prompt fail with this error. */
   setSubagentPromptFailure(error: Error | undefined): void
   setSubagentInterruptFailure(error: Error | undefined): void
+  setFailSelectModel(error: Error | undefined): void
+  setSelectModelAnswer(answer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined): void
+  setSubagentSelectionFailure(error: Error | undefined): void
+  setSubagentSelectionAnswer(answer: ((request: Record<string, unknown>) => unknown) | undefined): void
+  gateSubagentSelection(gate: Promise<void> | undefined): void
   setMessageFeedbackFailure(error: Error | undefined): void
   setSessionFeedbackFailure(error: Error | undefined): void
   setMessageFeedbackAnswer(answer: unknown): void
@@ -166,6 +174,30 @@ export interface MirroredNamespaceFixture {
     /** Append one local-only event, which the remote never receives. */
     append(type: string, data: unknown): number
   }
+  /**
+   * The registered Agent façades of the parent and child mirrors, plus the
+   * generic Session-controller recorders. A materialized mirror's prompt and
+   * cancel must use dedicated subagent routes, never these generic methods.
+   */
+  façade(): {
+    readonly parentAgent: {
+      send(message: unknown, target?: unknown, wakeup?: boolean): void
+      steer(message: unknown): void
+      cancel(): void
+      model: { current(): unknown; select(selection: unknown): void }
+    }
+    readonly childAgent: {
+      send(message: unknown, target?: unknown, wakeup?: boolean): void
+      steer(message: unknown): void
+      cancel(): void
+      model: { current(): unknown; select(selection: unknown): void }
+    }
+    readonly genericCancelCalls: readonly string[]
+    readonly genericPromptCalls: readonly string[]
+    readonly genericSelectCalls: readonly string[]
+  }
+  /** The raw harness: for staged attachment bytes, live events and recorded prompts. */
+  readonly hostCalls: ReturnType<typeof harness>
   teardown(): Promise<void>
   readonly services: {
     readonly goals: FakeGoalService
@@ -189,6 +221,12 @@ export interface MirroredNamespaceFixture {
       }): unknown
       interruptByUser(childSessionId: string): unknown
       startActivation(spec: { parent?: { session?: { id?: string } } }): Promise<unknown>
+      selectModelByUser?(request: {
+        readonly childSessionId: string
+        readonly provider: string
+        readonly model: string
+        readonly reasoningEffort?: string
+      }, signal?: AbortSignal): unknown
     }
     readonly feedback: {
       calls: string[]
@@ -205,6 +243,8 @@ export interface MirroredNamespaceFixture {
     }
     readonly sessionController: {
       calls: string[]
+      readonly genericSelectCalls: string[]
+      selectModel(request: { sessionId: string; provider: string; model: string; reasoningEffort?: string }): unknown
       fork(request: { sessionId: string; atSeq?: number; allowMigration?: boolean }): unknown
     }
     readonly pins: {
@@ -244,7 +284,7 @@ export async function mirroredNamespaceFixture(
     ...options.forwarding === false
       ? []
       : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-          'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback'],
+          'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback'],
   ])
   await f.service.sync()
 
@@ -317,6 +357,12 @@ export async function mirroredNamespaceFixture(
   const subagentCalls: string[] = []
   const subagents = {
     calls: subagentCalls,
+    // The stock method is `async selectModelByUser(request, signal)`: two declared
+    // parameters and a promise, which is what the contract guard compares.
+    selectModelByUser: async (request: { childSessionId: string }, _signal?: AbortSignal) => {
+      subagentCalls.push('selectModelByUser')
+      return { selected: request }
+    },
     prompt: async (request: { childSessionId: string; requestId?: string; delivery?: 'queue' | 'steer'; content?: readonly unknown[]; clientTimeZone?: string }, _signal?: AbortSignal) => {
       subagentCalls.push('prompt')
       return { accepted: true, child: request.childSessionId }
@@ -361,8 +407,20 @@ export async function mirroredNamespaceFixture(
   }
 
   const forkCalls: string[] = []
+  const genericCancelCalls: string[] = []
+  const genericPromptCalls: string[] = []
+  const genericSelectCalls: string[] = []
   const sessionController = {
     calls: forkCalls,
+    genericCancelCalls,
+    genericPromptCalls,
+    genericSelectCalls,
+    // The rc.5 controller refuses a subagent-owned Session on generic routes;
+    // recording a call is enough to prove the façade never reaches them.
+    cancel: (request: { sessionId: string }) => { genericCancelCalls.push(request.sessionId); return { accepted: true } },
+    // Synchronous with one parameter, the stock `SessionController.selectModel`
+    // shape `installMirroredModelSelection` checks before replacing it.
+    selectModel(request: { sessionId: string }) { genericSelectCalls.push(request.sessionId); return { accepted: true } },
     // `async` with one parameter, which is the stock `SessionController.fork` shape:
     // `installMirroredSessionFork` compares the live method against the pinned shape
     // before installing, so a synchronous double would leave the forwarder out and
@@ -409,12 +467,30 @@ export async function mirroredNamespaceFixture(
   let forkFailure: { code: string; message: string } | undefined
   let forkSeq = 0
   let subagentPromptFailure: Error | undefined
+  let failSelectModel: Error | undefined
+  let selectModelAnswer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined
   let subagentInterruptFailure: Error | undefined
+  let subagentSelectionFailure: Error | undefined
+  let subagentSelectionAnswer: ((request: Record<string, unknown>) => unknown) | undefined
+  let subagentSelectionGate: Promise<void> | undefined
+  const subagentSelections: MirroredNamespaceFixture['subagentSelections'] = []
   let messageFeedbackFailure: Error | undefined
   let sessionFeedbackFailure: Error | undefined
   let messageFeedbackAnswer: unknown
   let sessionFeedbackAnswer: unknown
+  const baseSelectModel = f.hosts.selectModel.bind(f.hosts)
   Object.assign(f.hosts as unknown as object, {
+    async selectModel(
+      hostId: string,
+      sessionId: string,
+      selection: { provider: string; model: string; reasoningEffort?: string },
+    ): Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }> {
+      // Reuse the base double's recording and failure hook, then layer this
+      // fixture's configurable normalized receipt on top.
+      if (failSelectModel !== undefined) throw failSelectModel
+      const base = await baseSelectModel(hostId, sessionId, selection)
+      return selectModelAnswer?.(selection) ?? base
+    },
     /**
      * Cut a child the way the owning host does, then publish it.
      *
@@ -523,6 +599,14 @@ export async function mirroredNamespaceFixture(
       if (subagentPromptFailure !== undefined) throw subagentPromptFailure
       return { messageId: `child-message-${String(calls.subagentPrompts.length)}` }
     },
+    async selectRemoteSubagentModel(hostId: string, sessionId: string, childId: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }> {
+      subagentSelections.push({ hostId, sessionId, childId, request, ...signal === undefined ? {} : { signal } })
+      if (subagentSelectionGate !== undefined) await subagentSelectionGate
+      if (subagentSelectionFailure !== undefined) throw subagentSelectionFailure
+      const answer = subagentSelectionAnswer?.(request)
+      if (answer !== undefined) return answer as { selected: { provider: string; model: string } }
+      return { selected: request as { provider: string; model: string; reasoningEffort?: string } }
+    },
     async interruptRemoteSubagent(hostId: string, sessionId: string, childId: string) {
       calls.subagentInterrupts.push({ hostId, sessionId, childId })
       if (subagentInterruptFailure !== undefined) throw subagentInterruptFailure
@@ -562,6 +646,7 @@ export async function mirroredNamespaceFixture(
     installMirroredTeamMode(f.ctx, f.service),
     installMirroredJobs(f.ctx, f.service),
     installMirroredSubagentControl(f.ctx, f.service),
+    installMirroredModelSelection(f.ctx, f.service),
     installMirroredMessageFeedback(f.ctx, f.service),
     installMirroredSessionFeedback(f.ctx, f.service),
     installMirroredToolResultStream(f.ctx, f.service),
@@ -575,6 +660,7 @@ export async function mirroredNamespaceFixture(
     childSessionId,
     goals,
     calls,
+    subagentSelections,
     services: {
       goals,
       teams,
@@ -596,6 +682,11 @@ export async function mirroredNamespaceFixture(
     setForkFailure(failure) { forkFailure = failure },
     setSubagentPromptFailure(error: Error | undefined) { subagentPromptFailure = error },
     setSubagentInterruptFailure(error: Error | undefined) { subagentInterruptFailure = error },
+    setSubagentSelectionFailure(error: Error | undefined) { subagentSelectionFailure = error },
+    setSubagentSelectionAnswer(answer: ((request: Record<string, unknown>) => unknown) | undefined) { subagentSelectionAnswer = answer },
+    gateSubagentSelection(gate: Promise<void> | undefined) { subagentSelectionGate = gate },
+    setFailSelectModel(error: Error | undefined) { failSelectModel = error },
+    setSelectModelAnswer(answer: ((selection: { provider: string; model: string; reasoningEffort?: string }) => { selected: { provider: string; model: string; reasoningEffort?: string } }) | undefined) { selectModelAnswer = answer },
     setMessageFeedbackFailure(error: Error | undefined) { messageFeedbackFailure = error },
     setSessionFeedbackFailure(error: Error | undefined) { sessionFeedbackFailure = error },
     setMessageFeedbackAnswer(answer: unknown) { messageFeedbackAnswer = answer },
@@ -632,10 +723,21 @@ export async function mirroredNamespaceFixture(
         'session.prompt', 'session.cancel', 'llm.catalog',
         ...enabled
           ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-            'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback']
+            'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback']
           : [],
       ])
     },
+    /** Façade calls on a materialized mirror: dedicated routes only. */
+    façade() {
+      const agents = f.liveAgents
+      const parentAgent = agents.get(localSessionId)
+      const childAgent = agents.get(childSessionId)
+      assert.ok(parentAgent !== undefined, 'parent façade must be registered')
+      assert.ok(childAgent !== undefined, 'child façade must be registered')
+      return { parentAgent, childAgent, genericCancelCalls, genericPromptCalls, genericSelectCalls }
+    },
+    /** The raw harness: for staged attachment bytes, live events, and prompts. */
+    hostCalls: f,
     async teardown() {
       for (const restore of restorers) restore()
       await f.service.dispose()

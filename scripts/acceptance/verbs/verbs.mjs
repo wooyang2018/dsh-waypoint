@@ -1,3 +1,4 @@
+
 /**
  * The step vocabulary a scenario is written in.
  *
@@ -716,6 +717,18 @@ export const CORE_VERBS = {
   },
 
   /**
+   * Reconcile a freshly registered isolated workspace into the mirror. This is
+   * scenario preparation, equivalent to the Settings refresh, never a browser
+   * input or stop action under test.
+   */
+  'workspace.reconcile': async context => {
+    const api = requireApi(context)
+    const result = await api.call('host/mirror/sync', { hostId: api.hostId })
+    exact(context.checks, `${context.step}.core.reconciled`, 'the real mirror pass synchronized this run workspace', isRecord(result) && typeof result.workspaces === 'number', JSON.stringify(result ?? null))
+    return result
+  },
+
+  /**
    * Ask the plugin which remote session a local Session follows.
    *
    * This is the lookup the dev-server click uses, so it answers the question a
@@ -1113,6 +1126,173 @@ export const CORE_VERBS = {
       'status' in answer && answer.status >= 200 && answer.status < 300,
     )
     return { status: 'status' in answer ? answer.status : 0, sessionId }
+  },
+
+  /**
+   * Stage a continuable real child on this run's isolated host, explicitly only
+   * as scenario preparation. Browser Send and Stop remain the behaviors verified.
+   */
+  'session.stage-continuable-child': async context => {
+    const api = requireApi(context)
+    // The freshly typed main conversation was claimed by its real materialized
+    // remote Session. Keep the browser's `session.awaitNew` id authoritative.
+    const parentId = String(context.scratch.remoteSessionId ?? context.scratch.newSessionId ?? context.args.parent ?? '')
+    const label = requireArg(context.args.label, 'args.label')
+    if (parentId === '') throw new Error('session.stage-continuable-child needs a browser-materialized parent')
+    const answer = await agentPost(context.destination, `sessions/${encodeURIComponent(parentId)}/subagents`, {
+      provider: 'spawn',
+      label,
+      name: String(context.args.name ?? 'wp-child'),
+      delivery: 'caller',
+      prompt: [{ type: 'text', text: String(context.args.prompt ?? 'A staged continuable child fixture.') }],
+    }, context.remoteHome)
+    const body = 'status' in answer && isRecord(answer.body) ? answer.body : undefined
+    const envelope = isRecord(body?.data) ? body.data : body
+    const childId = body?.ok === true && isRecord(envelope) && typeof envelope.childId === 'string' ? envelope.childId : ''
+    exact(context.checks, `${context.step}.core.staged`, 'the real host started a continuable child only for scenario preparation', childId !== '', childId || JSON.stringify(body?.error ?? body))
+    if (childId === '') throw new Error('the continuable child could not be staged on the isolated host')
+    context.scratch.remoteSessionId = parentId
+    context.scratch.childRemoteSessionId = childId
+    context.scratch.parentRemoteSessionId = parentId
+    // The child's initial prompt is a real turn. Let it settle before the
+    // browser opens the child, so the continuation under test is a new turn.
+    const deadline = Date.now() + 60_000
+    let childInitialEnded = false
+    while (Date.now() < deadline) {
+      const snapshot = await api.snapshot(childId, 80)
+      const events = Array.isArray(snapshot.events) ? snapshot.events : []
+      childInitialEnded = events.some(event => isRecord(event) && event.type === 'turn/end')
+      if (childInitialEnded) break
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+    exact(context.checks, `${context.step}.core.child-initial-ended`, 'the staged child initial turn settled before browser continuation', childInitialEnded, childInitialEnded ? 'turn/end observed' : 'no turn/end within 60000ms')
+    // The remote catalog can expose the child a moment after its first turn
+    // settles. Poll the real mirror projection until the native sidebar can
+    // discover it under the browser-materialized parent.
+    let childMirrored = false
+    const mirrorDeadline = Date.now() + 60_000
+    while (Date.now() < mirrorDeadline) {
+      await api.call('host/mirror/sync', { hostId: api.hostId })
+      const target = await api.mirrorFor(childId)
+      if (target?.remoteSessionId === childId) {
+        childMirrored = true
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+    exact(context.checks, `${context.step}.core.mirrored`, 'the real mirror projected the staged child under its parent', childMirrored, childMirrored ? childId : 'no local mirror within 60000ms')
+    // `mirrorFor` sees the durable record before the runtime has finished
+    // mounting. Give the real child mirror a moment to become openable by the
+    // native UI before the browser clicks its activity row.
+    if (childMirrored) await new Promise(resolve => setTimeout(resolve, 12_000))
+    // Staging prepares a real continuable child on the host. Browser Send and
+    // Stop are the behaviors under test, not this API call.
+    return { stagedOnly: true, parentId, childId, childMirrored, childInitialEnded }
+  },
+
+  /**
+   * Remember the remote Session id reported by the plugin after a real browser
+   * first turn materialized a blank mirror. This is a bookkeeping alias only;
+   * the browser, catalog and remote log are the sources of the identity.
+   */
+  'session.remote-parent': async context => {
+    const remoteId = typeof context.args.remoteId === 'string' && context.args.remoteId !== ''
+      ? context.args.remoteId
+      : String(context.scratch.newSessionId ?? '')
+    if (remoteId === '') throw new Error('session.remote-parent needs a browser-materialized newSessionId')
+    context.scratch.parentRemoteSessionId = remoteId
+    context.scratch.remoteSessionId = remoteId
+    return { parentId: remoteId }
+  },
+
+  /**
+   * Inspect the real remote durable Session logs for the browser-authored
+   * continuation marker and independent parent/child turn outcomes. These are
+   * remote protocol snapshots, not the local mirror projection.
+   */
+  'session.remote-proof': async context => {
+    const api = requireApi(context)
+    const parentId = String(context.scratch.parentRemoteSessionId ?? context.args.parent ?? context.scratch.remoteSessionId ?? '')
+    const childId = String(context.scratch.childRemoteSessionId ?? '')
+    /** @param {string} id */
+    const snapshotWithRetry = async id => {
+      const deadline = Date.now() + 20_000
+      let lastError
+      while (Date.now() < deadline) {
+        try {
+          return await api.snapshot(id, 160)
+        } catch (error) {
+          lastError = error
+          await new Promise(resolve => setTimeout(resolve, 500))
+        }
+      }
+      throw lastError
+    }
+    const parent = parentId === '' ? undefined : await snapshotWithRetry(parentId)
+    const child = childId === '' ? undefined : await snapshotWithRetry(childId)
+    /** @typedef {Record<string, any>} RawEvent */
+    /** @type {RawEvent[]} */
+    const events = Array.isArray(child?.events) ? child.events.filter(isRecord) : []
+    /** @type {RawEvent[]} */
+    const parentEvents = Array.isArray(parent?.events) ? parent.events.filter(isRecord) : []
+    /** @param {RawEvent} event @param {string} type */
+    const hasType = (event, type) => event.type === type
+    const typed = events.filter(event => hasType(event, 'turn/start') || hasType(event, 'turn/end') || hasType(event, 'user/message'))
+    const sentinel = String(context.args.sentinel ?? '')
+    /** @param {RawEvent} event */
+    const hasText = event => {
+      const content = event.data?.content
+      return typeof content === 'string'
+        ? content.includes(sentinel)
+        : Array.isArray(content) && content.some(block => isRecord(block) && block.type === 'text' && String(block.text ?? '').includes(sentinel))
+    }
+    /** @param {RawEvent[]} rows @param {string} type */
+    const count = (rows, type) => rows.filter(event => hasType(event, type)).length
+    /** @param {RawEvent[]} rows @param {string} type */
+    const kinds = (rows, type) => rows.filter(event => hasType(event, type)).map(event => event.data?.reason?.kind ?? event.data?.stopReason ?? null)
+    const picked = childId !== '' && events.some(event => hasType(event, 'user/message') && hasText(event))
+    const parentText = sentinel !== '' && parentEvents.some(event => hasType(event, 'user/message') && hasText(event))
+    if (childId !== '') exact(context.checks, `${context.step}.core.readable`, 'both real host logs answered a snapshot', parentId !== '' && parent !== undefined && child !== undefined, JSON.stringify({ parent: parentEvents.length, child: events.length }))
+    if (context.args.expectMarker === true && childId !== '') {
+      exact(context.checks, `${context.step}.core.received`, 'the real remote child durable log holds the marker from the browser message', picked, JSON.stringify({ child: events.length, parent: parentEvents.length }))
+      exact(context.checks, `${context.step}.core.parentUntouched`, 'the parent durable log holds neither this marker nor an extra completed turn', !parentText, JSON.stringify({ parent: parentEvents.length, parentEnds: count(parentEvents, 'turn/end') }))
+    }
+    return {
+      childId,
+      parentId,
+      childEvents: events.length,
+      childLastSeq: events.at(-1)?.seq ?? null,
+      childTurnStarts: count(typed, 'turn/start'),
+      childTurnEnds: count(typed, 'turn/end'),
+      childEndKinds: kinds(typed, 'turn/end').join(','),
+      markerReceivedByChild: picked,
+      markerReceivedByParent: parentText,
+      parentTurns: count(parentEvents, 'turn/end'),
+      parentLastSeq: parentEvents.at(-1)?.seq ?? null,
+      parentEndKinds: kinds(parentEvents, 'turn/end').join(','),
+      childTruncated: child?.truncated === true,
+    }
+  },
+  /** Wait for the origin:subagent Session the real parent's delegation just made. */
+  'session.await-subagent': async context => {
+    const api = requireApi(context)
+    const parentId = String(context.scratch.remoteSessionId ?? context.args.parent ?? '')
+    if (parentId === '') throw new Error('session.await-subagent needs a preceding session.create')
+    context.scratch.parentRemoteSessionId = parentId
+    /** @type {Record<string, unknown>[]} */
+    let children = []
+    const deadline = Date.now() + 90_000
+    while (Date.now() < deadline) {
+      children = (await api.sessions()).filter(row => String(row.sessionId ?? '') !== parentId
+        && row.origin === 'subagent' && row.parentSession === parentId)
+      if (children.length > 0) break
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+    const childId = children.length === 1 ? String(children[0]?.sessionId ?? '') : ''
+    exact(context.checks, `${context.step}.core.child`, 'the native parent delegation produced one subagent-origin child in the host catalog', childId !== '', JSON.stringify(children.map(row => ({ id: row.sessionId, parent: row.parentSession, origin: row.origin }))))
+    if (childId === '') throw new Error('the real parent produced no unambiguous child catalog row')
+    context.scratch.childRemoteSessionId = childId
+    return { childId, parentId, children: children.length }
   },
 
   /**

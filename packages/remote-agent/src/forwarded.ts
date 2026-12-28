@@ -17,6 +17,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { SelectedModelResult } from '@dsh-waypoint/protocol'
 import {
   type RemoteGoalBlockReason,
   type RemoteGoalRef,
@@ -200,6 +201,17 @@ export interface ForwardedSubagentControl {
     readonly clientTimeZone?: string
   }, signal?: AbortSignal): Promise<{ readonly messageId: string }>
   interruptByUser?(childSessionId: string): { readonly accepted: true } | Promise<{ readonly accepted: true }>
+  /**
+   * Record a user-authority model choice on this durable child. Returns the
+   * normalized selection after DSH's persistence barrier; a cold child is
+   * restored for maintenance and released by DSH itself.
+   */
+  selectModelByUser?(request: {
+    readonly childSessionId: string
+    readonly provider: string
+    readonly model: string
+    readonly reasoningEffort?: string
+  }, signal?: AbortSignal): Promise<SelectedModelResult>
 }
 
 /**
