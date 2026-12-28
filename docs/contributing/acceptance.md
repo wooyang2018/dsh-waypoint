@@ -448,7 +448,7 @@ SUBAGENT_START_E2E_MODEL=1 DEEPSEEK_API_KEY=… node --import tsx packages/local
 node --import tsx packages/local-plugin/test-e2e/subagent-pressure.e2e.ts <ssh-target>
 ```
 
-不需要真实模型密钥，脚本模型流只经本插件反向代理与临时请求计数。若该机 npm 默认镜像确实返回截断元数据，可仅对探针的一次插件安装尝试换测试 npm 源和独立缓存；变量 `WP_PRESSURE_NPM_SOURCE=public` 只经由测试自己的 SSH wrapper 替代本次编排里的 `npm` 调用，不写宿主用户的 npm 配置，不改变持久 DSH 的运行环境，也不会手装 DSH。安装仍由 `RemoteProvisioner` 走正常插件编排，不手装 DSH。成功输出包括满载专属拒绝 `RECEIPT_LIMIT_REACHED`、工具进程与 catalog 不增、释放使真实执行取消、重复释放墓碑不误伤别的运行句柄；结束时只清理该次探针的 PID、测试工具和执行根目录。
+不需要真实模型密钥，脚本模型流只经本插件反向代理与临时请求计数。若该机 npm 默认镜像确实返回截断元数据，可带 `WP_PRESSURE_NPM_SOURCE=public` 仅对探针的一次插件安装换测试 npm 源和独立缓存。这个开关只经由测试自己的 SSH wrapper 替代本次编排里的 `npm` 调用，不写宿主用户的 npm 配置，不改变持久 DSH 的运行环境，也不会手装 DSH。安装仍由 `RemoteProvisioner` 走正常插件编排，不手装 DSH。成功输出包括满载专属拒绝 `RECEIPT_LIMIT_REACHED`、工具进程与 catalog 不增、释放使真实执行取消、重复释放墓碑不误伤别的运行句柄；结束时只清理该次探针的 PID、测试工具和执行根目录。
 ### 跨边界的命令附件，端到端
 
 `packages/local-plugin/test-e2e/command-attachments.e2e.ts` 是「带附件的命令」的验收运行。这个仓库里每个单元测试都在边界的某一侧打桩，而有趣的失败恰好藏在那里，所以这个脚本把两边都装配成真的，并让字节过一跳真实的 loopback HTTP：已发布的 `CommandRuntime`、已发布的 `FileUploads` 暂存表与 `LocalAttachmentStore`、真实的 `installRemoteCatalog` adapter、真实的 `RemoteAgentClient`，以及真实的 `POST /commands/execute` handler。
