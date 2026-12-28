@@ -46,7 +46,7 @@ function doubledController(owns: (id: string, method: ForgePanelMethod) => boole
     owns,
     call: async (id: string, method: ForgePanelMethod, args: Readonly<Record<string, unknown>>, signal?: AbortSignal) => {
       forwarded.push({ id, method, args, signal })
-      return method === 'worktreeCleanup' ? null : undefined
+      return method === 'refresh' ? null : undefined
     },
     async *watch(id: string, method: ForgePanelMethod, args: Readonly<Record<string, unknown>>, signal: AbortSignal) {
       forwarded.push({ id, method, args, signal })
@@ -63,7 +63,7 @@ function invocation(spec: ForgePanelMethodSpec, first: unknown, signal: AbortSig
   // Distinct values also catch accidental coercion or the substitution of
   // defaults: JSON null, boolean false, an empty string, zero and structured data.
   const values: readonly unknown[] = [null, false, '', 0, { nested: [true, null] }, 'head', [], { value: 'x' }, undefined, null]
-  return [first, ...spec.fields.map((_, index) => values[index]), ...(spec.name === 'worktreeCleanup' ? [] : [signal])]
+  return [first, ...spec.fields.map((_, index) => values[index]), signal]
 }
 
 describe('native Forge gateway routing', () => {
@@ -93,7 +93,7 @@ describe('native Forge gateway routing', () => {
       for (const spec of FORGE_PANEL_METHODS) {
         const receiver = { id: 'local', invocation: { call: spec.name } }
         // Both the generated Session object and the native direct SessionId are accepted.
-        const first = spec.name === 'worktreeCleanup' || spec.name === 'refresh' || spec.name === 'revisit' || spec.name === 'reviewStage'
+        const first = spec.name === 'refresh' || spec.name === 'revisit' || spec.name === 'reviewStage'
           ? 'local-session'
           : { id: 'local-session' }
         const signal = new AbortController().signal
@@ -133,7 +133,7 @@ describe('native Forge gateway routing', () => {
         const method = doubled.controller[spec.name]!
         if (spec.mode === 'call') {
           const result = await method(...input)
-          assert.equal(result, spec.name === 'worktreeCleanup' ? null : undefined)
+          assert.equal(result, spec.name === 'refresh' ? null : undefined)
         } else {
           const frames: unknown[] = []
           for await (const frame of method(...input)) frames.push(frame)
@@ -143,8 +143,7 @@ describe('native Forge gateway routing', () => {
           id: 'mirror',
           method: spec.name,
           args: expected,
-          // Only worktreeCleanup's generated method has no cancellation.
-          signal: spec.name === 'worktreeCleanup' ? undefined : signal,
+          signal,
         })
       }
       assert.deepEqual(doubled.stockCalls, [])
@@ -160,19 +159,18 @@ describe('native Forge gateway routing', () => {
       // omitted by the generated invocation; this is not `fresh: undefined` JSON.
       await doubled.controller.changeRequestReview!({ id: 'mirror' }, null, false, signal)
       assert.deepEqual(doubled.forwarded.at(-1)?.args, { url: null, headSha: false })
-      // direct worktreeCleanup receives a native null revision, not a default.
-      assert.equal(await doubled.controller.worktreeCleanup!('mirror', null), null)
-      assert.deepEqual(doubled.forwarded.at(-1)?.args, { revision: null })
+      // A method with no remaining wire fields still forwards its trailing signal.
+      assert.equal(await doubled.controller.refresh!({ id: 'mirror' }, signal), null)
+      assert.deepEqual(doubled.forwarded.at(-1)?.args, {})
+      assert.equal(doubled.forwarded.at(-1)?.signal, signal)
     } finally { restore() }
   })
 
-  it('uses both Session id and method for ownership, so an archived receipt only reaches cleanup', async () => {
-    const doubled = doubledController((id, method) => id === 'mirror' || (id === 'archived' && method === 'worktreeCleanup'))
+  it('uses the Session id for ownership and keeps unmapped ids on the stock controller', async () => {
+    const doubled = doubledController(id => id === 'mirror')
     const restore = installRemoteForgeController({} as never, doubled.controller, doubled.panels as never)
     try {
       const signal = new AbortController().signal
-      assert.equal(await doubled.controller.worktreeCleanup!({ id: 'archived' }, 7), null)
-      assert.deepEqual(doubled.forwarded.at(-1), { id: 'archived', method: 'worktreeCleanup', args: { revision: 7 }, signal: undefined })
       const partial = { id: 'archived', own: true }
       const receiver = { id: 'gateway-call-view', invocation: { method: 'refresh' } }
       const result = await Reflect.apply(doubled.controller.refresh!, receiver, [partial, signal])
@@ -180,8 +178,8 @@ describe('native Forge gateway routing', () => {
       assert.equal(result.receiver, receiver)
       assert.equal(doubled.stockCalls.at(-1)?.receiver, receiver)
       // A string id with no mapping also stays stock.
-      await doubled.controller.worktreeCleanup!('unknown', null)
-      assert.equal(doubled.stockCalls.at(-1)?.method, 'worktreeCleanup')
+      await doubled.controller.refresh!('unknown', signal)
+      assert.equal(doubled.stockCalls.at(-1)?.method, 'refresh')
       assert.equal(doubled.stockCalls.at(-1)?.args.length, 2)
     } finally { restore() }
   })

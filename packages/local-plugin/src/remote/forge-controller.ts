@@ -75,15 +75,7 @@ export function installRemoteForgeController(
     }
     if (spec.mode === 'call') {
       replacements[name] = function (this: unknown, ...input: unknown[]): Promise<unknown> {
-        // worktreeCleanup is addressed directly by id, without a trailing signal.
-        if (name === 'worktreeCleanup') {
-          const localId = sessionIdOf(input[0])
-          if (localId === undefined || !panels.owns(localId, name)) {
-            return hasStock ? delegate(this, stock, input) : missingStock()
-          }
-          return panels.call(localId, name, trailing(input, spec))
-        }
-        // Every other call method ends with the generated cancellation signal.
+        // Every rc.1 call method ends with the generated cancellation signal.
         const signalIndex = input.length - 1
         const signal = input[signalIndex]
         const business = input.slice(0, signalIndex)

@@ -8,10 +8,10 @@
  * endpoints are reachable, and a method added to DSH without a table entry is
  * never forwarded.
  *
- * Wire argument names are those of the pinned rc5 generated host descriptors,
+ * Wire argument names are those of the pinned rc.1 generated host descriptors,
  * not always the TypeScript parameter names. All listed calls take the Session
- * as their `sessionId` wire field; only worktreeCleanup has no cancellation
- * parameter.
+ * as their `sessionId` wire field. The worktree lifecycle methods that earlier
+ * releases exposed here are absent from rc.1's generated face.
  *
  * @module @dsh-waypoint/protocol/forge
  */
@@ -39,7 +39,6 @@ export interface ForgePanelMethodSpec {
  * deliberately absent and stay on the local native implementation.
  */
 export const FORGE_PANEL_METHODS = [
-  { name: 'cancelWorktree', mode: 'call', fields: [] },
   { name: 'changeRequestChecks', mode: 'call', fields: ['url', 'headSha'] },
   { name: 'changeRequestCommits', mode: 'call', fields: ['url'] },
   { name: 'changeRequestDiff', mode: 'call', fields: ['url', 'commits'] },
@@ -48,7 +47,6 @@ export const FORGE_PANEL_METHODS = [
   { name: 'changeRequestText', mode: 'call', fields: ['url', 'commit', 'path'] },
   { name: 'changeRequestViewed', mode: 'call', fields: ['url', 'headSha', 'fresh'] },
   { name: 'changesLens', mode: 'stream', fields: ['request'] },
-  { name: 'continueInProject', mode: 'call', fields: [] },
   { name: 'diffBases', mode: 'call', fields: ['head', 'query'] },
   { name: 'dismiss', mode: 'call', fields: ['url'] },
   { name: 'follow', mode: 'stream', fields: [] },
@@ -60,21 +58,17 @@ export const FORGE_PANEL_METHODS = [
   { name: 'merge', mode: 'call', fields: ['url', 'method', 'headSha'] },
   { name: 'refresh', mode: 'call', fields: [] },
   { name: 'requestReviews', mode: 'call', fields: ['url', 'reviewers'] },
-  { name: 'requestWorktree', mode: 'call', fields: ['from', 'name'] },
+  { name: 'requestWorktree', mode: 'call', fields: [] },
   { name: 'rerunChecks', mode: 'call', fields: ['url', 'request'] },
   { name: 'restoreWorktree', mode: 'call', fields: [] },
-  { name: 'retryWorktree', mode: 'call', fields: ['fetch'] },
   { name: 'reviewStage', mode: 'call', fields: ['url'] },
   { name: 'reviewerCandidates', mode: 'call', fields: ['url', 'query'] },
   { name: 'revisit', mode: 'call', fields: [] },
   { name: 'setAutoMerge', mode: 'call', fields: ['url', 'request'] },
   { name: 'setFileViewed', mode: 'call', fields: ['url', 'request'] },
-  { name: 'stopCreation', mode: 'call', fields: [] },
   { name: 'submitReview', mode: 'call', fields: ['url', 'request'] },
   { name: 'track', mode: 'call', fields: ['url'] },
   { name: 'updateBranch', mode: 'call', fields: ['url', 'method', 'headSha'] },
-  { name: 'worktreeBases', mode: 'call', fields: ['query'] },
-  { name: 'worktreeCleanup', mode: 'call', fields: ['revision'] },
 ] as const satisfies readonly ForgePanelMethodSpec[]
 
 /** One allowed wire method name. */

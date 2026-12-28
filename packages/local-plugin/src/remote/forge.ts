@@ -40,11 +40,10 @@ export interface ForgeHostsLike {
   forgeAvailability(hostId: string): ForgeAvailability
 }
 
-/** The mirror's routing surface for Forge: active Sessions, drafts and archive receipts. */
+/** The mirror's routing surface for Forge: active Sessions and drafts. */
 export interface ForgeMirrorsLike {
   mirrorFor(localSessionId: string): { hostId: string; remoteSessionId: string } | undefined
   remoteSessionForForgePanel(localSessionId: string): Promise<string>
-  forgeArchiveReceipt(localSessionId: string): { hostId: string; remoteSessionId: string } | undefined
 }
 
 export type {
@@ -80,19 +79,17 @@ export class RemoteForgePanels {
 
   /**
    * Whether this call belongs to waypoint's routing. Every active mirror is
-   * owned; an archived receipt is owned only for `worktreeCleanup`. A disposed
-   * or unknown id keeps the stock controller, never a guessed host or checkout.
+   * owned. A disposed or unknown id keeps the stock controller, never a guessed
+   * host or checkout.
    */
-  owns(localSessionId: string, method: ForgePanelMethod): boolean {
+  owns(localSessionId: string, _method: ForgePanelMethod): boolean {
     return this.#mirrors.mirrorFor(localSessionId) !== undefined
-      || (method === 'worktreeCleanup' && this.#mirrors.forgeArchiveReceipt(localSessionId) !== undefined)
   }
 
   /** Prepare the target without touching the remote Session yet. */
   #target(localSessionId: string, method: ForgePanelMethod): { hostId: string; remoteSessionId: string } | undefined {
     const active = this.#mirrors.mirrorFor(localSessionId)
     if (active !== undefined && active.remoteSessionId !== '') return active
-    if (method === 'worktreeCleanup') return this.#mirrors.forgeArchiveReceipt(localSessionId)
     return active
   }
 
@@ -116,12 +113,6 @@ export class RemoteForgePanels {
     }
     if (this.#mirrors.mirrorFor(localSessionId) !== undefined && target.remoteSessionId !== '') {
       this.#assertCallable(target.hostId)
-      return target
-    }
-    if (method === 'worktreeCleanup' && this.#mirrors.mirrorFor(localSessionId) === undefined) {
-      // Archived Session: use only the ephemeral receipt from its live archive.
-      // Check the real connection; the receipt itself is never a worktree state.
-      this.#client(target.hostId)
       return target
     }
     // An active draft has no remote id. Check before the first call that can
