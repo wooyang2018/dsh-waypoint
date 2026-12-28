@@ -86,7 +86,7 @@
 
 **用户看到的行为**：装带原生 Forge UI 的 DSH 客户端，在连接了官方 Forge 套件的远端主机上打开镜像会话（或新建镜像草稿）的 Forge 面板：草稿页挂载原生面板后会物化出一个真实远端 Session；原生开关、分支名、进度卡、失败/重试/恢复入口与归档清理提示都由远端原生控制器驱动，工作树真实建在远端池内、归档按原生规则清除/保留，本地锚点不出现工作树或 Git 变异；没有 Forge 时只得到可操作失败，不退回本地工作树。
 
-**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 rc5 的原生 Forge UI 尚未完整验证**；`native3` 验收目标只被读取过版本，没有跑过任何 Forge/worktree 场景，也没有截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、以及安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、真实 `worktree_created` / 远端目录与分支、外部删除后的恢复、归档清理钩子与异步回执、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的 A1–F2 矩阵，必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
+**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 rc5 的原生 Forge UI 尚未完整验证**；`native3-mirror-acceptance` 等真机场景虽然已经在 `native3` 上运行并声明了 `forge.panel` 能力，但没有跑过任何观察 Forge 面板或 worktree 的场景，也没有相关截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、以及安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、真实 `worktree_created` / 远端目录与分支、外部删除后的恢复、归档清理钩子与异步回执、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的 A1–F2 矩阵，必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
 
 试过并失败的路径（或尚未试过的路径）：
 
@@ -94,7 +94,7 @@
 |---|---|
 | 用单测或替身原生网关宣称 Forge 面板与 worktree 可用 | 不是：只证明表内方法映射、失败重建、可用性门与协调器分类；原生网关权限与原生 UI 行为未由此证明 |
 | 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/bundles/ensure`，不观察官方套件选择或原生 Forge 面板 |
-| 直接跑真实主机会话 | 未做：`native3` 目标只读取过版本，没有运行任何场景或截图；rc5 真实 UI 的 Forge 面板仍待完整验证 |
+| 直接跑真实主机会话 | 已跑过其它真机场景（如 `native3-mirror-acceptance`、`subagent-continuation-ui`），但没有任何场景打开原生 Forge 面板或观察远端 worktree；rc5 真实 UI 的 Forge 面板仍待完整验证 |
 
 **验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生开关创建/失败/停止/重试/撤回、模型工具 `worktree_enter` / `worktree_exit`、目录删除后的原生恢复、归档清理的清除/保留/失败与影子删除后的回执，以及本地非镜像会话回归。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
 

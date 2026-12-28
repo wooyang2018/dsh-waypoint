@@ -156,6 +156,7 @@ pnpm verify     # build + test
 | `check-doc-symbols.mjs` | 文档**与源码注释**里 `` `#member` `` 形式的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法；两处共用同一份成员集合） |
 | `check-rendered-shell.mjs` | 渲染出的 bash 过不了 `bash -n` 时失败，shellcheck 有发现时也失败；挂在 `pnpm test` 的 `check-rendered-shell.test.mjs` 后面，另由 CI 的 `Rendered shell (shellcheck)` 步骤直接运行（规则见[渲染出来的 shell 怎么被校验](#渲染出来的-shell-怎么被校验)） |
 | `check-type-assertions.mjs` | 生产代码里出现类型断言时失败（写死的类型谎话绕过了检查，`as const` 这类白名单除外） |
+| `check-forge-surface.mjs` | 官方 Forge 包生成的 host descriptor 与协议 `FORGE_PANEL_METHODS` 的允许清单双向不一致时失败（缺包、缺 manifest 或生成制品也是失败，不算跳过） |
 | `protocol-surface.mjs` | 重算 `docs/internals/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
 `release/`——制品：
@@ -188,7 +189,7 @@ pnpm verify     # build + test
 | `scripts/test/keep-alive.mjs` | 每个包的 `test` 脚本都会 import 的预载，好让产品故意 `unref` 的定时器仍然触发 |
 | `scripts/test/extract-dsh-modules.mjs` | 从 `app.asar`（或普通 `node_modules`）里把 DSH 模块闭包抽出来给验收脚本用 |
 
-`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs/verbs.mjs`、`verbs/ui-verbs.mjs`、`verbs/forward-verbs.mjs`、`verbs/fault-verbs.mjs`、`verbs/model-fixture-verbs.mjs` 是 verb 注册表（共用的 `requireApi`、轮询与远端路径助手在 `verbs/verb-context.mjs`），`session-events.mjs` 读快照事件计数，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`build.mjs` 让每次运行先构建打包并冻结一份制品快照，`package-contract.mjs` 检查归档的打包契约与其新鲜度，`remote-cleanup.mjs` 在结束时回收自己部署的一次性远端 home，`scenarios.lock.mjs` 计算并核对场景哈希，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
+`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs/verbs.mjs`、`verbs/ui-verbs.mjs`、`verbs/forward-verbs.mjs`、`verbs/fault-verbs.mjs`、`verbs/model-fixture-verbs.mjs`、`verbs/local-model-verbs.mjs` 是 verb 注册表（共用的 `requireApi`、轮询与远端路径助手在 `verbs/verb-context.mjs`），`local-scripted-model.mjs` 是进程内的脚本化模型端点，`session-events.mjs` 读快照事件计数，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`build.mjs` 让每次运行先构建打包并冻结一份制品快照，`package-contract.mjs` 检查归档的打包契约与其新鲜度，`remote-cleanup.mjs` 在结束时回收自己部署的一次性远端 home，`scenarios.lock.mjs` 计算并核对场景哈希，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
 
 `pnpm test:scripts` 跑 `node --import tsx --test "scripts/**/*.test.mjs" "scripts/**/*.test.ts"`。引号是必须的：让 shell 看见星号在 POSIX 上可行，在 `cmd.exe` 下不行——它会把星号原样传过去，所以由 Node 自己展开。
 

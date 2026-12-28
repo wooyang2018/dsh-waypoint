@@ -266,16 +266,16 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 ### 拦截点在哪一层
 
-侧栏归档动作解析到 Host 的 `workspaceRegistry.archiveSession`，所以 `installRemoteSessionArchive`（`packages/local-plugin/src/remote/archive.ts`）只替换活服务实例上的 `archiveSession` 方法；浏览器侧适配器看不到这次解析。`unarchiveSession` 不替换，影子从不进入本地归档集合。`REQUIRED_WORKSPACE_REGISTRY_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）只要求 `archiveSession`；`checkArchiveContract(registry).active` 为假时整组不安装并记录 warning，避免静默失效的替换（`packages/local-plugin/src/index.ts`）。
+侧栏归档动作解析到 Host 的 `workspaceRegistry.archiveSession`，所以 `installRemoteSessionArchive`（`packages/local-plugin/src/remote/archive.ts`）只替换活服务实例上的 `archiveSession` 方法；浏览器侧适配器看不到这次解析。`unarchiveSession` 不替换，影子从不进入本地归档集合。`REQUIRED_WORKSPACE_REGISTRY_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）只要求 `archiveSession`；`checkArchiveContract(registry).active` 为假时整组不安装并记录 warning，避免静默失效的替换（由 `surface-executor.ts` 按 `surface-manifest.ts` 的 `host/archive` 行调用）。
 
 安装路径有两类，区别在谁负责契约检查：
 
 | 路径 | 谁检查 | 用在哪 |
 |---|---|---|
-| `installChecked`（`packages/local-plugin/src/index.ts`） | 统一 `checkPatchContract` 与可选 `checkStockShape`，报告 `active` 或 `bypassed` 路由状态 | 文件、子进程、沙箱、终端、工作目录这些“整组存在才装”的服务 |
+| `installSurfaceExecutor`（`packages/local-plugin/src/remote/surface-executor.ts`）按 `surface-manifest.ts` 的可执行行 | 统一 `checkPatchContract` 与可选 `checkStockShape`（规格声明了 `methods`/`signatures` 的行），把路由状态记成 `active` 或 `bypassed` | 文件、子进程、沙箱、终端、工作目录这些“整组存在才装”的服务 |
 | 适配器自己检查 | 各 `install*` 开头调用 `checkXContract`，不通过返回空 restorer | 归档、重命名、模型选择、审批策略等单方法替换 |
 
-两类都“不通过就不装”；`installChecked` 的失败另以 `bypassed` 上报给路由诊断，`operations.md` 的故障排查先查服务是否 `bypassed`。
+两类都“不通过就不装”；`installSurfaceExecutor` 的失败另以 `bypassed` 上报给路由诊断，`operations.md` 的故障排查先查服务是否 `bypassed`。
 
 ### 归档：远端先，成功后删除影子
 
