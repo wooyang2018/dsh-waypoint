@@ -53,9 +53,9 @@ import {
   installMirroredAgentPreset,
   installMirroredSessionReferences,
   installMirroredUserQuestionAnswer,
-  installUnclassifiedRefusals,
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
+import { installSurfaceEnforcement } from './remote/surface-enforcement.ts'
 import { RemoteHostsService, type AdapterRoutingState } from './service.ts'
 import { installRemoteToolGuards, registerRemoteTools } from './tools.ts'
 
@@ -468,13 +468,14 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     reportUnclassifiedNamespaces(ctx)
     return () => {}
   }, 'dsh-waypoint: mirrored namespace classification')
-  // The other half of that classification, and the one that changes a default rather
-  // than reporting it: an operation on a namespace this plugin adapts, which no
-  // adapter took, used to fall through to the stock local implementation — a write
-  // the host never sees, driving local behaviour in the meantime. It is refused
-  // now. Installed after every adapter above, so "unclaimed" means genuinely
-  // unclaimed rather than not-yet-patched.
-  ctx.effect(() => installUnclassifiedRefusals(ctx), 'dsh-waypoint: unclassified refusal')
+  // Descriptor-driven fail-closed guard for mirrored-Session Remote surfaces
+  // with no live adapter. It follows real Cordis service keys and implementation
+  // names, rescans on late/replaced descriptors and services, and never overrides
+  // an adapter's explicit claim or a proven-local Session.
+  ctx.effect(
+    () => installSurfaceEnforcement(ctx, mirrors),
+    'dsh-waypoint: mirrored surface enforcement',
+  )
 
   // Archiving a mirrored Session must reach its remote Session. The interposer
   // replaces the Host registry's own methods, because the sidebar's archive and

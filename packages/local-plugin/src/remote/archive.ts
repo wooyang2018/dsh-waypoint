@@ -27,7 +27,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { LocalError } from '../errors.ts'
 import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { checkPatchContract, checkReplacementShape, checkStockShape, REQUIRED_WORKSPACE_REGISTRY_METHODS, WORKSPACE_REGISTRY_METHOD_SIGNATURES, type PatchContractReport, type ReplacementShapeMismatch } from './patch-contract.ts'
-import { checkReplacementSurface } from './install.ts'
+import { checkReplacementSurface, replaceMethods } from './install.ts'
 
 interface ArchiveOptions {
   readonly stopActivity?: boolean
@@ -132,13 +132,5 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
     { allowAsyncOverSync: ['archiveSession'] },
   ).active) return () => {}
 
-  registry.archiveSession = replacementArchive
-
-  let restored = false
-  return () => {
-    if (restored) return
-    restored = true
-    const target = registry as unknown as Record<string, unknown>
-    if (target.archiveSession === replacementArchive) target.archiveSession = originalArchive
-  }
+  return replaceMethods(registry as unknown as object, { archiveSession: replacementArchive })
 }

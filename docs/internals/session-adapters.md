@@ -41,11 +41,11 @@
 
 - **读是对的**，因为事实是通过重放的事件日志到达的——todos、权限预设、计划模式、agent 预设、模型选择、`goals.get`；
 - **读是错的或空的**，因为那个事实只存在于远端进程里——作业名册、Team 状态、Schedule；
-- **写本地成功却永远到不了远端**——这是数据丢失陷阱，因为本地状态不只是"以后会丢"，它**现在就是错的**，而且会驱动行为：目标变更、Team 模式、子代理控制、消息反馈。现已适配的路径会转发给拥有该会话的宿主机，或在不能安全执行时具名拒绝；未分类或适配器失效的镜像操作仍回落到原装实现，这正是下面分类与拦截存在的原因。
+- **写本地成功却永远到不了远端**——这是数据丢失陷阱，因为本地状态不只是"以后会丢"，它**现在就是错的**，而且会驱动行为：目标变更、Team 模式、子代理控制、消息反馈。现已适配的路径会转发给拥有该会话的宿主机，或在不能安全执行时具名拒绝；`installSurfaceEnforcement` 对策略为 `forward`/`refuse` 或寻址可证的操作提供镜像侧的 fail-closed 兜底，所以适配器缺失或失效时同样具名拒绝而不是回落原装。本地会话仍原样委托。
 
 第三条是这一整套分类存在的理由。它特别难发现，因为没有错误、没有警告、也没有"待同步"标记——一次成功的本地写入，UI 立刻反映，用户以为事情做完了。它在几天后某次重建时才消失。
 
-`packages/local-plugin/src/remote/namespace-policy.ts` 把这套分类**写成数据**：每个 Remote 命名空间一条，外加每个与其命名空间默认策略不同的操作一条。`packages/local-plugin/src/remote/namespaces.ts` 是执行侧。**没有列出的操作保持原装行为**，除非它属于已适配命名空间下未分类的 Agent 寻址操作——那些会被 `installUnclassifiedRefusals` 具名拒绝；全新命名空间仍只会被启动告警点名，这正是"新命名空间是一次遗漏而不是一次决定"的原因。
+`packages/local-plugin/src/remote/namespace-policy.ts` 把这套分类**写成数据**：每个 Remote 命名空间一条，外加每个与其命名空间默认策略不同的操作一条。各 `remote/` 适配器是已分类路由的执行侧；`packages/local-plugin/src/remote/surface-enforcement.ts` 的 `installSurfaceEnforcement` 是未接管与失效态的兜底。它读取活着的 Typert 描述符的 `service`、`implementation` 与参数元数据：对 `forward`/`refuse` 端点和可证明寻址的未分类操作，只在目标会话属于镜像或无法排除镜像时 fail-closed；已证明的本地目标照常走原方法，`delegate` 与 `local-view` 不拦截。`replaceMethods` 为识别适配器认领维护认领记录，适配器正常接管时 guard 透明，适配器失效或卸载后 guard 重新生效；服务和描述符晚到、替换或卸载时按 Cordis 通知与 Typert 订阅重扫。全新命名空间仍由启动告警点名，而未分类的 Agent/会话寻址操作即使策略表未登记也会在该命名空间仍安全可判定的镜像调用上具名拒绝。
 
 策略词只有四个（`MirroredPolicy`，`packages/local-plugin/src/remote/namespace-policy.ts`）：
 
@@ -61,13 +61,15 @@
 - **拒绝是一个具名错误。** 每一次拒绝都是一个 `LocalError`，码为 `mirror/unsupported`、`retryable: false`、并带自己那个来自 `messages.ts` 的 `ui` 键，所以文案点名了操作、也说清了该去哪里做。用户无法据此行动的拒绝，并不比它替换掉的那次静默写入更好。DSH 的 gateway 只把一个错误的 `message` 带过 Remote 边界，所以今天可见的拒绝文字就是那条 message；`ui` 键是客户端格式化器用来本地化的东西。
 - **缺少能力的 agent 与断连宿主机以同样的方式失败。** 两者都意味着远端状态无法到达，所以两者都**拒绝**：写操作说它哪儿也没发生（`mirror/unsupported` 带既有的"重装 agent"键），读操作报告失败而不是答一个空列表。回退到原装本地实现正是这套分类要消除的分歧——一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
 
-### 运行时的两行告警
+### 运行时的告警与强制兜底
 
-分类的运行期那一半是一条 warn：`reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts`）读本机活着的 `typert` 注册表，保留接收者是 Agent 的描述符，并点名任何表里没见过的命名空间——于是一个后续版本里出现的、以 Agent 为接收者的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/namespace-policy.ts`）点名的是一**个操作**，它出现在表确实覆盖的命名空间里——同一层遗漏的下一层。
+分类的运行期告警由 `reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts`）负责：它读本机活着的 `typert` 注册表，保留接收者是 Agent 的描述符，并点名任何表里没见过的命名空间——于是一个后续版本里出现的、以 Agent 为接收者的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/namespace-policy.ts`）点名的是一**个操作**，它出现在表确实覆盖的命名空间里——同一层遗漏的下一层。
+
+强制兜底由 `installSurfaceEnforcement`（`packages/local-plugin/src/remote/surface-enforcement.ts`）执行，安装于 `packages/local-plugin/src/index.ts` 的 `apply()`。它不猜服务键：`job` 解析到 `jobController`、`session` 解析到 `sessionController`、`toolResults` 解析到 `sessionToolResults`，`implementation` 别名优先于线上 `method`。它从描述符参数（lookup、参数名、JSON Schema 的身份字段）与调用实参提取目标，再问镜像注册表；`mirrors.mirrorFor` 未命中的本地目标以及已由适配器认领的槽位都透明委托。对 `forward` 失效调用与未分类端点使用 `mirror/unsupported` 具名失败（未分类带 `error.mirrorUnclassifiedOperation`）；声明拒绝走 `MIRRORED_REFUSALS`/`mirrorRefusal`；空流端点在镜像目标上返回结束的迭代器而不是抛错。描述符订阅及 `internal/service` 事件触发补扫；`replaceMethods` 的认领通知让 guard 只在没有适配器接管且槽位仍由 guard 持有时判定。
 
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册与 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
-测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前由导出常量重新计数是：`MIRRORED_NAMESPACE_POLICY` 14 条、`MIRRORED_METHOD_POLICY` 25 条，合并后声明 22 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）；测试不钉住这些数字。
+测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败；条目数由导出的策略表本身决定，不在这里写死。
 
 `agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'forward'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 转发给宿主」。
 
@@ -90,7 +92,9 @@
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机；它只替换 `workspaceRegistry.archiveSession` 一个方法，远端归档成功后由镜像服务删除本地影子（不写 DSH 本地归档集合）。只向同时广告 `session.archive` 与 `session.unarchive` 的主机转发，缺任一能力时拒绝（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/unarchiveSession` | 不替换、不转发 | 影子从不进入 DSH 的本地归档集合，所以没有本地取消归档；取消归档只在远端 DSH UI 发生，下一次同步从远端快照新建影子（[sessions.md](sessions.md#8-归档重命名与-fork)） |
-| `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，它安装的替换最终调到 `service.ts` 的 `#forwardSelection`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
+| `session`（除下列显式条目） | delegate | 镜像自己的提示与取消传输由 façade 承担。三个写/状态成员在策略表中显式标为 `forward`：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` 由 `installMirroredModelSelection`（`packages/local-plugin/src/remote/namespaces.ts`）转发，最终调到 `service.ts` 的 `#forwardSelection`；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管并转发到宿主机（队列是远端 Agent 的收件箱，条目 id 也是远端铸的）。正常时由这些适配器处理，缺失或失效时由 `installSurfaceEnforcement` 对镜像拒绝。 |
+| `session/rename`、`session/selectModel`、`session/updateQueue` | forward | 写属于远端日志/收件箱的三个成员；适配器认领时透明，适配器缺失或失效时 `installSurfaceEnforcement` 返回 `mirror/unsupported`，不会落到本地写。 |
+| `workspace/rename` | forward | `packages/local-plugin/src/remote/workspace-rename.ts` 发给拥有该工作区的主机；失效时由 `installSurfaceEnforcement` 对镜像拒绝，本地工作区仍走原装。 |
 | 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`forgePanel` 不在这张命名空间分类表里，而是由 `packages/local-plugin/src/remote/forge-controller.ts` 按协议方法表 `FORGE_PANEL_METHODS` 逐方法接管：**Session 作用域**的原生方法对镜像交给 `RemoteForgePanels` → 远端 agent `NativeForgeBridge` → 远端原生 `forgePanel`，非镜像原样交回原方法并保留调用时 `this`，全局或 URL 寻址方法不在表里、保留本地原生实现；镜像草稿的首次 Forge 调用先经 `remoteSessionForForgePanel` 走 `materializeBlank` 单飞；原生拒绝保持 `forgePanel/*` 原码与 `message`/`details`，只有 waypoint 自身故障（未连接、能力缺失、ensure 未就绪、传输失败、物化失败）是 `waypoint/forge-unavailable`，不冒充原生码。原生套件的启用/重启由连接期 `ForgeEnableCoordinator` 按主机 `autoProvision` 协调，不新增命名空间策略或配置键；本地 `ctx.worktrees` 上的拒绝只是误路由安全网（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)、[protocol.md](protocol.md)）；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像**转发**给宿主（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset` → `forwardPreset`），**草稿**仍走原装实现。它经历过两个错答案：先是 `delegate`，会让原装方法往远端拥有的日志里写一条 `agent-preset/selected`；再是「一律拒绝」，理由是「DSH 自己的注册表按本进程的看法判 `agent-preset/locked`，而镜像『是否已开始』是远端日志的重放，两者可能不一致」——那个陷阱是真的，但正确解法不是守得更严，而是不猜：把判断交给宿主，它的拒绝原样回到界面；`dynamicCordisRunner`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`sessionReferenceResolver` 整体 `delegate` 的同时，`remoteExportCandidates` 由 `packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredSessionReferences` 在实例上改写，把镜像的候选读取转发给拥有该会话的宿主（能力 `session.references`），本地会话照旧走原装实现 |
 
 ### `selectModel` 为什么必须转发
