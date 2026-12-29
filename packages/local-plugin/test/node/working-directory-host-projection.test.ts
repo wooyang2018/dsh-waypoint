@@ -21,6 +21,7 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { Session, SessionStore } from '@deepseek-ai/dsh-session-store'
 import { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MIRRORED_PROJECTION_POLICY } from '../../src/remote/surface-manifest.ts'
 
 describe('real rc.1 workingDirectoryHost projection', () => {
@@ -35,7 +36,7 @@ describe('real rc.1 workingDirectoryHost projection', () => {
       await register(SessionStore)
       await register(LocalFileSystem, {})
       await register(WorkingDirectoryService, { defaultDirectory: tmp })
-      const created = await ctx.sessionData.create('session-wdhost-probe', { cwd: tmp, createdAt: Date.now() })
+      const created = await ctx.sessionData.create('session-wdhost-probe' as SessionId, { cwd: tmp, createdAt: Date.now() })
       const session = Session.fromData(created, { mode: 'create' })
       const detach = ctx.sessions.enter(session)
       ctx.sessions.announce(session)

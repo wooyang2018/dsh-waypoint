@@ -268,6 +268,8 @@ export const PROTOCOL_ERROR_CODES = [
   'timeline/forbidden',
   /** No native Forge panel or worktree bridge is available on the remote DSH Host. */
   'forge/unavailable',
+  /** No native worktree UI controller or gateway bridge is available on the remote DSH Host. */
+  'worktree/unavailable',
   'internal',
 ] as const
 
@@ -345,6 +347,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'schedule/target-archived':
       return 409
     case 'forge/unavailable':
+    case 'worktree/unavailable':
       return 503
     case 'agent/not-ready':
     case 'web/launch-url-unavailable':

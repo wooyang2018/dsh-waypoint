@@ -177,6 +177,7 @@ import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { NativeTerminalBridge, resolveLoginShell } from './terminal.ts'
 import { NativeForgeBridge } from './forge.ts'
+import { NativeWorktreeUiBridge } from './worktree.ts'
 import { ManagedBundleEnsurer, forgeReadiness, timelineReadiness } from './bundles.ts'
 import { RemoteCatalogService } from './catalog.ts'
 import { sessionReferenceCandidates } from './session-references.ts'
@@ -391,6 +392,8 @@ export class RemoteAgentService {
   readonly terminals: NativeTerminalBridge
   /** Proxy of this Host's native Forge panel; worktree state stays native. */
   readonly forge: NativeForgeBridge
+  /** Proxy of this Host's native worktree UI controller (rc.1 `worktreeUi`). */
+  readonly worktreeUi: NativeWorktreeUiBridge
   /** Reconciles managed official optional bundles through the native manager. */
   readonly bundles: ManagedBundleEnsurer
   /**
@@ -460,6 +463,7 @@ export class RemoteAgentService {
     })
     this.terminals = new NativeTerminalBridge(ctx, sessionId => resolveLiveAgent(ctx, sessionId))
     this.forge = new NativeForgeBridge(ctx)
+    this.worktreeUi = new NativeWorktreeUiBridge(ctx)
     this.bundles = new ManagedBundleEnsurer(ctx, config, {
       forge: () => this.forge.available() && forgeReadiness(ctx),
       timeline: () => timelineReadiness(ctx),
@@ -654,6 +658,8 @@ export class RemoteAgentService {
         // The native panel, gateway and owner peer must all exist in this
         // process. Whether a worktree is editable remains the panel's answer.
         ...this.forge.available() ? ['forge.panel' as const] : [],
+        // The rc.1 worktree UI controller, gateway and owner peer must all exist.
+        ...this.worktreeUi.available() ? ['session.worktree' as const] : [],
         // Understanding the generic managed-bundle ensure route is a protocol
         // capability; whether the native plugin manager is present is answered by
         // that route's own manager-unavailable result.

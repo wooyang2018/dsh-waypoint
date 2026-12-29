@@ -1453,6 +1453,15 @@ export class RemoteMirrorService {
   #refuseRebuild = false
   /** Catalog cache invalidator installed by the plugin's catalog adapters. */
   #catalogInvalidate: ((sessionId?: string, hostId?: string) => void) | undefined
+  /**
+   * Archive receipts for the worktree UI adapter.
+   *
+   * rc.1's native worktree UI asks `worktreeUi.worktreeCleanup(sessionId, revision)`
+   * after a Session archive, when the mirror shadow is already gone. Only the
+   * remote archive path records an entry; it is routing state, not a worktree or
+   * archive registry, and lives only until the adapter or host connection ends.
+   */
+  #worktreeUiArchiveReceipts = new Map<string, { readonly hostId: string; readonly remoteSessionId: string }>()
 
 
   constructor(
@@ -4036,6 +4045,45 @@ export class RemoteMirrorService {
     const created = this.catalogAddressFor(localSessionId)?.remoteSessionId
     if (created === undefined) throw new Error('the remote Session could not be created')
     return created
+  }
+
+  /**
+   * The remote Session id behind a mirror, creating a draft through the same
+   * single-flight as its first prompt, for a worktree UI call.
+   *
+   * rc.1's native worktree toggle only appears once `worktreeUi/follow` reports
+   * the Session editable, and a draft has no remote Session id until the first
+   * prompt or a Forge/worktree call materializes it. Sharing this entry with
+   * {@link remoteSessionForForgePanel} keeps one single-flight and one remote
+   * Session.
+   */
+  async remoteSessionForWorktreeUi(localSessionId: string): Promise<string> {
+    return await this.remoteSessionForForgePanel(localSessionId)
+  }
+
+  /**
+   * The host and remote Session behind an archived mirror for a `worktreeCleanup`
+   * query, or undefined when the id is not a mirrored Session.
+   *
+   * The native controller asks cleanup after the shadow is deleted, so the id no
+   * longer has a runtime or row; the receipt recorded when the remote archive
+   * succeeded is the only routing state that can still answer honestly.
+   */
+  worktreeCleanupTarget(localSessionId: string): { readonly hostId: string; readonly remoteSessionId: string } | undefined {
+    const active = this.mirrorFor(localSessionId)
+    if (active !== undefined) return active
+    return this.#worktreeUiArchiveReceipts.get(localSessionId)
+  }
+
+  /** Forget worktree archive receipts when their host disconnects (all hosts when omitted). */
+  forgetWorktreeArchiveReceipts(hostId?: string): void {
+    if (hostId === undefined) {
+      this.#worktreeUiArchiveReceipts.clear()
+      return
+    }
+    for (const [localId, receipt] of this.#worktreeUiArchiveReceipts) {
+      if (receipt.hostId === hostId) this.#worktreeUiArchiveReceipts.delete(localId)
+    }
   }
 
   /** Archive a remote Session that only an abandoned draft ever created. */
@@ -6756,6 +6804,9 @@ export class RemoteMirrorService {
     }
     // Remote archive succeeded. The shadow is a projection, not a second
     // archive state: delete it rather than hiding it in DSH's local archive set.
+    if (drafting === undefined) {
+      this.#worktreeUiArchiveReceipts.set(localSessionId, { hostId: target.hostId, remoteSessionId: target.remoteSessionId })
+    }
     await this.#deleteShadow(localSessionId)
     return { kind: 'archived', remoteSessionId: target.remoteSessionId }
   }
@@ -6836,6 +6887,9 @@ export class RemoteMirrorService {
     await this.#hosts.archiveSession(hostId, remoteSessionId)
     const localSessionId = this.localSessionId(hostId, remoteSessionId)
     if (localSessionId === undefined) return { archived: true, shadow: 'none' }
+    // The native worktree UI asks cleanup after a real remote archive, when the
+    // shadow is gone; record the route before deleting it.
+    this.#worktreeUiArchiveReceipts.set(localSessionId, { hostId, remoteSessionId })
     try {
       await this.#deleteShadow(localSessionId)
       return { archived: true, shadow: 'deleted' }

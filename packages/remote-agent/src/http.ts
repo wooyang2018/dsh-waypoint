@@ -88,6 +88,8 @@ import { parseBearer, tokensEqual } from './auth.ts'
 import { entry, type RouteHandlers } from './handler-table.ts'
 import { asForgePanelRequest, type NativeForgeBridge } from './forge.ts'
 import type { ForgePanelRequest } from '@dsh-waypoint/protocol'
+import { asWorktreeUiRequest, type NativeWorktreeUiBridge } from './worktree.ts'
+import type { WorktreeUiRequest } from '@dsh-waypoint/protocol'
 import type { ManagedBundleEnsureRequest } from '@dsh-waypoint/protocol'
 import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
@@ -414,6 +416,18 @@ const AGENT_HANDLERS = {
     POST: async (route, body, { ctx, req, res, service }) => {
       const request = asForgePanelRequest(body, 'stream')
       await streamForgePanel(ctx, service, req, res, route.sessionId, request)
+    },
+  }),
+  'worktree-ui-call': entry('worktree-ui-call', {
+    POST: async (route, body, { req, res, service }) => {
+      const request = asWorktreeUiRequest(body, 'call')
+      sendJson(res, await service.worktreeUi.call(route.sessionId, request, watchCancellation(req, res)))
+    },
+  }),
+  'worktree-ui-watch': entry('worktree-ui-watch', {
+    POST: async (route, body, { ctx, req, res, service }) => {
+      const request = asWorktreeUiRequest(body, 'stream')
+      await streamWorktreeUi(ctx, service, req, res, route.sessionId, request)
     },
   }),
   'terminal-read-screen': entry('terminal-read-screen', {
@@ -1571,6 +1585,82 @@ function sendNativeForgeRefusal(res: ServerResponse, error: { code: string, mess
     ok: false,
     error: { code: error.code, message: error.message, ...error.details === undefined ? {} : { details: error.details } },
   }))
+}
+
+/**
+ * Stream one native `worktreeUi` watch.
+ *
+ * The bridge pulls the first native frame before anything is written. A native
+ * refusal or unavailable service therefore answers with a JSON failure envelope,
+ * which the protocol client raises as the same native code the local adapter
+ * rebuilds for the browser. Only after that first frame is accepted does the
+ * response become SSE `event: frame` with comment heartbeats; a later native
+ * error or end closes the stream. Closing the request aborts only this native
+ * watch, never a worktree request or creation.
+ */
+async function streamWorktreeUi(
+  ctx: Context,
+  service: RemoteAgentService,
+  req: IncomingMessage,
+  res: ServerResponse,
+  sessionId: string,
+  request: WorktreeUiRequest,
+): Promise<void> {
+  const controller = new AbortController()
+  const onClose = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  req.on('aborted', onClose)
+  res.on('close', onClose)
+  let opened: Awaited<ReturnType<NativeWorktreeUiBridge['watch']>>
+  try {
+    opened = await service.worktreeUi.watch(sessionId, request, controller.signal)
+  } catch (error) {
+    const gone = controller.signal.aborted && !res.writableEnded
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    if (gone) return
+    if (error instanceof RemoteProtocolError) throw error
+    ctx.logger.warn('dsh-waypoint-agent: worktreeUi/%s watch could not open: %s', request.method, String(error))
+    throw new RemoteProtocolError({
+      code: 'worktree/unavailable',
+      message: `native worktreeUi/${request.method} watch could not open`,
+      cause: error,
+    })
+  }
+  const goneBeforeHeaders = controller.signal.aborted && !res.writableEnded
+  if (opened.kind === 'refused') {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    if (!goneBeforeHeaders) sendNativeForgeRefusal(res, opened.error)
+    return
+  }
+  if (goneBeforeHeaders) {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+    void opened.frames[Symbol.asyncIterator]().return?.(undefined).catch(() => undefined)
+    return
+  }
+  const sse = openSseStream(res, { cache: 'no-store', intervalMs: service.config.heartbeatMs })
+  try {
+    for await (const frame of opened.frames) {
+      if (controller.signal.aborted || res.writableEnded) break
+      sse.write('frame', frame)
+    }
+    sse.close()
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      ctx.logger.warn('dsh-waypoint-agent: worktreeUi/%s %s stream failed: %s', request.method, sessionId, String(error))
+    }
+    sse.close()
+  } finally {
+    req.off('aborted', onClose)
+    res.off('close', onClose)
+    controller.abort()
+  }
 }
 
 /**

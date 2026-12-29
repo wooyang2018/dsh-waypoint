@@ -304,6 +304,8 @@ export {
   terminalWatchPath,
   forgePanelCallPath,
   forgePanelWatchPath,
+  worktreeUiCallPath,
+  worktreeUiWatchPath,
   bundlesEnsurePath,
 } from './routes.ts'
 export type { AgentRoute } from './routes.ts'
@@ -343,6 +345,27 @@ export type {
   ForgeUnavailableReason,
   ForgeWaypointUnavailableReason,
 } from './forge.ts'
+
+export {
+  WORKTREE_UI_METHODS,
+  WORKTREE_UI_CAPABILITY,
+  WorktreeUiNativeFailure,
+  worktreeUiMethod,
+  isWorktreeUiJsonValue,
+  isWorktreeUiFailure,
+  isWorktreeUiOutcome,
+  isWorktreeUiRequest,
+  isWorktreeUiWatchRefusal,
+} from './worktree.ts'
+export type {
+  WorktreeUiFailure,
+  WorktreeUiMethod,
+  WorktreeUiMethodSpec,
+  WorktreeUiOutcome,
+  WorktreeUiRequest,
+  WorktreeUiUnavailableReason,
+  WorktreeUiWatchRefusal,
+} from './worktree.ts'
 
 export { parseSseStream } from './sse.ts'
 export type { SseMessage } from './sse.ts'

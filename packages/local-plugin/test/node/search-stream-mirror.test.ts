@@ -21,6 +21,7 @@ import { PersistedSessionDataService } from '@deepseek-ai/dsh-session-data-persi
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { Session, SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SqliteSessionSearch } from '@deepseek-ai/dsh-session-search-sqlite'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MIRRORED_METHOD_POLICY } from '../../src/remote/surface-manifest.ts'
 
 describe('real rc.1 sessionSearch indexes a mirror shadow', () => {
@@ -44,7 +45,7 @@ describe('real rc.1 sessionSearch indexes a mirror shadow', () => {
       assert.equal(search.capabilities().enabled, true, 'the real provider is enabled over the real store')
 
       const mirrorId = 'session-mirror-search-probe'
-      const created = await ctx.sessionData.create(mirrorId, { cwd: '/srv/anchor', createdAt: Date.now() })
+      const created = await ctx.sessionData.create(mirrorId as SessionId, { cwd: '/srv/anchor', createdAt: Date.now() })
       const mirror = Session.fromData(created, { mode: 'create' })
       detachMirror = ctx.sessions.enter(mirror)
       ctx.sessions.announce(mirror)

@@ -63,6 +63,8 @@ import {
   terminalWatchPath,
   forgePanelCallPath,
   forgePanelWatchPath,
+  worktreeUiCallPath,
+  worktreeUiWatchPath,
   bundlesEnsurePath,
   AGENT_ROUTES,
 } from './routes.ts'
@@ -73,6 +75,13 @@ import {
   type ForgePanelOutcome,
   type ForgePanelRequest,
 } from './forge.ts'
+import {
+  WorktreeUiNativeFailure,
+  isWorktreeUiOutcome,
+  isWorktreeUiWatchRefusal,
+  type WorktreeUiOutcome,
+  type WorktreeUiRequest,
+} from './worktree.ts'
 import {
   isManagedBundleEnsureResult,
   type ManagedBundleEnsureRequest,
@@ -1556,6 +1565,83 @@ export class RemoteAgentClient {
         frame = JSON.parse(message.data)
       } catch (error) {
         throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed forge panel JSON', cause: error })
+      }
+      yield frame
+    }
+  }
+
+  /**
+   * Call one native `worktreeUi` method on a remote Session.
+   *
+   * The route supplies `sessionId`; `request.args` are the other wire fields.
+   * A native refusal returns its outcome instead of being thrown, so its code
+   * and message reach the browser unchanged.
+   */
+  async callWorktreeUi(
+    sessionId: string,
+    request: WorktreeUiRequest,
+    signal?: AbortSignal,
+  ): Promise<WorktreeUiOutcome> {
+    return await this.#request(
+      worktreeUiCallPath(sessionId),
+      isWorktreeUiOutcome,
+      { method: 'POST', body: request, ...(signal === undefined ? {} : { signal }) },
+    )
+  }
+
+  /**
+   * Watch one native `worktreeUi` stream on a remote Session.
+   *
+   * The response is SSE (`event: frame` carrying one native JSON frame each) or
+   * a JSON refusal for a native failure before the first frame. After the first
+   * frame, an error or end simply ends this iterable; it is never converted
+   * into a made-up success state.
+   */
+  async *watchWorktreeUi(
+    sessionId: string,
+    request: WorktreeUiRequest,
+    signal: AbortSignal,
+  ): AsyncGenerator<unknown> {
+    const headers = this.#headers()
+    headers.set('accept', 'text/event-stream, application/json')
+    headers.set('content-type', 'application/json')
+    let response: Response
+    try {
+      response = await this.#fetch(`${this.baseUrl}${worktreeUiWatchPath(sessionId)}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(request),
+        redirect: 'error',
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) return
+      throw error
+    }
+    if (!response.ok) await this.#throwResponseError(response)
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.startsWith('application/json')) {
+      const envelope: unknown = await response.json().catch((error: unknown) => {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned invalid JSON', cause: error })
+      })
+      if (isWorktreeUiWatchRefusal(envelope)) throw new WorktreeUiNativeFailure(envelope.error)
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an unrecognized envelope' })
+    }
+    if (!contentType.startsWith('text/event-stream')) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: `remote agent returned ${JSON.stringify(contentType)} instead of text/event-stream`,
+      })
+    }
+    const body = response.body
+    if (body === null) return
+    for await (const message of parseSseStream(body)) {
+      if (message.event !== 'frame' || message.data === '') continue
+      let frame: unknown
+      try {
+        frame = JSON.parse(message.data)
+      } catch (error) {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed worktree JSON', cause: error })
       }
       yield frame
     }

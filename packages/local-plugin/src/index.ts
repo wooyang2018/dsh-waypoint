@@ -15,6 +15,7 @@ import { RemoteMirrorService } from './mirror/service.ts'
 import { assertAnsweringClientContract } from './mirror/answering-client.ts'
 import { prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
 import { RemoteForgePanels } from './remote/forge.ts'
+import { RemoteWorktreeUiPanels } from './remote/worktree-ui.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import { UNMEASURABLE_STOCK_SHAPES } from './remote/patch-contract.ts'
 import { installSurfaceExecutor, type SurfaceRuntime } from './remote/surface-executor.ts'
@@ -74,6 +75,11 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   const catalogInvalidators = new Set<(sessionId?: string, hostId?: string) => void>()
   const mirrors = new RemoteMirrorService(ctx, service, resolved)
   const forgePanels = new RemoteForgePanels(ctx, service, mirrors)
+  const worktreePanels = new RemoteWorktreeUiPanels(ctx, service, mirrors)
+  ctx.effect(
+    () => ctx.on('dsh-waypoint/host-disconnected', hostId => mirrors.forgetWorktreeArchiveReceipts(hostId)),
+    'dsh-waypoint: forget worktree archive receipts on disconnect',
+  )
   mirrors.setCatalogInvalidator((sessionId, hostId) => {
     for (const invalidate of catalogInvalidators) invalidate(sessionId, hostId)
   })
@@ -128,6 +134,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     platform,
     terminals,
     forgePanels,
+    worktreePanels,
     changesCache,
     catalogInvalidators,
     setLocalTimeline: present => { localTimeline = present },

@@ -52,6 +52,8 @@ import {
   bundlesEnsurePath,
   forgePanelCallPath,
   forgePanelWatchPath,
+  worktreeUiCallPath,
+  worktreeUiWatchPath,
   workspaceDeletePath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
@@ -1331,6 +1333,8 @@ describe('every agent route answers its own method', () => {
     'session-reference-candidates': { path: AGENT_ROUTES.sessionReferenceCandidates, method: 'POST' },
     'forge-panel-call': { path: forgePanelCallPath('s1'), method: 'POST' },
     'forge-panel-watch': { path: forgePanelWatchPath('s1'), method: 'POST' },
+    'worktree-ui-call': { path: worktreeUiCallPath('s1'), method: 'POST' },
+    'worktree-ui-watch': { path: worktreeUiWatchPath('s1'), method: 'POST' },
     'bundles-ensure': { path: bundlesEnsurePath(), method: 'POST' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
@@ -1389,6 +1393,15 @@ describe('every agent route answers its own method', () => {
           return {
             kind: 'frames',
             frames: (async function* () { yield { directory: '/x' }; await new Promise<void>(() => {}) })(),
+          }
+        },
+      },
+      worktreeUi: {
+        call: async () => ({ ok: true as const }),
+        async watch() {
+          return {
+            kind: 'frames',
+            frames: (async function* () { yield { directory: '/x', checkout: { state: 'pending' }, worktree: {} }; await new Promise<void>(() => {}) })(),
           }
         },
       },

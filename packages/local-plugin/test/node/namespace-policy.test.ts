@@ -139,10 +139,13 @@ describe('mirrored namespace policy', () => {
     assert.equal(policyFor('session', 'fork'), 'forward')
     assert.equal(policyFor('session', 'prompt'), 'delegate')
     // rc.1 moved the worktree lifecycle into its own Session-addressed namespace;
-    // a mirrored Session has no local worktree and no forwarder exists yet.
-    assert.equal(policyFor('worktreeUi', 'requestWorktree'), 'refuse')
-    assert.equal(policyFor('worktreeUi', 'follow'), 'refuse')
-    assert.equal(manifestGatewayRow('worktreeUi', 'follow')?.policy, 'refuse')
+    // each Session-scoped method is an explicit forward row served by the
+    // worktree-ui-controller adapter, while the namespace default stays delegate.
+    assert.equal(policyFor('worktreeUi', 'requestWorktree'), 'forward')
+    assert.equal(policyFor('worktreeUi', 'follow'), 'forward')
+    assert.equal(policyFor('worktreeUi', 'worktreeCleanup'), 'forward')
+    assert.equal(manifestGatewayRow('worktreeUi', 'follow')?.policy, 'forward')
+    assert.equal(policyFor('worktreeUi', 'someFutureMethod'), 'delegate')
   })
 
   it('keeps a service-level start out of the wire table', () => {

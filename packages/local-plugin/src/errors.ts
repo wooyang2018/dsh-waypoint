@@ -8,7 +8,7 @@
  */
 
 import type { UiText } from './messages.ts'
-import type { ForgeWaypointUnavailableReason } from '@dsh-waypoint/protocol'
+import type { ForgeWaypointUnavailableReason, WorktreeUiUnavailableReason } from '@dsh-waypoint/protocol'
 
 /** Stable local error codes. */
 export type LocalErrorCode =
@@ -171,6 +171,42 @@ export class ForgeUnavailableError extends Error {
 /** Whether a failure is waypoint's own Forge refusal rather than a native code. */
 export function isForgeUnavailableError(error: unknown): error is ForgeUnavailableError {
   return error instanceof ForgeUnavailableError
+}
+
+/**
+ * A worktree UI failure produced by waypoint itself, never by the native controller.
+ *
+ * Mirrors {@link ForgeUnavailableError}: the gateway only keeps a failure's code
+ * when it carries the structural `RemoteError` marker, so these failures use the
+ * gateway-facing shape with our own `waypoint/worktree-unavailable` code, which
+ * can never be mistaken for a native `worktreeUi/*` refusal. `details.reason`
+ * names the cause and whether reconnecting helps.
+ */
+export class WorktreeUiUnavailableError extends Error {
+  readonly code = 'waypoint/worktree-unavailable' as const
+  readonly isDSHRemoteError = true as const
+  readonly details: { readonly reason: WorktreeUiUnavailableReason; readonly retryable: boolean; readonly [key: string]: unknown }
+
+  constructor(
+    reason: WorktreeUiUnavailableReason,
+    message: string,
+    options: { readonly retryable?: boolean; readonly details?: Readonly<Record<string, unknown>>; readonly cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = 'RemoteError'
+    this.details = {
+      ...options.details,
+      reason,
+      retryable: options.retryable ?? (
+        reason === 'not-connected' || reason === 'transport-failed' || reason === 'materialize-failed'
+      ),
+    }
+  }
+}
+
+/** Whether a failure is waypoint's own worktree UI refusal rather than a native code. */
+export function isWorktreeUiUnavailableError(error: unknown): error is WorktreeUiUnavailableError {
+  return error instanceof WorktreeUiUnavailableError
 }
 
 /** Normalize unknown failures without leaking stack traces to the browser. */

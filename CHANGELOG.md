@@ -28,11 +28,32 @@
   returns the rc.1 `WorkspaceView` (with `defaultEnvironmentId`, the environment's
   `path`, and the later of the workspace/environment `updatedAt`); the mirror
   façade Agents implement rc.1 `Agent.wake()` by forwarding `session/resumeQueue`
-  to the owning host; `worktreeUi/*` (the new home of the worktree lifecycle) is
-  classified as refused for mirrored Sessions and the local `worktrees` safety net
-  covers the new Session-addressed methods; the `sessionWorktree` projection
-  replaces the removed `forgeWorktree`; and the canonical
-  `connection:authentication` service name is used.
+  to the owning host; the `sessionWorktree` projection replaces the removed
+  `forgeWorktree`; and the canonical `connection:authentication` service name is
+  used.
+- **Route the rc.1 worktree UI to its owning host.** `worktreeUi` (where rc.1
+  moved the worktree lifecycle out of `forgePanel`) is forwarded per method:
+  `WORKTREE_UI_METHODS` (10 entries, checked against the installed rc.1
+  descriptor by `scripts/check/check-worktree-surface.mjs`) becomes explicit
+  `forward` rows served by `worktree-ui-controller` and
+  `RemoteWorktreeUiPanels`, with a native `NativeWorktreeUiBridge` on the agent
+  (`/sessions/:id/worktree/call|watch`, capability `session.worktree`). Native
+  failures keep their code and details; missing capability, a disconnected host
+  and bridge absence are named `waypoint/worktree-unavailable` refusals. Drafts
+  materialize once through the shared `materializeBlank` single-flight for
+  `follow`, `revisit`, `worktreeBases` and `requestWorktree`; the five control
+  actions refuse on drafts; `worktreeCleanup` is routed through an in-memory
+  archive receipt recorded only after a remote archive succeeded and dropped
+  when the host disconnects. The local `worktrees` safety net still refuses
+  misrouted mirrored calls.
+- **Mirror the rc.1 session search and working-directory projection.**
+  `session/searchStream` is classified `delegate` (the rc.1 index is queried
+  over the stream that the real host exposes; `session/search` no longer
+  exists), and the `workingDirectoryHost` projection is owned by the local host
+  as a durable replay, folding `workspace-root/change` with a host into
+  `{ id, cwd }` and clearing it when no host is named. Real-service tests prove
+  the mirror shadow is found by the real SQLite search index and that the
+  projection folds correctly.
 - **Verified on 0.4.0-rc.1.** `check --probe` reports no blockers, the full
   workspace build/typecheck/test chain is green, and the plugin loads on the
   local 0.4.0-rc.1 application and against a real native3 host.

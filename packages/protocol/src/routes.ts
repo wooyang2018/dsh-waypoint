@@ -179,6 +179,8 @@ export type AgentRoute =
   | { readonly kind: 'terminal-hand-back'; readonly terminalId: string }
   | { readonly kind: 'forge-panel-call'; readonly sessionId: string }
   | { readonly kind: 'forge-panel-watch'; readonly sessionId: string }
+  | { readonly kind: 'worktree-ui-call'; readonly sessionId: string }
+  | { readonly kind: 'worktree-ui-watch'; readonly sessionId: string }
   | { readonly kind: 'bundles-ensure' }
 
 /** Path of the session list for one workspace. */
@@ -625,6 +627,25 @@ export function forgePanelWatchPath(sessionId: string): string {
   return `${sessionPath(sessionId)}/forge-panel/watch`
 }
 
+/**
+ * Path of one native `worktreeUi` call on a remote Session.
+ *
+ * The Session lives in the path, not in the body: a request body cannot replace
+ * which Session the call addresses. The body is a `WorktreeUiRequest` whose
+ * fields exclude `sessionId`.
+ */
+export function worktreeUiCallPath(sessionId: string): string {
+  return `${sessionPath(sessionId)}/worktree/call`
+}
+
+/**
+ * Path of one native `worktreeUi` watch on a remote Session. The request body
+ * chooses the method and carries its non-Session arguments.
+ */
+export function worktreeUiWatchPath(sessionId: string): string {
+  return `${sessionPath(sessionId)}/worktree/watch`
+}
+
 /** Path that reconciles one managed optional bundle in the remote profile. */
 export function bundlesEnsurePath(): string {
   return AGENT_ROUTES.bundlesEnsure
@@ -857,6 +878,12 @@ function matchSessionRoute(pathname: string): AgentRoute | undefined {
     if (sessionId === undefined) return undefined
     if (parts[2] === 'call') return { kind: 'forge-panel-call', sessionId }
     if (parts[2] === 'watch') return { kind: 'forge-panel-watch', sessionId }
+  }
+  if (parts.length === 3 && parts[1] === 'worktree') {
+    const sessionId = segment(parts[0] ?? '')
+    if (sessionId === undefined) return undefined
+    if (parts[2] === 'call') return { kind: 'worktree-ui-call', sessionId }
+    if (parts[2] === 'watch') return { kind: 'worktree-ui-watch', sessionId }
   }
   return undefined
 }

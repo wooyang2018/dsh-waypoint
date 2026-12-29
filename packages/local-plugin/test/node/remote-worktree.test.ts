@@ -51,7 +51,7 @@ describe('mirrored worktree refusal', () => {
         () => (service[method] as (...args: unknown[]) => Promise<unknown>)(mirrored, 'arg'),
         (error: any) => error.code === 'mirror/unsupported'
           && error.ui?.key === 'error.mirrorUnsupported'
-          && /mirrored worktree lifecycle forwarding is not available/.test(error.message)
+          && /use the remote worktree controls/.test(error.message)
           && /not supported/i.test(error.message) === false,
       )
       mirrorAfter(method)

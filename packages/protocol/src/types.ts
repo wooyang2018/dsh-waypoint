@@ -261,6 +261,14 @@ export type AgentCapability =
    * editable today.
    */
   | 'forge.panel'
+  /**
+   * The agent forwards a mirrored Session's worktree lifecycle to its own DSH
+   * Host's native `worktreeUi` controller. rc.1 moved these methods out of
+   * `forgePanel` into this Session-addressed namespace. Advertised only when
+   * `typertGateway`, `connection.browserPeer` and the native `worktreeUi`
+   * service exist in that DSH Host.
+   */
+  | 'session.worktree'
   /** Accepts POST /bundles/ensure for the managed optional bundles; native availability is answered per call. */
   | 'bundles.ensure'
   /**
