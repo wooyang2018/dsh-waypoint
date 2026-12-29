@@ -12,6 +12,11 @@ import {
   isListSessionsResult,
   isRemoteWorkspace,
   matchAgentRoute,
+  isRemoteEnvironment,
+  isRemoteWorkspaceEnvironment,
+  isRemoteEnvironmentCheckResult,
+  workspaceEnvironmentPath,
+  workspaceResourcesCheckPath,
   workspaceDeletePath,
   workspaceRenamePath,
   workspaceSessionsPath,
@@ -219,5 +224,43 @@ describe('RemoteAgentClient workspace writes', () => {
     } finally {
       unsupported = false
     }
+  })
+})
+
+describe('rc.1 workspace environment routes', () => {
+  it('routes the environment read/write path and the draft check', () => {
+    assert.deepEqual(matchAgentRoute(workspaceEnvironmentPath('w1')), {
+      kind: 'workspace-environment', workspaceId: 'w1',
+    })
+    assert.deepEqual(matchAgentRoute(workspaceResourcesCheckPath()), { kind: 'workspace-resources-check' })
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/workspaces/w1/environment/extra'), undefined)
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/workspaces/w1/environmental'), undefined)
+  })
+
+  it('validates the environment read answer, including the closed resource kind', () => {
+    const environment = {
+      environmentId: 'env-1',
+      resources: [{ kind: 'dir', path: '/srv/project' }],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    assert.equal(isRemoteEnvironment(environment), true)
+    assert.equal(isRemoteWorkspaceEnvironment({ workspaceId: 'w1', title: 'project', environment }), true)
+    assert.equal(isRemoteEnvironment({
+      ...environment,
+      resources: [{ kind: 'file', path: '/srv/project' }],
+    }), false)
+    assert.equal(isRemoteEnvironment(environment), true)
+    assert.equal(isRemoteWorkspaceEnvironment({ workspaceId: 'w1', title: 'project' }), false)
+  })
+
+  it('accepts an availability answer with zero or more unavailable directories', () => {
+    assert.equal(isRemoteEnvironmentCheckResult({ unavailable: [] }), true)
+    assert.equal(isRemoteEnvironmentCheckResult({
+      unavailable: [{ kind: 'dir', path: '/srv/missing' }],
+    }), true)
+    assert.equal(isRemoteEnvironmentCheckResult({ unavailable: [{ kind: 'dir', path: 'not absolute' }] }), true)
+    assert.equal(isRemoteEnvironmentCheckResult({ unavailable: 'none' }), false)
+    assert.equal(isRemoteEnvironmentCheckResult({}), false)
   })
 })

@@ -31,6 +31,9 @@ import type {
   RemoteScheduleViewResult,
   RemoteSessionSummary,
   RemoteWorkspace,
+  RemoteEnvironment,
+  RemoteEnvironmentCheckResult,
+  RemoteEnvironmentResource,
   RenameWorkspaceResult,
   SessionSnapshot,
   WorkspaceSessionsResult,
@@ -60,6 +63,10 @@ export type HostApiEndpoint =
   | 'host/workspace/create'
   | 'host/workspace/rename'
   | 'host/workspace/delete'
+  | 'host/mirror/workspace/rename'
+  | 'host/mirror/workspace/environment'
+  | 'host/mirror/workspace/environment/update'
+  | 'host/mirror/workspace/environment/check'
   | 'host/workspace/restore-mirror'
   | 'host/directory/list'
   | 'local/directory/list'
@@ -467,6 +474,16 @@ export interface HostApiPayloads {
   'host/workspace/create': { hostId: string; path: string; title?: string }
   'host/workspace/rename': { hostId: string; workspaceId: string; title: string }
   'host/workspace/delete': { hostId: string; workspaceId: string }
+  /**
+   * The four mirror-workspace edit routes below are addressed by the **local**
+   * workspace id: the Host resolves it to its host and remote workspace id, so
+   * the browser never needs to know the remote id. A missing or inactive mirror
+   * is refused, never treated as a local workspace.
+   */
+  'host/mirror/workspace/rename': { localWorkspaceId: string; title: string }
+  'host/mirror/workspace/environment': { localWorkspaceId: string }
+  'host/mirror/workspace/environment/update': { localWorkspaceId: string; resources: readonly RemoteEnvironmentResource[] }
+  'host/mirror/workspace/environment/check': { localWorkspaceId: string; resources: readonly RemoteEnvironmentResource[] }
   'host/workspace/restore-mirror': { hostId: string; workspaceId: string }
   'host/directory/list': { hostId: string; path?: string }
   'local/directory/list': { path?: string }
@@ -567,6 +584,11 @@ export interface HostApiValues {
   'host/workspace/create': RemoteWorkspace
   'host/workspace/rename': RenameWorkspaceResult
   'host/workspace/delete': DeleteWorkspaceResult
+  'host/mirror/workspace/rename': { workspaceId: string; title: string }
+  /** The Host's live title and default environment; never a local copy. */
+  'host/mirror/workspace/environment': { readonly title: string; readonly environment: RemoteEnvironment }
+  'host/mirror/workspace/environment/update': { readonly environment: RemoteEnvironment }
+  'host/mirror/workspace/environment/check': RemoteEnvironmentCheckResult
   'host/workspace/restore-mirror': SyncHostResult
   'host/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }

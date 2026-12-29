@@ -260,6 +260,41 @@ const HANDLERS: EndpointHandlers = {
     await mirrors?.applyRemoteTitle(hostId, workspaceId, renamed.title)
     return renamed
   },
+  // ── Mirror workspace edit (Edit workspace in the plugin dialog) ─────────
+  // Every route below is addressed by the local workspace id and resolves it to
+  // the owning host and remote workspace id first. A non-mirror or an inactive
+  // mirror is refused here instead of falling through to a local registry write:
+  // the directories live on the Host and the local store would `stat` them here.
+  'host/mirror/workspace/rename': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const mirror = requireMirror(mirrors, requireStringField(body, 'localWorkspaceId'))
+    const renamed = await service.renameWorkspace(
+      mirror.hostId,
+      mirror.remoteWorkspaceId,
+      requireStringField(body, 'title'),
+    )
+    await mirrors?.applyRemoteTitle(mirror.hostId, mirror.remoteWorkspaceId, renamed.title)
+    return renamed
+  },
+  'host/mirror/workspace/environment': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const mirror = requireMirror(mirrors, requireStringField(body, 'localWorkspaceId'))
+    const current = await service.workspaceEnvironment(mirror.hostId, mirror.remoteWorkspaceId)
+    return { title: current.title, environment: current.environment }
+  },
+  'host/mirror/workspace/environment/update': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const mirror = requireMirror(mirrors, requireStringField(body, 'localWorkspaceId'))
+    const resources = requireEnvironmentResources(body.resources)
+    const updated = await service.updateWorkspaceEnvironment(mirror.hostId, mirror.remoteWorkspaceId, { resources })
+    return { environment: updated.environment }
+  },
+  'host/mirror/workspace/environment/check': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const mirror = requireMirror(mirrors, requireStringField(body, 'localWorkspaceId'))
+    const resources = requireEnvironmentResources(body.resources)
+    return await service.checkWorkspaceResources(mirror.hostId, { resources })
+  },
   'host/workspace/delete': async ({ service, mirrors, payload }) => {
     const body = requireRecord(payload)
     const hostId = requireStringField(body, 'hostId')
@@ -884,6 +919,55 @@ function requireBooleanField(value: unknown, field: string): boolean {
     throw new LocalError('request/invalid', `payload.${field} is required`)
   }
   return fieldValue
+}
+
+/**
+ * Resolve an active mirrored workspace from the local id a dialog holds.
+ *
+ * `remoteWorkspaceFor` is undefined for a local workspace and for a mirror the
+ * user removed; both are refused as `request/invalid` so a remote path is never
+ * written into this machine's registry. A mirror whose owning host is
+ * disconnected is refused separately by the service's client lookup.
+ */
+function requireMirror(
+  mirrors: MirrorPorts | undefined,
+  localWorkspaceId: string,
+): { readonly hostId: string; readonly remoteWorkspaceId: string } {
+  const mirror = mirrors?.remoteWorkspaceFor(localWorkspaceId)
+  if (mirror === undefined) {
+    throw new LocalError('request/invalid', 'workspace is not an active remote mirror', {
+      retryable: false,
+      details: { localWorkspaceId },
+    })
+  }
+  return mirror
+}
+
+/**
+ * Parse a `resources` array from a mirror-edit payload.
+ *
+ * Only framing: the Host's environment store decides whether the list is empty,
+ * repeats a directory, or names a path that is not a directory there. Repeating
+ * that rule here would let the two answers drift. `kind` is required to be
+ * `dir` — the closed discriminant this protocol publishes.
+ */
+function requireEnvironmentResources(value: unknown): { kind: 'dir'; path: string }[] {
+  if (!Array.isArray(value)) {
+    throw new LocalError('request/invalid', 'payload.resources must be an array')
+  }
+  return value.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new LocalError('request/invalid', `payload.resources[${index}] must be an object`)
+    }
+    const record = entry as Record<string, unknown>
+    if (record.kind !== 'dir') {
+      throw new LocalError('request/invalid', `payload.resources[${index}].kind must be "dir"`)
+    }
+    if (typeof record.path !== 'string' || record.path.trim() === '') {
+      throw new LocalError('request/invalid', `payload.resources[${index}].path must be a non-empty string`)
+    }
+    return { kind: 'dir' as const, path: record.path }
+  })
 }
 
 function optionalBooleanField(value: unknown, field: string): boolean | undefined {  const record = requireRecord(value)

@@ -287,7 +287,7 @@ seed 不产生逐事件事件。`sessionData.create` 一次交入整组事件，
 
 有官方 Forge 套件的远端 DSH 自己在归档时运行原生 `WorktreeReclamation`：对**本 Session 创建、未被 fork 继承、干净、没有仍有引用的活动 Session** 的池内已登记工作树执行原生 `git worktree remove`（不带 force，保留分支），广播 `worktree/cleanup` 的 `scheduled` / `retained` / `removed` / `failed`。默认 `retainOnArchive = false`，所以归档镜像会删除远端干净自有工作树的目录及登记，未提交改动随之消失；脏、继承、仍被引用或设置为保留的工作树被保留或失败。waypoint 沿用原生全部条件与原生原因，不另设删除策略。
 
-**rc.1 的 Forge 清理面收窄。** DSH 0.4.0-rc.1 的生成 `forgePanel` 描述符已移除 `worktreeCleanup` 等 worktree 生命周期方法，原生 Forge 客户端也不再调用它们；worktree 生命周期移到新的 Session 寻址命名空间 `worktreeUi`。本插件在 `surface-manifest.ts` 把 `worktreeUi` 标为 `refuse`：镜像会话上的 worktree 生命周期调用被具名拒绝，未转发给远端；本地 `worktrees` 安全网覆盖了 rc.1 的方法。本插件不再保留归档回执映射，归档成功后只删除本地影子，远端清理由远端 DSH 自己执行并由原生提示报告。投影 `sessionWorktree` 在 rc.1 取代了 `forgeWorktree` 的名称。
+**rc.1 的 Forge 清理面收窄。** DSH 0.4.0-rc.1 的生成 `forgePanel` 描述符已移除 `worktreeCleanup` 等 worktree 生命周期方法；worktree 生命周期移到新的 Session 寻址命名空间 `worktreeUi`。本插件在 `surface-manifest.ts` 按 `WORKTREE_UI_METHODS` 把每个方法显式 `forward` 给远端原生 `worktreeUi`（`remote/worktree-ui-controller.ts`、`RemoteWorktreeUiPanels`、`packages/remote-agent/src/worktree.ts`）；本地 `worktrees` 安全网仍拒绝误路由。原生 worktree UI 在 Session 归档后会调用 `worktreeCleanup(sessionId, revision)`：本插件只在远端归档成功后于内存里记一条路由回执（`#worktreeUiArchiveReceipts`），让已被删除影子的 cleanup 仍能转发到原远端 Session；宿主断开即清空，不保存 worktree 清单或阶段。归档回执与草稿规则见 [protocol.md](protocol.md) 与 [local-state-ownership.md](local-state-ownership.md)。投影 `sessionWorktree` 在 rc.1 取代了 `forgeWorktree` 的名称。
 
 ### 归档失败的通知与拒绝
 

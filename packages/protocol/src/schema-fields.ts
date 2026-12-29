@@ -96,6 +96,8 @@ export type Field =
   | { readonly kind: 'literalTrue' }
   /** An array whose elements each satisfy `element`. */
   | { readonly kind: 'objectArray', readonly element: Shape }
+  /** One object whose fields each satisfy `shape`. */
+  | { readonly kind: 'shape', readonly shape: Shape }
 
 /** Whether a field may be absent from the payload. */
 export interface FieldSpec {
@@ -209,6 +211,20 @@ export const REMOTE_WORKSPACE_SESSION = {
   archived: boolean(),
 } as const satisfies Shape
 
+/** One directory resource of a saved remote environment. `kind` is the closed discriminant. */
+export const REMOTE_ENVIRONMENT_RESOURCE = {
+  kind: literal('dir'),
+  path: string(),
+} as const satisfies Shape
+
+/** One saved environment of a remote workspace, as the owning Host projects it. */
+export const REMOTE_ENVIRONMENT = {
+  environmentId: string(),
+  resources: { check: { kind: 'objectArray', element: REMOTE_ENVIRONMENT_RESOURCE } },
+  createdAt: isoString(),
+  updatedAt: isoString(),
+} as const satisfies Shape
+
 export const SHAPES = {
   RemoteSessionSummary: REMOTE_SESSION_SUMMARY,
   /** `workspace.list`. */
@@ -283,5 +299,18 @@ export const SHAPES = {
     path: string(),
     title: string(),
     sessions: { check: { kind: 'objectArray', element: REMOTE_WORKSPACE_SESSION } },
+  },
+  /** `GET /workspaces/:id/environment`. */
+  RemoteEnvironment: REMOTE_ENVIRONMENT,
+  RemoteWorkspaceEnvironment: {
+    workspaceId: string(),
+    title: string(),
+    environment: { check: { kind: 'shape', shape: REMOTE_ENVIRONMENT } },
+  },
+  RemoteEnvironmentCheckResult: {
+    unavailable: { check: { kind: 'objectArray', element: REMOTE_ENVIRONMENT_RESOURCE } },
+  },
+  RemoteEnvironmentValue: {
+    environment: { check: { kind: 'shape', shape: REMOTE_ENVIRONMENT } },
   },
 } as const satisfies Readonly<Record<string, Shape>>

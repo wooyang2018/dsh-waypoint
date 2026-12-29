@@ -110,7 +110,7 @@
 | `actionCards` | delegate | 卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败，而不是写本地 |
 | `dynamicCordisRunner`、`pluginRecommendations` | delegate | 本机自身组合上的读与检查器动作，都不携带会话状态 |
 | `sessionReferenceResolver` | delegate | 整体委托；`remoteExportCandidates` 由 `installMirroredSessionReferences` 在实例上按镜像改写（§6、§9）。引擎的线上路由 `POST /session-reference-candidates` 经 `resolveReferenceAgent` 走 `sessionController.resolveAgent`（与原生打开会话相同的路径），冷会话会被 resume 后返回候选；未知会话仍返回空候选，能力 `session.references` |
-| `worktreeUi` | refuse | rc.1 把 worktree 生命周期从 `forgePanel` 移到这个 Session 寻址命名空间；镜像调用被具名拒绝，**未转发**给远端；本地 `worktrees` 安全网覆盖同一组方法（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)） |
+| `worktreeUi` | delegate（逐方法 forward） | rc.1 把 worktree 生命周期从 `forgePanel` 移到这个 Session 寻址命名空间；`WORKTREE_UI_METHODS` 的每个 Session 作用域方法覆盖为 `forward`，由 `remote/worktree-ui-controller.ts` 与 `RemoteWorktreeUiPanels` 经远端原生网关转发，本地 `worktrees` 安全网仍兜底（[files-and-terminals.md](files-and-terminals.md#3-审查数据forge-面板worktree-与变更卡片)、[protocol.md](protocol.md)）；表外方法保留本地原生实现 |
 
 **表外的原生 Forge、preset 与引用解析器：** `forgePanel` 不在这张命名空间分类表里，而是由 `packages/local-plugin/src/remote/forge-controller.ts` 按 `FORGE_PANEL_METHODS` 逐方法接管：Session 作用域方法对镜像交给 `RemoteForgePanels` → 远端 agent `NativeForgeBridge` → 远端原生 `forgePanel`，非镜像原样交回原方法并保留调用时 `this`；全局或 URL 寻址方法不在表里、保留本地原生实现。`agentPresets/select` 对已实体化镜像转发给宿主（`installMirroredAgentPreset` → `forwardPreset`），草稿仍走原装实现。`sessionReferenceResolver` 整体 `delegate`，但 `remoteExportCandidates` 由 `installMirroredSessionReferences` 在实例上改写为转发给拥有该会话的宿主（`session.references`），本地会话走原装。
 
@@ -132,7 +132,7 @@
 
 `subagents.startActivation` **不是**线上端点，所以不在策略表里；它在服务实例上由 `installMirroredSubagentControl` 拦截（`REQUIRED_SUBAGENT_METHODS`，`remote/patch-contract.ts`）。被转发的子会话命令详见 §4 与 protocol 的写面保证。
 
-`worktrees` 的本地操作由 `remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 对镜像拒绝（`mirror/unsupported`），只作为误路由安全网（方法清单以该文件的 `WORKTREE_METHODS` 为准，覆盖 rc.1 新增的 Session 寻址生命周期方法）。rc.1 的 worktree 生命周期在 Gateway 层归 `worktreeUi` 命名空间，当前策略是 `refuse`：镜像调用被具名拒绝，**未转发**给远端；回执映射与 `worktreeCleanup` 转发特例已随 rc.1 移除。
+`worktrees` 的本地操作由 `remote/worktree.ts` 的 `installMirroredWorktreeRefusal` 对镜像拒绝（`mirror/unsupported`），只作为误路由安全网（方法清单以该文件的 `WORKTREE_METHODS` 为准，覆盖 rc.1 新增的 Session 寻址生命周期方法）。rc.1 的 worktree 生命周期在 Gateway 层归 `worktreeUi` 命名空间：`WORKTREE_UI_METHODS` 的每个方法由 `installRemoteWorktreeUiController` 对镜像交给 `RemoteWorktreeUiPanels` → 远端 agent `NativeWorktreeUiBridge` → 远端原生 `worktreeUi`，非镜像保持调用时 `this` 与原方法；表外方法保留本地原生实现。草稿上的 `follow`、`revisit`、`worktreeBases`、`requestWorktree` 先经与 Forge 共用的 `materializeBlank` 单飞，五个控制动作在草稿上以 `mirror/unsupported` 拒绝，`worktreeCleanup` 草稿返回 `null`。归档回执只活在内存里、宿主断开即清空（[local-state-ownership.md](local-state-ownership.md)）。
 
 `agentPresets/select` 是否被调用也取决于宿主暴露的运行时：`installMirroredAgentPreset` 只在 `agentPresets.select` 的形状匹配时安装，否则打 warn 并保留原装方法。
 
@@ -534,7 +534,7 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 - **生成续写。** `sessionController.prompt` 在内容数组为空时表示续写当前轮次。门面在顶层镜像上把空内容转成 `{ continuation: true, requestId }`（`#sendContinuation` → `POST /sessions/:id/prompt`），主机没有可续写轮次或收件箱忙时答 `session/agent-busy`，拒绝旅行到通知面而不是悄悄丢弃。子会话镜像没有普通可续写轮次，空内容具名为 `error.mirrorSubagentContinuationEmpty`。
 - **审批策略。** 本地 `approval` 服务（不是 `userApproval`）的 `setPolicy` 对镜像不追加本地 `approval/policy`，而经 `POST /sessions/:id/approval` 写入宿主；原装通知经重放回来，不需要 `agent.inject`（门面把它实现成空操作）。草稿把策略收在 `PendingBlankSession.approvalPolicy`，物化时交付。
 - **权限预设。** `permissionPresets.set` 的本地原装实现用裸 appender 写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，绕过 `setPolicy` 的适配器；镜像的切换因此转发为宿主自己的 `/permission <preset>` 命令，由宿主一次写完并重放回来。草稿把名字收在 `PendingBlankSession.permissionPreset`，物化时交付。
-- **工作区重命名。** `workspaceController.rename` 的原装实现会先写本机；镜像工作区的重命名因此由 `remote/workspace-rename.ts` 的实例替换转发给宿主机（`POST /workspaces/:workspaceId/rename`），本地不先改名，远端接受后由同步读回标题。
+- **工作区重命名与文件夹编辑。** `workspaceController.rename` 的原装实现会先写本机；镜像工作区的重命名因此由 `remote/workspace-rename.ts` 的实例替换转发给宿主机（`POST /workspaces/:workspaceId/rename`），本地不先改名，远端接受后由同步读回标题。rc.1 的「Edit workspace」由客户端 `installWorkspaceEditRouting` 替换 `ctx.uiWorkspace.editProject`：本地工作区保留原方法，镜像工作区打开插件对话框（`client/mirror-workspace-edit.tsx`），其读取、检查与写入走本地 Host API 的 `host/mirror/workspace/*` 路由并最终到远端 `workspace/environment` 协议（`workspace.environment` 能力）；本地环境记录、`workspace.list`/`follow` 与 `WorkspaceView.path` 不变，不占 `workspace.dialogs.directoryFlow` 槽位（[protocol.md](protocol.md)、[workspaces.md](workspaces.md)）。
 - **模型选择。** 原装 `sessionController.selectModel` 以本机目录校验并写本机默认模型；已物化镜像经 `installSelection` 转发一次，草稿记在选择字段、物化时转发，提示不携带选择（§4）。
 
 ### 标题的两层写入边界
@@ -592,7 +592,7 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 | 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | 提问到达本地卡片需要审批/提问凭据环境，自动化层只到单元与桥的流测试 |
 | 路径打开与关联应用 | `mirrored-session-world.test.ts` 的 `opening a path through the host desktop-files service` 套件；`patch-contract-shape.test.ts` 的 `matches the pinned desktop-files service the path refusal patches`；`patch-contract-coverage.test.ts` 的 `desktopFiles (open, applications)` | 在 `desktopFiles.open`/`applications` 上，宿主路径与镜像锚点下路径被拒并点名主机、**不**调用原生打开/关联实现，本地路径与本地应用的透传不变，形状变化时整体不安装，卸载后恢复原方法 | 原生菜单/按钮点击与「本机没有窗口/应用被拉起」仍属人工验收步骤（[open-items.md](../contributing/open-items.md#人工验收需要一个人不写进代码)） |
 | 斜杠菜单与命令 | `remote-catalog.test.ts`、`mirror-command-refusals.test.ts`、`test-e2e/command-attachments.e2e.ts` 与真实浏览器的 `session-slash-menu` | 转发/委托、能力门、开关、草稿按预设寻址、拒绝传播、客户端 Download 拒绝与带附件命令过隧道 | 真实浏览器菜单出现只有远端才有的命令，是前三层不能替代的浏览器渲染证据 |
-| Forge 面板 | `remote/forge.ts` 与 `remote/forge-controller.ts` 的单元及桥测试（见 `packages/local-plugin/test/node/`）；真实远端仍取决于是否组合官方 Forge | 镜像的 Session 作用域方法交给远端原生控制器，非镜像保持 `this` 与原方法；原生拒绝保形，waypoint 故障用 `waypoint/forge-unavailable`；`worktreeUi` 的镜像调用被拒绝（未转发），见 `remote-worktree.test.ts` 与 `namespace-policy.test.ts` | 取决于远端 DSH 是否组合官方 Forge 与 `worktrees`，缺少时不进入真实面板路径；worktree 生命周期转发尚未实现 |
+| Forge 面板与 worktree UI | `remote/forge.ts`、`remote/forge-controller.ts`、`remote/worktree-ui.ts`、`remote/worktree-ui-controller.ts` 的单元及桥测试（见 `packages/local-plugin/test/node/` 与 `packages/remote-agent/test/worktree.test.ts`）；真实远端仍取决于是否组合官方 Forge 与 worktree UI | 镜像的 Session 作用域方法交给远端原生控制器，非镜像保持 `this` 与原方法；原生拒绝保形，waypoint 故障用 `waypoint/forge-unavailable` / `waypoint/worktree-unavailable`；`worktreeUi` 表内方法逐方法转发，草稿四个入口先物化、五个控制动作拒绝，归档回执内存路由 | 真实主机 owner-peer 授权、`follow` 首帧、草稿物化与归档清理时序在真实 UI 上仍待验证（[open-items.md](../contributing/open-items.md#镜像会话的原生-forge-面板与远端-worktree)） |
 | 受管套件 ensure | `remote/bundle-enable.ts` 与 `bundles.ts` 的单元；连接协调器与恢复测试 | 每个显式连接周期所有受管套件共享至多一次有界重启授权、单飞、台账 `manually-disabled` 不被覆盖、`ready` 对原生服务与 `worktrees`/`timeline.edit` 的就绪判定 | 真主机重启与插件页状态属于真实环境观察；`manually-disabled` 的最终 UI 表现由原生 Plugins 页决定 |
 
 拒绝类断言同时断言"拒绝"与"那条本地路径一次也没被调用"——只断言抛错的话，一个先写本地再抛错的实现同样能通过。`selectModel` 的替身必须写成**同步**形状，否则形状检查会判定适配器未安装，每个用例断言的其实是替身。

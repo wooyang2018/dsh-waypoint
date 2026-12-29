@@ -24,6 +24,8 @@ import { installRemoteFileReferences } from './file-references.ts'
 import { installRemoteOfficeKitRefusal, installRemoteWorkspaceFiles } from './files.ts'
 import { installRemoteForgeController } from './forge-controller.ts'
 import { RemoteForgePanels } from './forge.ts'
+import { installRemoteWorktreeUiController } from './worktree-ui-controller.ts'
+import type { RemoteWorktreeUiPanels } from './worktree-ui.ts'
 import { installRemoteFileSystem } from './fs.ts'
 import { installHttpGuard } from './http-guard.ts'
 import {
@@ -80,6 +82,7 @@ export interface SurfaceRuntime {
   readonly platform: NodeJS.Platform
   readonly terminals: RemoteTerminals
   readonly forgePanels: RemoteForgePanels
+  readonly worktreePanels: RemoteWorktreeUiPanels
   readonly changesCache: RemoteChangesCache
   readonly catalogInvalidators: Set<(sessionId?: string, hostId?: string) => void>
   /** Report whether the local Host composition has native Timeline mounted. */
@@ -189,6 +192,10 @@ export const SURFACE_HANDLERS: Readonly<Record<string, SurfaceHandler>> = {
   'forge-controller': (child, runtime) => {
     const controller = child.get('forgePanel') as unknown as object | undefined
     return controller === undefined ? noop : installRemoteForgeController(child, controller, runtime.forgePanels)
+  },
+  'worktree-ui-controller': (child, runtime) => {
+    const controller = child.get('worktreeUi') as unknown as object | undefined
+    return controller === undefined ? noop : installRemoteWorktreeUiController(child, controller, runtime.worktreePanels)
   },
   'host-api': (child, runtime) => {
     const dispose = registerHostApi(child, runtime.service, runtime.mirrors)

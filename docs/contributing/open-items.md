@@ -86,9 +86,9 @@
 
 **用户看到的行为**：装带原生 Forge UI 的 DSH 客户端，在连接了官方 Forge 套件的远端主机上打开镜像会话（或新建镜像草稿）的 Forge 面板：草稿页挂载原生面板后会物化出一个真实远端 Session；原生开关、分支名、进度卡、失败/重试/恢复入口与归档清理提示都由远端原生控制器驱动，工作树真实建在远端池内、归档按原生规则清除/保留，本地锚点不出现工作树或 Git 变异；没有 Forge 时只得到可操作失败，不退回本地工作树。
 
-**0.4.0-rc.1 的变化**：rc.1 生成的 `forgePanel` 描述符移除了 worktree 生命周期方法（`cancelWorktree`、`continueInProject`、`retryWorktree`、`stopCreation`、`worktreeBases`、`worktreeCleanup`），并把 `requestWorktree` 收窄为只收 `sessionId`；`FORGE_PANEL_METHODS` 与 Forge 门禁改为匹配 30 方法面，依赖 `worktreeCleanup` 的归档回执路由已删除。worktree 生命周期在 rc.1 没有消失，而是移到了新的 Session 寻址命名空间 `worktreeUi`：当前 `MIRRORED_NAMESPACE_POLICY` 把 `worktreeUi` 标为 `refuse`，镜像调用被具名拒绝（**未转发**），本地 `worktrees` 服务的安全网覆盖了 rc.1 的新方法（`WORKTREE_METHODS`）。所以上段行为描述中依赖 worktree 生命周期方法的项（创建/停止/重试/恢复/归档清理提示）在镜像会话上仍不可用——不是没有原生接口，而是插件还没转发 `worktreeUi`；这是一条新的待实现能力。
+**0.4.0-rc.1 的变化**：rc.1 生成的 `forgePanel` 描述符移除了 worktree 生命周期方法（`cancelWorktree`、`continueInProject`、`retryWorktree`、`stopCreation`、`worktreeBases`、`worktreeCleanup`），并把 `requestWorktree` 收窄为只收 `sessionId`；`FORGE_PANEL_METHODS` 与 Forge 门禁改为匹配 30 方法面。worktree 生命周期在 rc.1 移到了新的 Session 寻址命名空间 `worktreeUi`：`WORKTREE_UI_METHODS` 的每个方法在 `surface-manifest.ts` 显式 `forward`，由 `worktree-ui-controller` 适配器经远端 agent 的 `NativeWorktreeUiBridge` 转给远端原生 `worktreeUi`；本地 `worktrees` 安全网仍兜底。草稿的四个入口方法先经共享 `materializeBlank` 单飞物化，五个控制动作在草稿上拒绝，归档回执只在内存里、宿主断开即清空。真实原生 UI 是否按预期工作（尤其首帧、归档清理与 owner-peer 授权）仍需下列验收证明。
 
-**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 0.4.0-rc.1 的原生 Forge UI 尚未完整验证**；`native3` 上已跑通 `native3-mirror-acceptance`（rc.1，54 项检查 pass），它证明的是同构建部署、能力广告、路由 active、工作区与会话镜像和 export 防护，不是打开 Forge 面板或观察远端 worktree；目前没有 Forge 面板/worktree 场景、截图或验收产物可引用。单测只覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、`worktreeUi` 的拒绝与本地安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`、`test/node/namespace-policy.test.ts`）；它们不能证明真实原生网关对 `forgePanel` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、`requestWorktree`/`restoreWorktree` 在 rc.1 面下的真实行为、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的验收矩阵（需按 rc.1 面重写，worktree 生命周期以 `worktreeUi` 为准），必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
+**为什么今天还不能算验收通过**：实现与单测已经落地，但**真实主机 0.4.0-rc.1 的原生 Forge 与 worktree UI 尚未完整验证**；`native3` 上已跑通 `native3-mirror-acceptance`（rc.1，54 项检查 pass），它证明的是同构建部署、能力广告、路由 active、工作区与会话镜像和 export 防护，不是打开 Forge 面板或观察远端 worktree；目前没有 Forge 面板/worktree 场景、截图或验收产物可引用。单测覆盖协议表与信封、桥的路由/分类（`packages/remote-agent/test/forge.test.ts`、`test/worktree.test.ts` 配替身原生网关与 manager）、本地适配与原生失败形状、草稿单飞应走的路径、`worktreeUi` 逐方法转发、草稿控制动作拒绝、归档回执路由与本地安全网测试（`packages/local-plugin/test/node/forge-controller.test.ts`、`worktree-ui-controller.test.ts`、`worktree-ui-adapter.test.ts`、`test/node/forge.test.ts`、`test/node/remote-worktree.test.ts`、`test/node/namespace-policy.test.ts`）；它们不能证明真实原生网关对 `forgePanel` / `worktreeUi` namespace 的 owner-peer 授权、原生 `follow` 的当前首帧、`requestWorktree`/`restoreWorktree` 在 rc.1 面下的真实行为、归档清理回执与真实原生 UI 的时序、以及原生 `restart-required` / `applied` 的实况。按 [specs/2026-12-27-remote-worktree.md](../specs/2026-12-27-remote-worktree.md) §12.1 的验收矩阵（需按 rc.1 面重写，worktree 生命周期以 `worktreeUi` 为准），必须用同一构建、临时隔离 `DSH_HOME` 与受管 `nohup` 主机的真实 UI 场景逐条观察；当前 `scripts/acceptance/scenarios/` 里没有这些场景。
 
 试过并失败的路径（或尚未试过的路径）：
 
@@ -98,7 +98,15 @@
 | 把 `host-restart-recovery` 等既有场景当作 Forge 启用验证 | 不是：它们不调用 `/bundles/ensure`，不观察官方套件选择或原生 Forge 面板 |
 | 直接跑真实主机会话 | `native3-mirror-acceptance` 已在 0.4.0-rc.1 真机上通过（54 项检查），但没有任何场景打开原生 Forge 面板或观察远端 worktree；0.4.0-rc.1 真实 UI 的 Forge 面板仍待完整验证 |
 
-**验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；按 rc.1 面逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生 Forge 面板方法、`worktreeUi` 在镜像会话上的明确拒绝（以及未来实现后 `requestWorktree`/`restoreWorktree` 等生命周期动作）、`worktree_enter` / `worktree_exit`、以及本地非镜像会话回归（worktree 生命周期方法已从 `forgePanel` 移入 `worktreeUi`，对应条目以 rc.1 真实描述符为准）。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
+**验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；按 rc.1 面逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生 Forge 面板方法、`worktreeUi` 在镜像会话上的 `requestWorktree`/`restoreWorktree` 等生命周期动作与草稿规则、归档后的 `worktreeCleanup` 回执、`worktree_enter` / `worktree_exit`、以及本地非镜像会话回归（worktree 生命周期方法已从 `forgePanel` 移入 `worktreeUi`，对应条目以 rc.1 真实描述符为准）。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
+
+### 镜像工作区的远端文件夹编辑（rc.1 Edit workspace）
+
+**用户看到的行为**：在侧栏镜像工作区右键 `Edit workspace`，或在 Session 面板点环境行：插件对话框显示宿主上的远端标题与默认环境文件夹（主目录在前、带远端可用性），可添加远端文件夹、设为主目录、移除、改名后保存。本地工作区仍打开原生对话框、原生本机选择与本机检查。本地环境记录、`WorkspaceView.path` 与设置面板不变。
+
+**为什么今天还不能算验收通过**：实现与单测已落地（`packages/local-plugin/test/node/mirror-workspace-edit.test.ts` 驱动真实 `registerHostApi` 与镜像夹具；`test/client/mirror-workspace-edit-dialog.test.ts` 与 `workspace-edit-routing.test.ts` 驱动插件对话框与 `editProject` 分流；`packages/remote-agent/test/workspace-environment.test.ts` 驱动真实 `RemoteAgentService` 与 HTTP 分发、替身 registry 环境存储；`packages/protocol/test/workspaces.test.ts` 校验路由与形状），但**没有真实主机 0.4.0-rc.1 的 UI 场景证据**：未在真实浏览器观察两个入口都打开插件对话框、原生与本插件对话框视觉一致、`pickRemoteDirectory` 在镜像编辑上下文里添加远端文件夹、真实 `workspaceRegistry.environments` 的路径校验与错误重标、以及另一客户端改远端环境后下次打开即见。单测只证明替身形状下的路由、错误码映射、保存顺序与对话框行为。
+
+**验收怎么做**：用同一构建、隔离 `DSH_HOME` 与受管 `nohup` 的临时 Git 主机，准备一个镜像工作区与两个远端目录；在真实 UI 场景里从右键菜单和 Session 面板各打开一次 `Edit workspace`，添加一个远端文件夹、改名、保存，然后断言远端 `workspace list`/环境资源与本地 `WorkspaceView.path` 变化；再从远端另一个客户端改文件夹后重新打开，确认对话框读到新列表；最后确认本地工作区仍打开原生对话框、`workspace.dialogs.directoryFlow` 槽位仍由 DSH 默认占用、`scripts/acceptance/scenarios/` 当前没有这一场景。
 
 ### 人工验收：需要一个人，不写进代码
 

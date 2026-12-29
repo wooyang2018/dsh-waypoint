@@ -41,6 +41,10 @@ import type {
   RemoteQuestionRequest,
   RemoteSessionEvent,
   RemoteWorkspace,
+  RemoteEnvironment,
+  RemoteEnvironmentCheckResult,
+  RemoteEnvironmentValue,
+  RemoteWorkspaceEnvironment,
   RenameSessionResult,
   RenameWorkspaceResult,
   RemoteSessionProjectionsValue,
@@ -214,6 +218,8 @@ function fieldHolds(check: Field, value: unknown): boolean {
       const element = guardFromShape(check.element)
       return value.every(entry => element(entry))
     }
+    case 'shape':
+      return guardFromShape(check.shape)(value)
   }
 }
 
@@ -289,6 +295,26 @@ export function isRemoteQuestionFrame(value: unknown): value is RemoteQuestionFr
 export const isRemoteWorkspace = guardFromShape(SHAPES.RemoteWorkspace) as (
   value: unknown,
 ) => value is RemoteWorkspace
+
+/** Guard for `GET /workspaces/:id/environment`. */
+export const isRemoteEnvironment = guardFromShape(SHAPES.RemoteEnvironment) as (
+  value: unknown,
+) => value is RemoteEnvironment
+
+/** Guard for the workspace title and default environment read. */
+export const isRemoteWorkspaceEnvironment = guardFromShape(SHAPES.RemoteWorkspaceEnvironment) as (
+  value: unknown,
+) => value is RemoteWorkspaceEnvironment
+
+/** Guard for `POST /workspace-resources/check`. */
+export const isRemoteEnvironmentCheckResult = guardFromShape(SHAPES.RemoteEnvironmentCheckResult) as (
+  value: unknown,
+) => value is RemoteEnvironmentCheckResult
+
+/** Guard for the stored environment the Host answers after an environment write. */
+export const isRemoteEnvironmentValue = guardFromShape(SHAPES.RemoteEnvironmentValue) as (
+  value: unknown,
+) => value is RemoteEnvironmentValue
 
 
 function isRemoteEvent(value: unknown): value is RemoteSessionEvent {

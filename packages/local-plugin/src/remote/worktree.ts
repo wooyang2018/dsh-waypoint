@@ -94,7 +94,7 @@ export function installMirroredWorktreeRefusal(ctx: Context, mirrors: SessionRou
 function refused(): LocalError {
   return new LocalError(
     'mirror/unsupported',
-    'a local worktree operation received a mirrored Session and was stopped before touching local files; mirrored worktree lifecycle forwarding is not available in this build',
+    'a local worktree operation received a mirrored Session and was stopped before touching local files; use the remote worktree controls in the Session instead',
     { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
   )
 }

@@ -14,7 +14,7 @@
 
 import { LocalError } from '../errors.ts'
 import type { UiTextKey } from '../messages.ts'
-import { FORGE_PANEL_METHODS, MANAGED_REMOTE_BUNDLES, type ForgePanelMethodSpec } from '@dsh-waypoint/protocol'
+import { FORGE_PANEL_METHODS, MANAGED_REMOTE_BUNDLES, WORKTREE_UI_METHODS, type ForgePanelMethodSpec, type WorktreeUiMethodSpec } from '@dsh-waypoint/protocol'
 import { REQUIRED_TITLE_SERVICE_METHODS } from './title-service-guard.ts'
 import { LOCAL_TITLE_WRITE_TYPES } from '../mirror/title-write-guard.ts'
 import { PATCHED_TERMINAL_METHODS } from './terminal-controller.ts'
@@ -164,13 +164,11 @@ export const MIRRORED_NAMESPACE_POLICY = {
   forgePanel: 'delegate',
   /**
    * rc.1 moved the worktree lifecycle out of `forgePanel` into its own
-   * Session-addressed `worktreeUi` namespace. The local `worktreeUi` service
-   * drives this machine's `worktrees` service against the shadow Session's
-   * local anchor, so a mirrored Session is refused explicitly rather than
-   * allowed to create or clean up a local worktree. Forwarding it to the owning
-   * host's `worktreeUi` is not implemented yet.
+   * Session-addressed `worktreeUi` namespace. The methods that address one
+   * Session are overridden to `forward` from the protocol's WORKTREE_UI_METHODS
+   * table below; a method the table does not name keeps the local native answer.
    */
-  worktreeUi: 'refuse',
+  worktreeUi: 'delegate',
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -284,12 +282,21 @@ export const MIRRORED_METHOD_POLICY = {
   'session/rename': 'forward',
   'session/selectModel': 'forward',
   'session/updateQueue': 'forward',
+  /**
+   * rc.1 replaced the unary `session/search` with this streamed operation, now
+   * served by the local full-text `sessionSearch` over the persisted logs. A
+   * mirror shadow is persisted (sessionData.create + flush) and indexed there
+   * like any other Session, so the local Host answers it for every Session and
+   * nothing is forwarded to the owning host.
+   */
+  'session/searchStream': 'delegate',
   /** The mirrored workspace registration is renamed on the host first. */
   'workspace/rename': 'forward',
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
   'workspace/pinSession': 'local-view',
   'workspace/unpinSession': 'local-view',
   ...Object.fromEntries(FORGE_PANEL_METHODS.map(spec => [`forgePanel/${spec.name}`, 'forward' as const])),
+  ...Object.fromEntries(WORKTREE_UI_METHODS.map(spec => [`worktreeUi/${spec.name}`, 'forward' as const])),
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -874,13 +881,8 @@ export const MIRRORED_PROJECTION_POLICY: Readonly<Record<string, MirroredProject
   },
   workingDirectoryHost: {
     owner: 'local-host',
-    kind: 'local-view',
-    reason: 'The host-side working-directory helper is local start-up state of the local host composition.',
-  },
-  toolExecHost: {
-    owner: 'local-host',
-    kind: 'local-view',
-    reason: 'Execution-host selection is a local host composition detail.',
+    kind: 'durable-replay',
+    reason: 'Folded from replayed workspace-root/change{host} events by the local WorkingDirectoryService; a mirror never writes it locally, and a change without host clears it.',
   },
 }
 
@@ -966,6 +968,7 @@ export type SurfaceKind =
   | 'http'
   | 'projection'
   | 'forge'
+  | 'worktree'
   | 'managed-bundle'
   | 'write-boundary'
   | 'host-service'
@@ -1041,6 +1044,7 @@ const GATEWAY_NAMESPACE_HANDLER: Readonly<Record<string, string>> = {
   commands: 'commands-catalog',
   fileUploads: 'local-host',
   forgePanel: 'forge-controller',
+  worktreeUi: 'worktree-ui-controller',
   llm: 'local-host',
   actionCards: 'local-façade',
   directoryPicker: 'local-host',
@@ -1078,7 +1082,7 @@ const GATEWAY_REASON: Readonly<Record<string, string>> = {
   llm: 'Model-configuration discovery is a local view with no Session state.',
   desktopFiles: 'Path-addressed; host/path-opening refuses owned remote paths while canOpen is a local availability probe.',
   forgePanel: 'Session-addressed FORGE_PANEL_METHODS are explicit forward rows; global and URL-addressed methods keep the native local implementation.',
-  worktreeUi: 'rc.1 worktree lifecycle is Session-addressed; a mirrored Session has no local worktree, and forwarding to the owning host is not implemented.',
+  worktreeUi: 'Session-addressed WORKTREE_UI_METHODS are explicit forward rows handled by the worktree-ui-controller adapter; a method outside the table keeps the local native answer.',
   actionCards: 'Card actions belong to the Agent that rendered the card; the façade has no handler, so a click fails loudly.',
 }
 
@@ -1166,6 +1170,16 @@ function forgeRows(): SurfaceManifestRow[] {
     surface: 'forge',
     policy: 'forward',
     handler: 'installRemoteForgeController',
+    details: { name: spec.name, mode: spec.mode, transport: spec.mode === 'stream' ? 'sse' : 'call', fields: spec.fields },
+  }))
+}
+
+function worktreeRows(): SurfaceManifestRow[] {
+  return WORKTREE_UI_METHODS.map((spec: WorktreeUiMethodSpec) => ({
+    id: `worktree/${spec.name}`,
+    surface: 'worktree',
+    policy: 'forward',
+    handler: 'installRemoteWorktreeUiController',
     details: { name: spec.name, mode: spec.mode, transport: spec.mode === 'stream' ? 'sse' : 'call', fields: spec.fields },
   }))
 }
@@ -1365,6 +1379,7 @@ function hostRows(): SurfaceManifestRow[] {
     row('session-rename', 'session-rename', 'forward', { services: ['sessionController'], label: 'remote session rename' }),
     row('workspace-rename', 'workspace-rename', 'forward', { services: ['workspaceController'], label: 'remote workspace rename' }),
     row('forge-controller', 'forge-controller', 'forward', { services: ['forgePanel'], label: 'gateway Forge panel routing', optional: true }),
+    row('worktree-ui-controller', 'worktree-ui-controller', 'forward', { services: ['worktreeUi'], label: 'gateway worktree UI routing', optional: true }),
     row('host-api', 'host-api', 'owner-api', { services: [], label: 'authenticated host API', rootEffect: true }),
     row('surface-enforcement', 'surface-enforcement', 'mirror-refuse', { services: [], label: 'mirrored surface enforcement', rootEffect: true }),
     row('classification-report', 'classification-report', 'report-only', { services: [], label: 'mirrored namespace classification', rootEffect: true }),
@@ -1384,6 +1399,7 @@ export function buildSurfaceManifest(): readonly SurfaceManifestRow[] {
     ...httpRows(),
     ...projectionRows(),
     ...forgeRows(),
+    ...worktreeRows(),
     ...bundleRows(),
     ...writeBoundaryRows(),
     ...hostRows(),
@@ -1399,6 +1415,7 @@ export function surfaceManifestCoverage(
     http: 0,
     projection: 0,
     forge: 0,
+    worktree: 0,
     'managed-bundle': 0,
     'write-boundary': 0,
     'host-service': 0,

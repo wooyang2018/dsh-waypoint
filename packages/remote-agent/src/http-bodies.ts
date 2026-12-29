@@ -132,6 +132,43 @@ export function asWorkspaceRequest(value: unknown): { path: string; title?: stri
   return { path: body.path.trim(), ...body.title === undefined ? {} : { title: body.title } }
 }
 
+/**
+ * Parse the `{ resources }` body of the rc.1 environment routes.
+ *
+ * Only framing: each entry must be an object with a non-empty string `path`, and
+ * `kind` (when present) must be `dir`. Whether the list is empty, repeats a
+ * directory or names one that does not exist on the Host is the Host
+ * environment store's own rule, answered by `setResources` with
+ * `workspace/environment-resources-invalid`; reimplementing that here would let
+ * the two answers drift. An unknown field is passed through untouched, as the
+ * native codec decides which fields the current release reads.
+ */
+export function asEnvironmentResourcesRequest(value: unknown): { resources: { kind: 'dir'; path: string }[] } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const resources = (value as Record<string, unknown>).resources
+  if (!Array.isArray(resources)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'resources must be an array' })
+  }
+  const parsed: { kind: 'dir'; path: string }[] = []
+  for (let index = 0; index < resources.length; index += 1) {
+    const entry: unknown = resources[index]
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: `resources[${index}] must be an object` })
+    }
+    const record = entry as Record<string, unknown>
+    if (record.kind !== undefined && record.kind !== 'dir') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: `resources[${index}].kind must be "dir"` })
+    }
+    if (typeof record.path !== 'string' || record.path.trim() === '') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: `resources[${index}].path must be a non-empty string` })
+    }
+    parsed.push({ ...record, kind: 'dir', path: record.path })
+  }
+  return { resources: parsed }
+}
+
 /** Require one non-empty string identity field. */
 function scheduleId(body: Record<string, unknown>, name = 'id'): string {
   const value = body[name]

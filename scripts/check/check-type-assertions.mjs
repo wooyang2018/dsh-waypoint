@@ -113,6 +113,13 @@ const ALLOWED = new Map([
       + 'and invoked without a local reconstruction or compatibility fallback',
   ],
   [
+    'packages/remote-agent/src/worktree.ts',
+    'the worktree UI bridge reads the optional native `typertGateway`, `worktreeUi` and '
+      + '`connection` services through Cordis `ctx.get`, which returns an untyped value; each cast is '
+      + 'confined to looking up the live service, whose methods are then checked before use and invoked '
+      + 'without a local reconstruction or compatibility fallback',
+  ],
+  [
     'packages/remote-agent/src/reference-agent.ts',
     'resolves optional native `sessionController` and `agents` services through Cordis `ctx.get`, which returns an untyped value; the casts are confined to looking up those live services before checking the method called',
   ],

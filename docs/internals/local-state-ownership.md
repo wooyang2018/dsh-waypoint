@@ -145,7 +145,7 @@ Forge 与受管套件的表也都只在内存里，且**不是** worktree 或面
 - 锚点目录本身（空目录）；
 - 端口转发（只在内存里，重连或重启失效）；
 - 终端会话归远端 DSH 原生终端控制器；本地只保存可重建的 `environment` 缓存，以及 `stateDir/owned-terminals.json` 的归属记录，供安全开关跨重启清理本插件创建的终端。
-- Forge 面板与 worktree 状态由远端 DSH 的原生 `forgePanel` / `worktrees` 持有：waypoint 不在本地保留工作树清单、阶段、阻塞、请求或 `ForgePanelState` 快照；镜像草稿的远端物化走 `PendingBlankSession` 单飞，不产生本地 worktree 记录。与 Forge 有关的本地状态只有 `#forgeCycles` 当前连接周期状态，只活在进程内。`mirrors.json` 不保存 Forge 字段；`plugin:client-ui-forge/worktree`、`plugin:worktree/created` / `entered` 是远端日志记录的重放投影。
+- Forge 面板与 worktree 状态由远端 DSH 的原生 `forgePanel` / `worktreeUi` 持有：waypoint 不在本地保留工作树清单、阶段、阻塞、请求或 `ForgePanelState` 快照；镜像草稿的远端物化走 `PendingBlankSession` 单飞，不产生本地 worktree 记录。与 Forge 有关的本地状态只有 `#forgeCycles` 当前连接周期状态，只活在进程内。`RemoteMirrorService.#worktreeUiArchiveReceipts` 是 rc.1 归档后 `worktreeCleanup` 的内存路由回执（本地 id → 宿主与远端 Session id），远端归档成功后才写入，宿主断开时清空，不持久化、不是 worktree 状态副本（[protocol.md](protocol.md)）。`mirrors.json` 不保存 Forge 字段；`plugin:client-ui-forge/worktree`、`plugin:worktree/created` / `entered` 是远端日志记录的重放投影。
 
 ## 3. 重建：seed 是一次有损投影
 
@@ -228,7 +228,8 @@ seeding 是一次性创建，不发出逐事件事件，依赖事件监听器的
 | 重命名 | **只远端** | 仅已物化镜像走 `renameRemoteFor`，只在远端接受标题后由重放的 `session/title` 更新投影，失败两侧都不写本地来源标题；空白插件与非镜像草稿遵循 DSH 原生规则，不提供重命名，不写入标题 |
 | 归档 | **远端先** | `remote/archive.ts` → `archiveRemoteFor` 先请求远端归档，成功后才 `#deleteShadow`；失败保留影子并拒绝 |
 | 队列变更 | **只转发** | `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机 `updateQueue`；`createMirrorInbox` 的 mutator 全答否，读远端后刷新 |
-| Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`；`RemoteForgePanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
+| 镜像工作区名称与文件夹（rc.1 Edit workspace） | **只走 Host API 转发远端** | 客户端 `installWorkspaceEditRouting` 对镜像工作区打开 `client/mirror-workspace-edit.tsx` 对话框；每次打开与检查都经 `host/mirror/workspace/*` → `RemoteHostsService` → 远端 `workspace/environment` 协议实时读取/写入。对话框只持有当前草稿列表的内存副本，关闭即弃；本地 `workspaceRegistry.environments` 与 `WorkspaceView.path` 不改，`workspace.list`/`follow` 不做环境投影，因此没有远端环境副本或本地第二写者 |
+| Forge 面板与 worktree 动作 | **整面板委托远端** | `remote/forge-controller.ts` 只对镜像替换 `FORGE_PANEL_METHODS`，`remote/worktree-ui-controller.ts` 只对镜像替换 `WORKTREE_UI_METHODS`；`RemoteForgePanels` / `RemoteWorktreeUiPanels` 转发后不写本地 `plugin:*`、不调用本地 `WorktreeCreations`、不在本地写 `request/cancel` 或创建目录；本地 `remote/worktree.ts` 仅在误路由时拒绝（安全网） |
 
 两个写表遵循同一个判据：**失败后不留下一个自称成功却无人能修的状态。** 重命名本地先写会让侧栏立刻改而远端保留原名，且本地标题会在下一次重建丢失；所以本地只重放远端 `session/title`。本机标题服务的早退是上层入口检查，`Session.append` 的专用重放授权是下层写入边界，两者都不生成标题回执。
 
