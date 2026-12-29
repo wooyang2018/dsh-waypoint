@@ -128,6 +128,17 @@
       }
     },
     {
+      "verb": "ui.sessionRows",
+      "args": {
+        "record": true
+      },
+      "expect": {
+        "rowCount": {
+          "min": 1
+        }
+      }
+    },
+    {
       "verb": "ui.press",
       "args": {
         "key": "Control+Shift+F"
@@ -149,6 +160,27 @@
       "verb": "session.list",
       "expect": {
         "newCount": 1
+      }
+    },
+    {
+      "verb": "ui.sessionRows",
+      "args": {
+        "since": "recorded",
+        "recordNew": true,
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "newCount": 1
+      }
+    },
+    {
+      "verb": "mirror.lookup",
+      "args": {
+        "useNew": true
+      },
+      "expect": {
+        "mirrored": true,
+        "matchesNewest": true
       }
     },
     {

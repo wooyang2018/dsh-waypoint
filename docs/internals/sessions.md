@@ -366,9 +366,9 @@ fork 不是复制一份日志。DSH `session/fork`（`@deepseek-ai/dsh-api-sessi
 |---|---|---|---|
 | 归档 | `packages/local-plugin/test/node/session-archive.test.ts`：远端先归档后删除影子、失败保留并通知、草稿只本地删除、能力门、远端归档/取消归档对同步的影响 | — | 验收场景 `session-archive`、`session-archive-refused`、`session-unarchive`、`session-create`；清单以 `scripts/acceptance/scenarios/` 为准 |
 | 重命名 | `test/node/remote-rename.test.ts`（已物化镜像远端先顺序、拒绝、能力、空标题与重建，以及 pending 草稿拒绝且不创建/不写）；`test/node/title-service-real.test.ts`（真实标题服务入口早退与写入保护）；`test/node/mirror-forge-drafts.test.ts`（Forge 与首条提示的共享物化） | — | `session-row-rename`（已物化镜像的行菜单改名到达远端日志） |
-| fork | `test/node/remote-refusals.test.ts`：默认边界、本地边界翻译、不可镜像分支、缺能力拒绝、两个拒绝码过线；`mirror-subagent-start.test.ts` 等相关转发路径 | `packages/local-plugin/test-e2e/session-fork.e2e.ts`：默认边界、显式 `atSeq`、拒绝码过线 | `session-fork`：`Ctrl+Shift+F` 后远端新增且仅新增一个子会话 |
+| fork | `test/node/remote-refusals.test.ts`：默认边界、本地边界翻译、不可镜像分支、缺能力拒绝、两个拒绝码过线；`mirror-subagent-start.test.ts` 等相关转发路径 | `packages/local-plugin/test-e2e/session-fork.e2e.ts`：默认边界、显式 `atSeq`、`session/fork-unavailable` 过线；V3 源会话的 `session/migration-required` 经服务层与原始线路过线（无页面路径不依赖模型，可用 `pnpm test:e2e:fork -- <ssh-target>` 单跑） | `session-fork`：`Ctrl+Shift+F` 后远端新增且仅新增一个子会话，侧栏新增并显示对应的镜像行（`ui.sessionRows` + `mirror.lookup`） |
 
-fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**空白行的界面与重命名边界。** DSH 原生不提供空白草稿的 Rename 入口，插件也不覆盖这个限制：没有注入按钮、对话框或标题替换，`blank`、历史、搜索与复用语义保持 DSH 原生。已物化镜像的原生行菜单走远端先改名；插件空白草稿的直接改名请求只拒绝而不物化。
+fork 是三者中唯一有无页面真主机层的：本地切点与错误码翻译在单测，实际管道与远端新增子会话在 e2e，用户按键后的结果在验收；其中旧格式源会话的 `session/migration-required` 只在无页面真主机层证明，因为镜像读取旧格式会话可能先迁移它，浏览器侧无法稳定保持未迁移状态。归档与重命名的实际写入是一次请求，因此直接由服务层与真浏览器验收覆盖。**空白行的界面与重命名边界。** DSH 原生不提供空白草稿的 Rename 入口，插件也不覆盖这个限制：没有注入按钮、对话框或标题替换，`blank`、历史、搜索与复用语义保持 DSH 原生。已物化镜像的原生行菜单走远端先改名；插件空白草稿的直接改名请求只拒绝而不物化。
 
 ## 9. 相关页
 

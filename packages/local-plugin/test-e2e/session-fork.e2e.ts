@@ -25,18 +25,21 @@
  *
  * Isolated on purpose: the host is added and removed inside one process, and the
  * whole remote side — a throwaway global npm prefix, a throwaway DSH home, and a
- * `nohup`-started `dsh web` — lives under `/tmp/waypoint-e2e`. The fork needs a
- * *completed turn* on the source Session, and no fixture can produce one: a
- * prompt has to run on the host's model, so the run is gated on
- * `SESSION_FORK_E2E_MODEL=1` and spends one model call. That call needs
- * `DEEPSEEK_API_KEY` in this process, and the key is written into the throwaway
- * home's environment — never into the user's profile or their running agent.
+ * `nohup`-started `dsh web` — lives under `/tmp/waypoint-e2e`. The default and
+ * explicit-boundary fork checks need a *completed turn* on the source Session,
+ * so they are gated on `SESSION_FORK_E2E_MODEL=1` and spend one model call; that
+ * call needs `DEEPSEEK_API_KEY` in this process, and the key is written into the
+ * throwaway home's environment — never into the user's profile or their running
+ * agent. The V3 `session/migration-required` check is model-free and runs without
+ * those variables.
  *
  * Usage:
  *   SESSION_FORK_E2E_MODEL=1 node --import tsx \
  *     packages/local-plugin/test-e2e/session-fork.e2e.ts <ssh-target>
+ *   node --import tsx packages/local-plugin/test-e2e/session-fork.e2e.ts <ssh-target>
  */
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,6 +48,7 @@ import { spawn } from 'node:child_process'
 import { resolveConfig } from '../src/config.ts'
 import { RemoteHostsService } from '../src/service.ts'
 import { findAgentTarball } from '../src/remote/provisioner.ts'
+import { v3SessionBytes } from './v3-session-fixture.ts'
 
 const target = process.argv[2]
 if (target === undefined) {
@@ -98,6 +102,55 @@ async function remoteBash(script: string): Promise<string> {
   })
 }
 
+/** One path segment in the JSONL provider's project-key spelling. */
+function projectKey(cwd: string): string {
+  let readable = ''
+  let separatorRun = false
+  for (let i = 0; i < cwd.length; i += 1) {
+    const ch = cwd[i]!
+    if (ch === '/' || ch === '\\' || ch === ':') {
+      if (!separatorRun) readable += '-'
+      separatorRun = true
+    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/u.test(ch)) {
+      readable += ch
+      separatorRun = false
+    } else {
+      readable += `~${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`
+      separatorRun = false
+    }
+  }
+  return `--${(readable.replace(/^-+/u, '') || 'root').slice(0, 251)}--`
+}
+
+/** Encode a Session id as one JSONL-provider path segment. */
+function encodeSegment(raw: string): string {
+  if (raw === '.') return '~002E'
+  if (raw === '..') return '~002E~002E'
+  let out = ''
+  for (const ch of raw) {
+    out += ch !== '~' && /^[A-Za-z0-9._-]$/u.test(ch)
+      ? ch
+      : `~${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`
+  }
+  return out
+}
+
+/**
+ * Publish one V3 Session artifact in the throwaway remote home.
+ *
+ * The JSONL provider selects the numerically highest canonical generation and
+ * classifies a v3 header as `migration-required`. The file is written through
+ * base64 so its compressed bytes cannot be altered by the shell.
+ */
+async function publishV3Session(id: string): Promise<string> {
+  const bytes = v3SessionBytes(id, WORKSPACE)
+  const path = `${WORKSPACE}/dsh-home/sessions/${projectKey(WORKSPACE)}/${encodeSegment(id)}/session.v3.jsonl.zstd`
+  await remoteBash(
+    `set -e\nmkdir -p "$(dirname '${path}')"\nprintf '%s' '${bytes.toString('base64')}' | base64 -d > '${path}'\ntest -s '${path}'`,
+  )
+  return path
+}
+
 /** One event as the agent's snapshot carries it. */
 interface WireEvent {
   readonly seq: number
@@ -133,13 +186,12 @@ async function awaitTurnEnd(
 }
 
 async function main(): Promise<void> {
-  if (process.env.SESSION_FORK_E2E_MODEL !== '1' || (process.env.DEEPSEEK_API_KEY ?? '') === '') {
+  const modelAllowed = process.env.SESSION_FORK_E2E_MODEL === '1' && (process.env.DEEPSEEK_API_KEY ?? '') !== ''
+  if (!modelAllowed) {
     process.stdout.write(
-      'session-fork e2e: a fork needs a completed turn, so this run prompts the host once.\n'
-        + 'It needs DEEPSEEK_API_KEY in this process and SESSION_FORK_E2E_MODEL=1, which is the\n'
-        + 'statement that one model call on the target is acceptable.\n',
+      'session-fork e2e: skipping the model-backed default/exact fork checks (needs DEEPSEEK_API_KEY and SESSION_FORK_E2E_MODEL=1); '
+        + 'still running the model-free V3 migration refusal check.\n',
     )
-    process.exit(2)
   }
 
   const stateDir = await mkdtemp(join(tmpdir(), 'dshwp-fork-e2e-'))
@@ -161,10 +213,10 @@ async function main(): Promise<void> {
     remoteStart: 'nohup',
   })
   const service = new RemoteHostsService(
-    { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
+    { logger: { info() {}, warn() {}, error() {}, debug() {} }, emit() {} } as never,
     config,
     {
-      localDshVersion: '0.3.0-rc.2',
+      localDshVersion: '0.4.0-rc.1',
       // Stands in for the Host's own credential resolver: the DSH app answers
       // from its credential store, and this run answers from its environment.
       resolveModelKey: async () => process.env.DEEPSEEK_API_KEY,
@@ -176,7 +228,12 @@ async function main(): Promise<void> {
   check('the throwaway workspace exists on the host', true)
 
   await service.start()
-  const added = await service.add({ sshTarget, label: 'e2e-session-fork', autoConnect: false })
+  const added = await service.add({
+    sshTarget,
+    label: 'e2e-session-fork',
+    autoConnect: false,
+    modelSource: 'direct',
+  })
   cleanup.push(async () => { await service.remove(added.id).catch(() => {}) })
 
   const connected = await service.connect(added.id)
@@ -214,6 +271,42 @@ async function main(): Promise<void> {
   // Advertised only when the host's own controller has `fork`, so this is the
   // capability the mirror checks before it forwards anything.
   check('the host advertises session.fork', health.capabilities.includes('session.fork'))
+
+  // A real V3 stored generation with a completed turn: `allowMigration: false`
+  // must be refused by the host's own `sessionController.fork`, and both the
+  // service and the raw wire must keep `session/migration-required`. This is
+  // model-free and runs even when the paid fork checks are skipped.
+  const v3Source = `session-${randomUUID()}`
+  const v3Path = await publishV3Session(v3Source)
+  const beforeV3 = (await client.listSessions()).sessions.map(session => session.sessionId)
+  let serviceRefusal: unknown
+  try {
+    await service.forkSession(added.id, v3Source, { allowMigration: false })
+  } catch (error: unknown) {
+    serviceRefusal = error
+  }
+  const serviceMigrationCode = (serviceRefusal as { details?: { remoteCode?: unknown } } | undefined)?.details?.remoteCode
+  check(
+    'a V3 source is refused as session/migration-required by the service',
+    serviceMigrationCode === 'session/migration-required',
+    `${String(serviceMigrationCode ?? serviceRefusal)} (${v3Path})`,
+  )
+  const rawMigrationRefusal = await client.forkSession(v3Source, { allowMigration: false }).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  check(
+    'the raw wire answer carries session/migration-required for the V3 source',
+    (rawMigrationRefusal as { code?: unknown } | undefined)?.code === 'session/migration-required',
+    String((rawMigrationRefusal as { code?: unknown } | undefined)?.code ?? rawMigrationRefusal),
+  )
+  const afterV3 = (await client.listSessions()).sessions.map(session => session.sessionId)
+  check(
+    'the V3 refusal creates no child Session',
+    afterV3.filter(id => !beforeV3.includes(id)).length === 0,
+    afterV3.filter(id => !beforeV3.includes(id)).join(', ') || 'no new session',
+  )
+  if (!modelAllowed) return
 
   const workspaces = await client.listWorkspaces()
   const workspace = workspaces.find(entry => entry.path === WORKSPACE)

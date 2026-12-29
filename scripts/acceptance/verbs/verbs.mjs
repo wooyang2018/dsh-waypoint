@@ -93,7 +93,9 @@ import {
  * @property {Record<string, unknown>} scratch Values one step hands to the next.
  *   Keys in use, and who writes them: `remoteSessionId` / `localSessionId`
  *   (`session.create`), `blankLocalSessionId` (`session.blank`), `newSessionId`
- *   (`session.awaitNew`), and `sessionIds` (`session.list` with `record: true`).
+ *   (`session.awaitNew`, `session.list`), `newLocalSessionId` (`ui.sessionRows`
+ *   with `recordNew: true`), `visibleSessionRows` (`ui.sessionRows` with
+ *   `record: true`), and `sessionIds` (`session.list` with `record: true`).
  *   Every reader takes `args.<name>` first, so a scenario can override what the
  *   previous step recorded; `compare: true` / `useNew` / `blank` are the three
  *   arguments that choose between those sources.
@@ -738,18 +740,22 @@ export const CORE_VERBS = {
     const api = requireApi(context)
     const localSessionId = String(
       context.args.localSessionId
+      ?? (context.args.useNew === true ? context.scratch.newLocalSessionId : undefined)
       ?? (context.args.blank === true ? context.scratch.blankLocalSessionId : context.scratch.localSessionId)
       ?? '',
     )
     if (localSessionId === '') throw new Error('mirror.lookup needs args.localSessionId or a preceding session.create')
     const target = await api.mirrorFor(localSessionId)
     const mirrored = target !== null
+    const remoteSessionId = mirrored ? String(target.remoteSessionId) : ''
+    const newestRemoteId = String(context.scratch.newSessionId ?? '')
     exact(context.checks, `${context.step}.core.mirrored`, 'the local Session maps to a remote one', mirrored, mirrored ? String(target.remoteSessionId) : 'no mirror record')
     return {
       mirrored,
       hostId: mirrored ? String(target.hostId) : '',
-      remoteSessionId: mirrored ? String(target.remoteSessionId) : '',
+      remoteSessionId,
       matchesCreated: mirrored && String(target.remoteSessionId) === String(context.scratch.remoteSessionId ?? ''),
+      matchesNewest: mirrored && newestRemoteId !== '' && remoteSessionId === newestRemoteId,
     }
   },
 

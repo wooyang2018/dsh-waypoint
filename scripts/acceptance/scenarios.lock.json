@@ -34,7 +34,7 @@
     "session-continuation.scenario.json": "9a64c3913cce5afed2b466fc2c44332eadf41e799a0750531a51130c79199c3c",
     "session-create.scenario.json": "74cf09002241f2cf92b40ed30d9f0c314d4ae8ac071dbf775524e35d5145c9c4",
     "session-feedback-ui.scenario.json": "30c1ef7ffac423347b3d95375d7f1ad9ce6ba51a2b2cb900ff0a85fc32b41511",
-    "session-fork.scenario.json": "d208a2ce7d8da2f26d05b0959439d7dd1d6608fc28c17974c8e1f563d33164ae",
+    "session-fork.scenario.json": "bc4d27dd4a8ebcf7e7ad3776bb2464d6a76f70b9d7b78fd273a4981bff43c991",
     "session-goal-counts.scenario.json": "be0bc760dc742993814dda3c8413a1c0312659776b86dd22429d3e2ad7d2590f",
     "session-goal-rounds.scenario.json": "ae458b1a99fba0f8068b815e666b1b92701a994ae03faedfd9c1c24304d69290",
     "session-id-copy.scenario.json": "1eac24256838b08f8076c4d493b2b70b03be4788b4b10029ad3740c97c45cccd",

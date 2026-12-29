@@ -236,6 +236,54 @@ test('a portal does not leak into an ordinary read', async t => {
   }
 })
 
+test('ui.sessionRows records the visible Session rows and reports the new one', async t => {
+  const started = await launch()
+  skipWhenNoBrowser(started, t)
+  const page = await started.browser.newPage()
+  try {
+    await page.setContent(`
+      <div data-row-key="session:existing" style="width:120px;height:20px">existing</div>
+      <div data-row-key="session:hidden" style="display:none">hidden</div>
+      <div data-row-key="workspace:ignored" style="width:120px;height:20px">workspace</div>
+    `)
+    const verb = UI_VERBS['ui.sessionRows']
+    assert.ok(verb !== undefined, 'the ui.sessionRows verb must exist')
+    /** @type {Record<string, unknown>} */
+    const scratch = {}
+    /** @param {Record<string, unknown>} args */
+    const invoke = args => verb({
+      step: 'step1.ui.sessionRows',
+      destination: 'local',
+      facts: /** @type {any} */ ({}),
+      state: /** @type {any} */ ({}),
+      requirements: /** @type {any} */ ({}),
+      checks: [],
+      args,
+      scratch,
+      api: undefined,
+      hostLogPath: undefined,
+      page,
+      outDir: process.cwd(),
+    })
+    const recorded = await invoke({ record: true })
+    assert.equal(recorded.rowCount, 1)
+    assert.equal(recorded.newCount, 0, 'a first read has no baseline to compare against')
+    await page.evaluate(() => {
+      const view = /** @type {any} */ (globalThis)
+      const fresh = view.document.createElement('div')
+      fresh.setAttribute('data-row-key', 'session:fresh')
+      fresh.setAttribute('style', 'width:120px;height:20px')
+      fresh.textContent = 'fresh'
+      view.document.body.append(fresh)
+    })
+    const after = await invoke({ since: 'recorded', recordNew: true })
+    assert.equal(after.newCount, 1)
+    assert.equal(after.newLocalSessionId, 'fresh')
+  } finally {
+    await started.browser.close()
+  }
+})
+
 test('cookies stored for 127.0.0.1 are never sent to another loopback authority', async t => {
   // Each published endpoint gets its own loopback authority, so a long-lived
   // browser jar for 127.0.0.1 is not sent to another tunnel's page.

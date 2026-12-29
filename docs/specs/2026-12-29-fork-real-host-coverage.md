@@ -1,6 +1,6 @@
 # 镜像会话 fork 的真主机覆盖
 
-状态：待批准（super-spec，Standard）。
+状态：已批准，已实施（super-spec，Standard）。
 
 ## 1. 背景与目标
 
