@@ -14,8 +14,9 @@ import { describe, it } from 'node:test'
 import { LocalError } from '../../src/errors.ts'
 import { HOST_API_PATH } from '../../src/host-api/contract.ts'
 import { registerHostApi } from '../../src/host-api/handler.ts'
+import type { MirrorLocalFiles } from '../../src/mirror/service.ts'
 import { mirroredNamespaceFixture } from '../support/mirrored-namespace-fixture.ts'
-import { REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
+import { DEFAULT_CAPABILITIES, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 
 /** Assert the non-forwarding refusal shape: `mirror/unsupported` with the given ui key. */
 function refusesWith(error: unknown, key: string): true {
@@ -23,6 +24,23 @@ function refusesWith(error: unknown, key: string): true {
   assert.equal(error.code, 'mirror/unsupported')
   assert.deepEqual(error.ui, { key })
   return true
+}
+
+/** A local-file seam holding the given absolute paths. */
+function localFilesWith(entries: Record<string, string | Buffer>): MirrorLocalFiles {
+  return {
+    async stat(path) {
+      const value = entries[path]
+      if (value === undefined) throw new Error(`ENOENT: ${path}`)
+      const data = typeof value === 'string' ? Buffer.from(value) : value
+      return { isFile: () => true, isDirectory: () => false, size: data.byteLength }
+    },
+    async readFile(path) {
+      const value = entries[path]
+      if (value === undefined) throw new Error(`ENOENT: ${path}`)
+      return typeof value === 'string' ? Buffer.from(value) : value
+    },
+  }
 }
 
 /** The child address a mirror fixture's fake host expects. */
@@ -80,17 +98,147 @@ describe('mirrored subagent prompt forwarding', () => {
     }
   })
 
-  it('refuses a file part before sending anything', async () => {
+  it('carries a file part as bytes the host can admit', async () => {
     const f = await mirroredNamespaceFixture()
     try {
+      const bytes = Buffer.from('the notes')
+      const ref = { attachmentId: 'sha256:file' }
+      f.setLocalAttachment(ref, { data: bytes, name: 'notes.txt' })
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        ...promptRequest(),
+        content: [
+          { type: 'text', text: 'read this' },
+          { type: 'file', attachment: ref, name: 'notes.txt' },
+        ],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [
+        { type: 'text', text: 'read this' },
+        { type: 'file', data: bytes.toString('base64'), name: 'notes.txt' },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('resolves a local @ file reference into bytes and rewrites the text', async () => {
+    const local = '/data/local/notes.md'
+    const f = await mirroredNamespaceFixture({
+      localFiles: localFilesWith({ [local]: '# local notes\n' }),
+      platform: 'linux',
+    })
+    try {
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        ...promptRequest(),
+        content: [{ type: 'text', text: `@${local} summarize` }],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [
+        { type: 'text', text: '[notes.md] summarize' },
+        { type: 'file', data: Buffer.from('# local notes\n').toString('base64'), name: 'notes.md' },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('leaves a remote @ path as text instead of reading this machine', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const remoteOnly = '/srv/remote-only/notes.md'
+      f.mirrors.noteMintedRemotePath(remoteOnly, 'host-test')
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        ...promptRequest(),
+        content: [{ type: 'text', text: `@${remoteOnly} summarize` }],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [
+        { type: 'text', text: `@${remoteOnly} summarize` },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('accepts a browser-encoded image part unchanged', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        ...promptRequest(),
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image', data: image.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+        ],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [
+        { type: 'text', text: 'look' },
+        { type: 'image', data: image.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('inserts a staged upload at the original position of a stripped file part', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const bytes = Buffer.from('staged continuation bytes')
+      const staged = await f.mirrors.stageSubagentAttachment(f.childSessionId, {
+        type: 'file',
+        data: bytes.toString('base64'),
+        name: 'notes.txt',
+      })
+      assert.equal(staged.handled, true)
+      if (!staged.handled) return
+      const associated = f.mirrors.associateSubagentPromptParts(f.childSessionId, 'request-2', [
+        { index: 1, receiptId: staged.value.receiptId },
+      ])
+      assert.deepEqual(associated, { handled: true })
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        requestId: 'request-2',
+        delivery: 'queue',
+        content: [
+          { type: 'text', text: 'before' },
+          { type: 'text', text: 'after' },
+        ],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[0]?.request.content, [
+        { type: 'text', text: 'before' },
+        { type: 'file', data: bytes.toString('base64'), name: 'notes.txt' },
+        { type: 'text', text: 'after' },
+      ])
+      // One continuation consumes the association: the same request id later
+      // carries only its own content.
+      await f.mirrors.forwardSubagentPrompt(f.childSessionId, {
+        requestId: 'request-2',
+        delivery: 'queue',
+        content: [{ type: 'text', text: 'again' }],
+      })
+      assert.deepEqual(f.calls.subagentPrompts[1]?.request.content, [
+        { type: 'text', text: 'again' },
+      ])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('refuses a continuation file when the agent predates the prompt-files capability', async () => {
+    const f = await mirroredNamespaceFixture({ platform: 'linux' })
+    try {
+      f.hostCalls.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.prompt-files'))
+      const bytes = Buffer.from('bytes')
+      const staged = await f.mirrors.stageSubagentAttachment(f.childSessionId, {
+        type: 'file',
+        data: bytes.toString('base64'),
+        name: 'notes.txt',
+      })
+      assert.equal(staged.handled, true, 'staging itself does not depend on the host capability')
       await assert.rejects(
         f.mirrors.forwardSubagentPrompt(f.childSessionId, {
           ...promptRequest(),
-          content: [{ type: 'file', attachment: { attachmentId: 'sha256:file' }, name: 'notes.txt' }],
+          content: [{ type: 'text', text: `@/data/local/missing.md` }],
         }),
-        (error: unknown) => refusesWith(error, 'error.mirrorUnsupported'),
+        (error: unknown) => refusesWith(error, 'error.agentOutdated'),
       )
-      assert.deepEqual(f.calls.subagentPrompts, [])
+      assert.deepEqual(f.calls.subagentPrompts, [], 'nothing crosses to an agent that cannot carry the file')
     } finally {
       await f.teardown()
     }

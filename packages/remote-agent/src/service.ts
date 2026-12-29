@@ -623,6 +623,16 @@ export class RemoteAgentService {
         // cancels the child's live turn. Each is advertised only when its method
         // exists, because a release can expose one without the other.
         ...typeof this.#subagentControl()?.prompt === 'function' ? ['subagent.prompt' as const] : [],
+        // A continuation prompt admits files through the same staging path the
+        // start route uses, and DSH's `subagents.prompt` needs the attachment
+        // store to pass the durable reference through. Its own capability
+        // because an older agent advertises `subagent.files` for starts and
+        // still refuses a file on a continuation.
+        ...typeof this.#subagentControl()?.prompt === 'function'
+          && this.#fileUploadsService() !== undefined
+          && this.#attachmentAdmission() !== undefined
+          ? ['subagent.prompt-files' as const]
+          : [],
         ...typeof this.#subagentControl()?.interruptByUser === 'function' ? ['subagent.interrupt' as const] : [],
         // Feedback writes append to the Session log the host owns. Advertised
         // only when the service composes the write, so a client refuses before
@@ -1288,7 +1298,9 @@ export class RemoteAgentService {
    * Delegates to {@link promptForwardedSubagent}, so the parent-child
    * verification and the error vocabulary are shared with the module-level test
    * that proves them. The host's own `prompt` admits image parts into its
-   * attachment store; this route performs no admission of its own.
+   * attachment store; forwarded `file` parts are admitted here through the
+   * host's file upload store first, because that call passes file references
+   * through without staging their bytes.
    *
    * @param sessionId - remote parent Session that owns the child.
    * @param childId - the child Session id the start answered with.
@@ -1296,13 +1308,20 @@ export class RemoteAgentService {
    * @param signal - caller cancellation, forwarded to the host.
    * @returns the accepted message's inbox identity.
    */
-  promptSubagent(
+  async promptSubagent(
     sessionId: string,
     childId: string,
     request: SubagentPromptRequest,
     signal?: AbortSignal,
   ): Promise<SubagentPromptReceipt> {
-    return promptForwardedSubagent(this.ctx, sessionId, childId, request, signal)
+    return promptForwardedSubagent(
+      this.ctx,
+      sessionId,
+      childId,
+      request,
+      signal,
+      (session, data, name) => this.#admitForwardedFileReference(session, data, name),
+    )
   }
 
   /**
@@ -1629,7 +1648,12 @@ export class RemoteAgentService {
    * @returns the stored reference, which the child's message cites.
    */
   async #admitForwardedFileReference(sessionId: string, data: string, name: string | undefined): Promise<unknown> {
-    const stored = await this.#stageForwardedFile(sessionId, data, name)
+    // `fileUploads` refuses to stage under a subagent-origin Session, so a
+    // nested child's parent cannot receive the bytes. The store is
+    // content-addressed, so staging under the subtree's ordinary ancestor
+    // yields the identical reference the child cites.
+    const stagingSessionId = await ordinaryStagingSession(this.ctx, sessionId)
+    const stored = await this.#stageForwardedFile(stagingSessionId, data, name)
     if (stored.file === undefined) {
       // A `fileUploads` that answers only a receipt cannot serve this route. Said
       // as a capability-shaped refusal rather than a broken reference: the bytes
@@ -3607,23 +3631,7 @@ async function assertSubagentChild(
   parentSessionId: string,
   childId: string,
 ): Promise<void> {
-  const sessions = ctx.get('sessions') as
-    | { get?(id: SessionId): { readonly header: SessionHeader } | undefined }
-    | undefined
-  const live = sessions?.get?.(childId as SessionId)
-  let header: SessionHeader | undefined = live?.header
-  if (header === undefined) {
-    const persistence = ctx.get('sessionPersistence') as
-      | { stat?(id: SessionId): Promise<{ readonly header: SessionHeader } | undefined> }
-      | undefined
-    if (typeof persistence?.stat === 'function') {
-      try {
-        header = (await persistence.stat(childId as SessionId))?.header
-      } catch {
-        header = undefined
-      }
-    }
-  }
+  const header = await readSessionHeader(ctx, childId)
   if (header === undefined) {
     throw new RemoteProtocolError({
       code: 'subagent/not-resumable',
@@ -3640,6 +3648,63 @@ async function assertSubagentChild(
   }
 }
 
+/**
+ * Read one Session header from the live table or persistence without resuming.
+ *
+ * Both lookups are structural because a profile can compose them separately;
+ * a missing service or a persistence error answers `undefined` rather than
+ * turning an authorization check into a server fault.
+ *
+ * @param ctx - host context carrying `sessions` and/or `sessionPersistence`.
+ * @param sessionId - Session to inspect.
+ * @returns the durable header, when either source holds it.
+ */
+async function readSessionHeader(ctx: Context, sessionId: string): Promise<SessionHeader | undefined> {
+  const sessions = ctx.get('sessions') as
+    | { get?(id: SessionId): { readonly header: SessionHeader } | undefined }
+    | undefined
+  const live = sessions?.get?.(sessionId as SessionId)
+  if (live?.header !== undefined) return live.header
+  const persistence = ctx.get('sessionPersistence') as
+    | { stat?(id: SessionId): Promise<{ readonly header: SessionHeader } | undefined> }
+    | undefined
+  if (typeof persistence?.stat !== 'function') return undefined
+  try {
+    return (await persistence.stat(sessionId as SessionId))?.header
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve the Session a forwarded file should be staged under.
+ *
+ * `fileUploads.uploadStream` admits only ordinary Sessions (`origin` is not
+ * `subagent`), while a nested child's direct parent is itself a child. Files
+ * are stored content-addressed, so staging under the subtree's ordinary
+ * ancestor produces the exact reference the child message cites.
+ *
+ * @param ctx - host context for live and persisted headers.
+ * @param sessionId - Session the forwarded subagent route names.
+ * @returns the first non-subagent Session up the parent chain, or the input
+ *   when no header proves a different one.
+ */
+async function ordinaryStagingSession(ctx: Context, sessionId: string): Promise<string> {
+  const seen = new Set<string>()
+  let current = sessionId
+  for (let depth = 0; depth < 64; depth++) {
+    if (seen.has(current)) break
+    seen.add(current)
+    const header = await readSessionHeader(ctx, current)
+    if (header === undefined) break
+    if (header.origin !== 'subagent') return current
+    const parent = header.parentSession === undefined ? '' : String(header.parentSession)
+    if (parent === '') break
+    current = parent
+  }
+  return current
+}
+
 /** The subagent control methods this composition provides, or undefined. */
 function subagentControlOf(ctx: Context): ForwardedSubagentControl | undefined {
   return contextService<ForwardedSubagentControl>(ctx, 'subagents')
@@ -3650,16 +3715,20 @@ function subagentControlOf(ctx: Context): ForwardedSubagentControl | undefined {
  *
  * The image parts travel as encoded bytes and are admitted by the host's own
  * `subagents.prompt` (which calls `admitPromptContent`), so this function never
- * pre-admits: doing so would mint a reference its own call cannot resolve. A
- * `file` part is refused here because DSH's subagent prompt content union is
- * text and image only, and silently dropping it would send a prompt missing
- * what the caller attached.
+ * pre-admits images: doing so would mint a reference its own call cannot
+ * resolve. A `file` part is admitted here through the caller's `admitFile`
+ * (the host stages its bytes under an ordinary ancestor Session and returns a
+ * content-addressed reference), because `subagents.prompt` passes a file
+ * reference through `admitPromptContent` without touching its own store.
  *
  * @param ctx - host context carrying `subagents`.
  * @param parentSessionId - parent Session named by the route.
  * @param childId - child Session named by the route.
  * @param request - identity, delivery, content and optional browser zone.
  * @param signal - caller cancellation, forwarded to the host.
+ * @param admitFile - stages one forwarded file's bytes and returns its
+ *   reference; absent on a host that cannot admit files, in which case a file
+ *   part is refused before anything is sent.
  * @returns the accepted message's inbox identity.
  * @throws RemoteProtocolError for an incapable host, a wrong parent, or a
  *   refusal translated into the subagent error vocabulary.
@@ -3670,6 +3739,7 @@ export async function promptForwardedSubagent(
   childId: string,
   request: SubagentPromptRequest,
   signal?: AbortSignal,
+  admitFile?: AdmitForwardedFileReference,
 ): Promise<SubagentPromptReceipt> {
   const control = subagentControlOf(ctx)
   if (typeof control?.prompt !== 'function') {
@@ -3679,16 +3749,39 @@ export async function promptForwardedSubagent(
       details: { childSessionId: childId },
     })
   }
-  if (request.content.some(part => (part as { type?: unknown }).type === 'file')) {
+  await assertSubagentChild(ctx, parentSessionId, childId)
+  const hasFile = request.content.some(part => (part as { type?: unknown }).type === 'file')
+  if (hasFile && admitFile === undefined) {
     throw new RemoteProtocolError({
-      code: 'request/invalid',
-      message: 'subagent prompts carry text and image parts only; a file part cannot be forwarded',
+      code: 'subagent/unsupported',
+      message: `this host cannot admit a forwarded file for a subagent prompt; nothing was sent to ${childId}`,
+      details: { childSessionId: childId },
     })
   }
-  await assertSubagentChild(ctx, parentSessionId, childId)
+  let content: readonly unknown[] = request.content
+  if (hasFile && admitFile !== undefined) {
+    content = await Promise.all(
+      request.content.map(async part => {
+        const record = part as { type?: unknown; data?: unknown; name?: unknown }
+        if (record.type !== 'file') return part
+        if (typeof record.data !== 'string') {
+          throw new RemoteProtocolError({
+            code: 'request/invalid',
+            message: 'file part is invalid',
+          })
+        }
+        const attachment = await admitFile(
+          parentSessionId,
+          record.data,
+          typeof record.name === 'string' ? record.name : undefined,
+        )
+        return { type: 'file' as const, attachment }
+      }),
+    )
+  }
   try {
     const receipt = await control.prompt(
-      { ...request, childSessionId: childId },
+      { ...request, childSessionId: childId, content },
       signal ?? new AbortController().signal,
     )
     return { messageId: String(receipt.messageId) }

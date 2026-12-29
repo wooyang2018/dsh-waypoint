@@ -59,6 +59,7 @@ import type {
   PromptContentPart,
   PromptDeliveryMode,
   PromptFilePart,
+  AgentCapability,
   StartSubagentRequest,
   StartSubagentResult,
   SubagentInterruptReceipt,
@@ -80,7 +81,6 @@ import { LocalError, asLocalError } from '../errors.ts'
 import {
   MAX_FORWARDED_FILE_BYTES,
   MAX_FORWARDED_FILE_MB,
-  assertForwardedPromptBudget,
 } from '../limits.ts'
 import { outdatedAgent } from '../remote/surface-manifest.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
@@ -102,13 +102,13 @@ import { ReplayEngine } from './replay/engine.ts'
 import { createReplayState } from './replay/state.ts'
 import { ProjectionLock } from './projection-lock.ts'
 import {
-  forwardFilePart,
-  forwardImagePart,
   prefetchAttachments,
   seedAttachments,
   type AttachmentContext,
   type AttachmentStore,
 } from './attachments.ts'
+import { planPromptContent, type PlannedStagedAttachment } from './content-plan.ts'
+import { SubagentAttachmentStaging } from './subagent-staging.ts'
 import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
 import { MAX_CONCURRENT_POLLS, MAX_CONCURRENT_POLLS_PER_HOST, PollGatePool } from './poll-gate.ts'
@@ -119,7 +119,7 @@ import { QuestionBridge } from './question-bridge.ts'
 import { PendingQueueBridge } from './pending-queue.ts'
 import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
-import { localSeq, readAllBytes, runBounded } from './util.ts'
+import { localSeq, runBounded } from './util.ts'
 import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
   agentPresetState,
@@ -134,6 +134,9 @@ import type {
   ArchiveWorkspaceSessionResult,
   HostNotice,
   MirrorWorkspaceState,
+  SubagentAttachmentStageResult,
+  SubagentPromptPartPosition,
+  SubagentPromptPartsResult,
   SyncHostResult,
   UnarchiveArchivedResult,
 } from '../host-api/contract.ts'
@@ -163,7 +166,6 @@ import type {
   WorkspaceRecord,
 } from './types.ts'
 import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seedableInboxEvents,
-  attachmentIdentity,
   canonicalPath,
   declaresTimedQuestions,
   isCompactionCheckpoint,
@@ -815,124 +817,6 @@ export interface MirrorSessionFactory {
 }
 
 /**
- * Translate one activation prompt into the parts this route forwards.
- *
- * Text travels as text. A staged `file` is read out of the *local* attachment
- * store and forwarded as bytes, because a receipt is per-Host authority and
- * cannot cross the tunnel — the host admits the bytes into its own store and
- * cites its own reference (see `PromptFilePart` and `#admitForwardedFileReference`
- * on the agent). That is the same admission the prompt route performs, which is
- * why this route no longer has to refuse a file outright. A staged `image` is
- * read the same way and forwarded as base64 plus its media type: the host
- * normalizes it through `attachments.admitPromptContent` and cites the
- * normalized reference it mints, so the two attachment kinds keep their
- * separate admission paths.
- *
- * Two refusals, both before anything crosses:
- *
- * - A host without `subagent.files` has the start route and not the admission
- *   inside it. Sending the bytes anyway would have that host refuse a start it
- *   otherwise serves, which reads as a broken plugin rather than as an agent one
- *   release behind — so the capability is what this checks, and the refusal is
- *   the same `outdatedAgent` every other forwarded route raises.
- * - A host without `subagent.images` likewise cannot admit an image, so an
- *   image is refused before sending rather than rejected on the host after the
- *   child has already been requested.
- * - A file over the forward limit fails here with the limit named. The number is
- *   `MAX_FORWARDED_FILE_BYTES`, derived from the agent's own body cap, so raising
- *   the cap moves both ends together.
- *
- * @param prompt - the activation spec's prompt, as DSH handed it over.
- * @param hostId - host the start is going to, for the capability check.
- * @param hosts - host registry, for the capability check.
- * @param store - local attachment store the staged bytes are read from.
- * @param localSessionId - the mirrored parent, for the refusal's details.
- * @returns the wire parts, in the order DSH produced them.
- * @throws LocalError for an image, an unforwardable file, or an incapable host.
- */
-async function subagentPromptParts(
-  prompt: readonly ForwardedSubagentPromptPart[],
-  hostId: string,
-  hosts: Pick<RemoteHostsService, 'supportsAgent'>,
-  store: AttachmentStore | undefined,
-  localSessionId: string,
-): Promise<readonly StartSubagentRequest['prompt'][number][]> {
-  const parts: StartSubagentRequest['prompt'][number][] = []
-  /** Object ids already forwarded, so one attachment is never carried twice. */
-  const forwarded = new Set<string>()
-  for (const part of prompt) {
-    if (part.type === 'text') {
-      if (typeof part.text !== 'string') continue
-      parts.push({ type: 'text', text: part.text })
-      continue
-    }
-    if (part.type !== 'file' && part.type !== 'image') {
-      throw new LocalError(
-        'mirror/unsupported',
-        `subagent start: a mirrored Session can forward text, file and image parts; a ${part.type} part has no admission path on the host`,
-        { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
-      )
-    }
-    if (store === undefined) {
-      // The bytes cannot become bytes on this machine at all, and the generic
-      // "the start failed" sentence would send the user looking at the host.
-      throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
-        retryable: false,
-        ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
-      })
-    }
-    const isImage = part.type === 'image'
-    if (!hosts.supportsAgent(hostId, isImage ? 'subagent.images' : 'subagent.files')) {
-      throw outdatedAgent('subagent start', hostId, localSessionId)
-    }
-    const attachment = part.attachment
-    if (attachment === undefined) {
-      throw new LocalError('request/invalid', `subagent start: ${isImage ? 'an image' : 'a file'} part carries no attachment`, {
-        retryable: false,
-        ui: { key: 'error.mirrorAttachmentNotStaged' },
-      })
-    }
-    // The same identity rule the prompt path uses: one file, one copy.
-    const identity = attachmentIdentity(attachment)
-    if (identity !== undefined && forwarded.has(identity)) continue
-    if (identity !== undefined) forwarded.add(identity)
-    if (isImage) {
-      const image = await forwardImagePart({ attachment, ...part.name === undefined ? {} : { name: part.name } }, store)
-      if (image.type !== 'image') {
-        throw new LocalError('mirror/unsupported', 'subagent start: the local attachment store answered a non-image part', {
-          retryable: false,
-          ui: { key: 'error.mirrorUnsupported' },
-        })
-      }
-      parts.push(image)
-      continue
-    }
-    const data = await readAllBytes(
-      store.readFileStream(attachment),
-      MAX_FORWARDED_FILE_BYTES,
-      () => new LocalError(
-        'request/invalid',
-        `attachment exceeds the ${String(MAX_FORWARDED_FILE_MB)} MB forward limit`,
-        {
-          retryable: false,
-          ui: { key: 'error.mirrorAttachmentTooLarge', params: { limit: MAX_FORWARDED_FILE_MB } },
-        },
-      ),
-    )
-    const name = typeof part.name === 'string'
-      ? part.name
-      : (attachment as { name?: unknown }).name
-    parts.push({
-      type: 'file',
-      data: data.toString('base64'),
-      ...typeof name === 'string' ? { name } : {},
-    })
-  }
-  assertForwardedPromptBudget(parts)
-  return parts
-}
-
-/**
  * Translate a host's start refusal into something a caller can act on.
  *
  * A backend the host never composed is the failure users will actually meet, and
@@ -1016,6 +900,22 @@ function isRequestTimeoutFailure(error: unknown): boolean {
     current = (current as { cause?: unknown }).cause
   }
   return false
+}
+
+/** The named refusal for an installation whose attachment store cannot stage uploads. */
+function writableAttachmentServiceMissing(): LocalError {
+  return new LocalError('mirror/attachments-unavailable', 'this installation composes no writable attachment service', {
+    retryable: false,
+    ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
+  })
+}
+
+/** Translate one attachment store failure into a local refusal. */
+function stagedAttachmentFailure(error: unknown): LocalError {
+  const message = error instanceof Error && error.message !== '' ? error.message : String(error)
+  return new LocalError('request/invalid', `could not stage the attachment locally: ${message}`, {
+    retryable: false,
+  })
 }
 
 export class RemoteMirrorService {
@@ -1310,6 +1210,8 @@ export class RemoteMirrorService {
   #sessionTable: Record<string, MirrorRecord> = {}
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
+  /** Browser uploads staged for mirrored subagent continuations, keyed by child. */
+  readonly #subagentStaging = new SubagentAttachmentStaging()
   /**
    * Fetches one turn's change summary from the remote before the announcing
    * event is appended.
@@ -3409,31 +3311,20 @@ export class RemoteMirrorService {
   /**
    * Read every forwardable part of one prompt, as protocol content.
    *
-   * Attachments are read from the *local* attachment store, where prompt
-   * admission put them, and carried inline to the remote: a staged receipt is
-   * per-Host authority and cannot cross the tunnel (see `PromptFilePart`).
+   * The traversal is shared with both subagent routes — see
+   * {@link planPromptContent}. Attachments are read from the *local* attachment
+   * store, where prompt admission put them, and carried inline to the remote:
+   * a staged receipt is per-Host authority and cannot cross the tunnel (see
+   * `PromptFilePart`). A text part also carries local file references, resolved
+   * through {@link #resolveTextReferences}: the Desktop application turns every
+   * non-image file the user picks into an `@<path>` reference instead of an
+   * upload, so on a mirrored Session those paths would otherwise reach the
+   * remote as text naming a file that exists only on this machine.
    *
-   * A text part also carries local file references, and those are resolved here
-   * too — see {@link #resolveTextReferences}. The Desktop application turns
-   * every non-image file the user picks into an `@<path>` reference instead of
-   * an upload (its preload exposes a host-path bridge that the composer prefers
-   * over uploading), so on a mirrored Session those paths would otherwise reach
-   * the remote as text naming a file that exists only on this machine.
-   *
-   * Refusals rather than a silent drop:
-   *
-   * - A `file` part on a host without `session.file-attachment` fails here. Asking
-   *   anyway would `route/not-found` or be dropped, and either way the local
-   *   transcript would already show the accepted message.
-   * - A file whose base64 payload cannot fit the prompt body fails with the
-   *   limit named, instead of a generic `request/too-large` from the agent's
-   *   framing layer. The 9 MiB figure is the 12 MiB body cap minus base64's
-   *   4/3 expansion; keeping both numbers in one place makes the reason clear.
-   *   One file is not the whole body, though: after every part is assembled,
-   *   the encoded total of all images and files is checked against that same
-   *   12 MiB ceiling (`assertForwardedPromptBudget`), naming every contributor.
-   * - A local path that cannot be forwarded fails with the path named, rather
-   *   than being sent as text the remote cannot open.
+   * Refusals rather than a silent drop: a `file` part on a host without
+   * `session.file-attachment`, a file past its forward limit or a body past the
+   * prompt budget, and a local path that cannot be forwarded each fail with a
+   * cause named before anything crosses.
    *
    * @param message - local user message.
    * @param runtime - mirror that will forward the prompt.
@@ -3443,34 +3334,17 @@ export class RemoteMirrorService {
     message: unknown,
     runtime: MirrorRuntime,
   ): Promise<{ text: string; content: PromptContentPart[] }> {
-    const content: PromptContentPart[] = []
-    /** Object ids already forwarded, so one file is never carried twice. */
-    const forwarded = new Set<string>()
-    const attachments = this.#attachmentStore
-    for (const part of promptParts(message)) {
-      if (part.type === 'text') {
-        const resolved = await this.#resolveTextReferences(part.text, runtime, forwarded)
-        if (resolved.text !== '') content.push({ type: 'text', text: resolved.text })
-        content.push(...resolved.files)
-        continue
-      }
-      if (attachments === undefined) {
-        // The attachment cannot become bytes on this machine at all, and the
-        // generic "the message was not forwarded" sentence would send the user
-        // looking at the remote host instead of at this installation.
-        throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
-          retryable: false,
-          ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
-        })
-      }
-      if (part.type === 'image') {
-        content.push(await forwardImagePart(part, attachments))
-        continue
-      }
-      const file = await forwardFilePart(part, runtime.record.hostId, this.#hosts, attachments, forwarded)
-      if (file !== undefined) content.push(file)
-    }
-    assertForwardedPromptBudget(content)
+    const hostId = runtime.record.hostId
+    const content = await planPromptContent(promptParts(message), {
+      fileCapability: 'session.file-attachment',
+      operation: 'file attachment',
+      hostId,
+      localSessionId: runtime.record.localSessionId,
+      supports: capability => this.#roster.supportsAgent(hostId, capability),
+      store: this.#attachmentStore,
+      resolveText: (text, forwarded) =>
+        this.#resolveTextReferences(text, runtime, forwarded, 'session.file-attachment', 'file attachment'),
+    })
     const text = content
       .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
       .map(part => part.text)
@@ -3523,16 +3397,22 @@ export class RemoteMirrorService {
    * @param text - one text content part.
    * @param runtime - mirror forwarding the prompt.
    * @param forwarded - object ids already carried, mutated as files are added.
+   * @param capability - host capability a `file` produced here needs: the
+   *   prompt route's `session.file-attachment`, or a subagent route's file
+   *   capability.
+   * @param operation - operation named in the outdated-agent refusal.
    * @returns the rewritten text plus the file parts it produced.
    */
   async #resolveTextReferences(
     text: string,
     runtime: MirrorRuntime,
     forwarded: Set<string>,
+    capability: AgentCapability,
+    operation: string,
   ): Promise<{ text: string; files: PromptFilePart[] }> {
     const files: PromptFilePart[] = []
     if (!text.includes('@')) return { text, files }
-    if (!this.#roster.supportsAgent(runtime.record.hostId, 'session.file-attachment')) {
+    if (!this.#roster.supportsAgent(runtime.record.hostId, capability)) {
       // Without the capability the bytes cannot cross, so a reference would be
       // sent as text the remote cannot read. Say so instead, naming the path.
       // A mention the remote menu produced is not this machine's file at all,
@@ -3548,7 +3428,7 @@ export class RemoteMirrorService {
       // what the terminal, fork, goal, team, job and approval paths all raise. A
       // hand-built `agent/unavailable` with its own `ui` key would show a user two
       // different codes and two different sentences for one deployment fact.
-      throw outdatedAgent('file attachment', runtime.record.hostId, runtime.record.localSessionId)
+      throw outdatedAgent(operation, runtime.record.hostId, runtime.record.localSessionId)
     }
     let rewritten = text
     for (const reference of localPathReferences(text, this.#platform)) {
@@ -5385,13 +5265,7 @@ export class RemoteMirrorService {
     const request: StartSubagentRequest = {
       provider: spec.provider,
       label: spec.label,
-      prompt: await subagentPromptParts(
-        spec.prompt,
-        hostId,
-        this.#hosts,
-        this.#attachmentStore,
-        localSessionId,
-      ),
+      prompt: await this.#subagentPromptParts(spec.prompt, hostId, localSessionId),
       delivery: spec.delivery,
       ...spec.name === undefined ? {} : { name: spec.name },
       ...directory === undefined ? {} : { cwd: directory },
@@ -5457,15 +5331,52 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Translate one activation prompt into the parts the start route forwards.
+   *
+   * The traversal is shared with the prompt and continuation routes (see
+   * {@link planPromptContent}). Text resolves local `@` references through
+   * {@link #resolveTextReferences} against the parent mirror's runtime when it
+   * is mounted; a staged file or image is read from the local attachment store
+   * and carried as bytes. A host lacking `subagent.files` or `subagent.images`
+   * is refused before anything crosses, and the file limit is named here.
+   *
+   * @param prompt - the activation spec's prompt, as DSH handed it over.
+   * @param hostId - host the start is going to.
+   * @param localSessionId - the mirrored parent, for capability checks and details.
+   * @returns the wire parts, in the order DSH produced them.
+   */
+  async #subagentPromptParts(
+    prompt: readonly ForwardedSubagentPromptPart[],
+    hostId: string,
+    localSessionId: string,
+  ): Promise<readonly StartSubagentRequest['prompt'][number][]> {
+    const runtime = this.runtimeForLocalSession(localSessionId)
+    return planPromptContent(prompt, {
+      fileCapability: 'subagent.files',
+      imageCapability: 'subagent.images',
+      operation: 'subagent start',
+      hostId,
+      localSessionId,
+      supports: capability => this.#hosts.supportsAgent(hostId, capability),
+      store: this.#attachmentStore,
+      resolveText: (text, forwarded) =>
+        runtime === undefined
+          ? Promise.resolve({ text, files: [] })
+          : this.#resolveTextReferences(text, runtime, forwarded, 'subagent.files', 'subagent start'),
+    })
+  }
+
+  /**
    * Deliver one browser-authored message to a mirrored child on its host.
    *
    * The child's inbox lives in the process that owns its parent, so a local
    * prompt would deliver into this machine's queue for a conversation the remote
-   * drives. Text parts still resolve local `@` references the way a normal
-   * prompt does — a path typed here names a file only this machine holds — and
-   * image parts travel as encoded bytes read from the local attachment store;
-   * the host admits them into its own store. A file part is refused before
-   * sending because the continuation route has no file admission.
+   * drives. The parts run through the shared planner: text resolves local `@`
+   * references the way a normal prompt does, images accept both the local
+   * attachment shape and the browser-encoded shape, and a `file` part is
+   * forwarded as bytes the host admits into its own store. Staged uploads the
+   * browser attached to this request are inserted back at the positions they
+   * originally held.
    *
    * @param localChildId - the mirrored child Session the message targets.
    * @param request - identity, delivery, content and optional browser zone.
@@ -5502,7 +5413,18 @@ export class RemoteMirrorService {
         },
       )
     }
-    const content = await this.#continuationContent(request, localChildId, parentRecord)
+    let content: SubagentPromptContentPart[]
+    try {
+      const merged = this.#insertStagedPromptParts(localChildId, request.requestId, request.content)
+      content = await this.#continuationContent(
+        { ...request, content: merged },
+        localChildId,
+        parentRecord,
+        hostId,
+      )
+    } finally {
+      this.#clearStagedSubagentPrompt(localChildId, request.requestId)
+    }
     return this.#hosts.promptRemoteSubagent(
       hostId,
       parentRemoteSessionId,
@@ -5517,72 +5439,279 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Stage one browser-picked attachment for a materialized mirrored subagent.
+   *
+   * DSH's local `fileUploads.uploadStream` refuses a subagent-origin Session,
+   * so a browser upload aimed at a mirrored child is stored here instead: a
+   * file through `attachments.admitEncodedFile`, an image after validating the
+   * deployment's own media types and byte bounds through
+   * `attachments.saveImages`. The receipt lives in this plugin's staging table
+   * until the continuation that cites it is sent or discarded.
+   *
+   * @param localChildId - local Session the browser composer targets.
+   * @param request - upload kind, canonical base64 bytes, optional name and media type.
+   * @returns the staged value, or `handled: false` for a non-mirror child.
+   * @throws LocalError when no writable attachment service is composed or the
+   *   upload fails validation.
+   */
+  async stageSubagentAttachment(
+    localChildId: string,
+    request: {
+      readonly type: 'file' | 'image'
+      readonly data: string
+      readonly name?: string
+      readonly mediaType?: string
+    },
+  ): Promise<SubagentAttachmentStageResult> {
+    if (!this.#materializedSubagentMirror(localChildId)) return { handled: false }
+    const store = this.#attachmentStore
+    if (request.type === 'file') {
+      if (store === undefined || typeof store.admitEncodedFile !== 'function') {
+        throw writableAttachmentServiceMissing()
+      }
+      const bytes = Buffer.from(request.data, 'base64')
+      if (bytes.byteLength > MAX_FORWARDED_FILE_BYTES) {
+        throw new LocalError(
+          'request/invalid',
+          `attachment exceeds the ${String(MAX_FORWARDED_FILE_MB)} MB forward limit`,
+          {
+            retryable: false,
+            ui: { key: 'error.mirrorAttachmentTooLarge', params: { limit: MAX_FORWARDED_FILE_MB } },
+            details: {
+              limit: MAX_FORWARDED_FILE_MB,
+              limitBytes: MAX_FORWARDED_FILE_BYTES,
+              bytes: bytes.byteLength,
+            },
+          },
+        )
+      }
+      let file: unknown
+      try {
+        file = await store.admitEncodedFile({
+          data: request.data,
+          ...request.name === undefined ? {} : { name: request.name },
+        })
+      } catch (error) {
+        throw stagedAttachmentFailure(error)
+      }
+      const receiptId = randomUUID()
+      this.#subagentStaging.stageReceipt(localChildId, receiptId, {
+        type: 'file',
+        attachment: file,
+        ...request.name === undefined ? {} : { name: request.name },
+      })
+      return { handled: true, value: { receiptId, file } }
+    }
+    const mediaType = typeof request.mediaType === 'string' ? request.mediaType : ''
+    if (mediaType === '') {
+      throw new LocalError('request/invalid', 'an image upload needs a media type', {
+        retryable: false,
+        ui: { key: 'error.mirrorImageMediaTypeMissing' },
+      })
+    }
+    const limits = store?.imageLimits
+    if (store === undefined || typeof store.saveImages !== 'function' || limits === undefined) {
+      throw writableAttachmentServiceMissing()
+    }
+    if (!limits.mediaTypes.includes(mediaType)) {
+      throw new LocalError('request/invalid', `image type ${mediaType} is not accepted by this installation`, {
+        retryable: false,
+        ui: { key: 'error.mirrorImageMediaTypeMissing' },
+      })
+    }
+    const bytes = Buffer.from(request.data, 'base64')
+    const limit = Math.min(limits.maxImageBytes, limits.maxMessageImageBytes)
+    if (bytes.byteLength > limit) {
+      const limitMb = limit / (1024 * 1024)
+      throw new LocalError('request/invalid', `image exceeds the ${String(limitMb)} MB forward limit`, {
+        retryable: false,
+        ui: { key: 'error.mirrorAttachmentTooLarge', params: { limit: limitMb } },
+      })
+    }
+    let image: unknown
+    try {
+      const refs = await store.saveImages([{
+        data: bytes,
+        mediaType,
+        ...request.name === undefined ? {} : { name: request.name },
+      }])
+      image = refs[0]
+      if (image === undefined) throw new Error('the local attachment store returned no image reference')
+    } catch (error) {
+      throw stagedAttachmentFailure(error)
+    }
+    const receiptId = randomUUID()
+    this.#subagentStaging.stageReceipt(localChildId, receiptId, {
+      type: 'image',
+      attachment: image,
+      ...request.name === undefined ? {} : { name: request.name },
+    })
+    return { handled: true, value: { receiptId, image } }
+  }
+
+  /**
+   * Register where one browser continuation's staged uploads belong in its content.
+   *
+   * @param localChildId - mirrored child Session the prompt targets.
+   * @param requestId - prompt identity the continuation will carry.
+   * @param parts - original content indices and their staged receipt ids.
+   * @returns `handled: false` for a child that is not a materialized mirror.
+   * @throws LocalError when any receipt is no longer staged.
+   */
+  associateSubagentPromptParts(
+    localChildId: string,
+    requestId: string,
+    parts: readonly SubagentPromptPartPosition[],
+  ): SubagentPromptPartsResult {
+    if (!this.#materializedSubagentMirror(localChildId)) return { handled: false }
+    for (const part of parts) {
+      if (this.#subagentStaging.receipt(localChildId, part.receiptId) === undefined) {
+        throw new LocalError(
+          'request/invalid',
+          `subagent prompt: the staged upload ${part.receiptId} is no longer available on this machine`,
+          { retryable: false, ui: { key: 'error.mirrorAttachmentNotStaged' } },
+        )
+      }
+    }
+    this.#subagentStaging.associate(localChildId, requestId, parts)
+    return { handled: true }
+  }
+
+  /**
+   * Drop one browser continuation's staged association and receipts.
+   *
+   * @param localChildId - mirrored child Session the prompt targeted.
+   * @param requestId - prompt identity to clear.
+   * @returns `handled: false` for a child that is not a materialized mirror.
+   */
+  discardSubagentPromptParts(localChildId: string, requestId: string): SubagentPromptPartsResult {
+    const handled = this.#materializedSubagentMirror(localChildId)
+    this.#subagentStaging.discard(localChildId, requestId)
+    return { handled }
+  }
+
+  /** Whether a local Session is a materialized mirror of a remote subagent child. */
+  #materializedSubagentMirror(localChildId: string): boolean {
+    const target = this.mirrorFor(localChildId)
+    return target !== undefined && target.remoteSessionId !== '' && this.#subagentMirror(localChildId)
+  }
+
+  /**
+   * Reinsert one continuation's staged uploads at the positions the browser registered.
+   *
+   * `content` is what the browser sent after stripping its `file` parts, so a
+   * staged part's original index counts the stripped files too: subtracting the
+   * number of staged parts before it yields its position among the remaining
+   * content. Equal positions keep the order they were registered in.
+   *
+   * @param localChildId - mirrored child Session the prompt targets.
+   * @param requestId - prompt identity the continuation carries.
+   * @param content - stripped content as the gateway delivered it.
+   * @returns content with staged uploads restored, in prompt order.
+   * @throws LocalError when a cited receipt is no longer staged.
+   */
+  #insertStagedPromptParts(
+    localChildId: string,
+    requestId: string,
+    content: readonly ForwardedSubagentPromptPart[],
+  ): ForwardedSubagentPromptPart[] {
+    const positions = this.#subagentStaging.association(localChildId, requestId)
+    if (positions === undefined || positions.length === 0) return [...content]
+    const sorted = [...positions].sort((left, right) => left.index - right.index)
+    const staged: Array<{ readonly position: number; readonly part: ForwardedSubagentPromptPart }> = []
+    let filesBefore = 0
+    for (const entry of sorted) {
+      const record = this.#subagentStaging.receipt(localChildId, entry.receiptId)
+      if (record === undefined) {
+        throw new LocalError(
+          'request/invalid',
+          `subagent prompt: the staged upload ${entry.receiptId} is no longer available on this machine`,
+          { retryable: false, ui: { key: 'error.mirrorAttachmentNotStaged' } },
+        )
+      }
+      const position = Math.max(0, Math.min(content.length, entry.index - filesBefore))
+      filesBefore += 1
+      staged.push({
+        position,
+        part: {
+          type: record.type,
+          attachment: record.attachment,
+          ...record.name === undefined ? {} : { name: record.name },
+        },
+      })
+    }
+    const merged: ForwardedSubagentPromptPart[] = []
+    let next = 0
+    const pushAt = (position: number): void => {
+      while (next < staged.length) {
+        const item = staged[next]
+        if (item === undefined || item.position !== position) return
+        merged.push(item.part)
+        next += 1
+      }
+    }
+    for (let position = 0; position <= content.length; position += 1) {
+      pushAt(position)
+      const part = content[position]
+      if (part !== undefined) merged.push(part)
+    }
+    while (next < staged.length) {
+      const item = staged[next]
+      if (item === undefined) break
+      merged.push(item.part)
+      next += 1
+    }
+    return merged
+  }
+
+  /** One staged receipt for a child, as the planner's receipt resolver reads it. */
+  #stagedSubagentAttachment(localChildId: string, receiptId: string): PlannedStagedAttachment | undefined {
+    return this.#subagentStaging.receipt(localChildId, receiptId)
+  }
+
+  /** Clear one continuation's staged association and receipts. */
+  #clearStagedSubagentPrompt(localChildId: string, requestId: string): void {
+    this.#subagentStaging.discard(localChildId, requestId)
+  }
+
+  /**
    * Read one continuation's content as protocol parts.
    *
-   * Text parts run through the same `@`-reference resolution a normal prompt
-   * uses; a missing runtime means no local path context to resolve against, so
-   * text travels as written. Image parts read the local attachment store and
-   * carry bytes; a `file` part has no arm in DSH's subagent content union and is
-   * refused with a sentence naming it.
+   * Shared traversal with the prompt and start routes (see
+   * {@link planPromptContent}). Text parts resolve local `@` references against
+   * the child's mirror runtime (falling back to the parent's); a missing
+   * runtime leaves text as written. An image arrives either as encoded browser
+   * bytes or as a staged local attachment; a file is carried as bytes after the
+   * host advertises `subagent.prompt-files`, and a receipt resolves to the
+   * upload this machine staged for the child.
+   *
+   * @param request - identity, delivery, content and optional browser zone.
+   * @param localChildId - the mirrored child Session the message targets.
+   * @param parentLocalId - the local parent mirror, for runtime fallback.
+   * @param hostId - host owning the child.
+   * @returns the wire parts, in prompt order.
    */
   async #continuationContent(
     request: ForwardedSubagentPrompt,
     localChildId: string,
     parentLocalId: string | undefined,
+    hostId: string,
   ): Promise<SubagentPromptContentPart[]> {
-    const attachments = this.#attachmentStore
-    const forwarded = new Set<string>()
     const runtime = this.runtimeForLocalSession(localChildId)
       ?? (parentLocalId === undefined ? undefined : this.runtimeForLocalSession(parentLocalId))
-    const content: SubagentPromptContentPart[] = []
-    for (const part of request.content) {
-      if (part.type === 'text') {
-        const text = part.text ?? ''
-        if (runtime === undefined) {
-          content.push({ type: 'text', text })
-          continue
-        }
-        const resolved = await this.#resolveTextReferences(text, runtime, forwarded)
-        if (resolved.files.length > 0) {
-          throw new LocalError(
-            'mirror/unsupported',
-            'subagent prompt: a local @path reference cannot be forwarded to a subagent; '
-              + 'attach the file or reference it by path in the prompt text instead',
-            { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
-          )
-        }
-        if (resolved.text !== '') content.push({ type: 'text', text: resolved.text })
-        continue
-      }
-      if (part.type === 'image') {
-        if (attachments === undefined) {
-          throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
-            retryable: false,
-            ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
-          })
-        }
-        const forwardedPart = await forwardImagePart(
-          { attachment: part.attachment, ...part.name === undefined ? {} : { name: part.name } },
-          attachments,
-        )
-        if (forwardedPart.type === 'image') content.push(forwardedPart)
-        continue
-      }
-      if (part.type === 'file') {
-        throw new LocalError(
-          'mirror/unsupported',
-          'subagent prompt: a file attachment cannot be forwarded to a subagent; '
-            + 'send the text and image parts only',
-          { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
-        )
-      }
-      throw new LocalError('request/invalid', `subagent prompt: unsupported content part "${part.type}"`, {
-        retryable: false,
-        ui: { key: 'error.mirrorUnsupported' },
-      })
-    }
-    assertForwardedPromptBudget(content)
-    return content
+    return planPromptContent(request.content, {
+      fileCapability: 'subagent.prompt-files',
+      operation: 'subagent prompt',
+      hostId,
+      localSessionId: localChildId,
+      supports: capability => this.#hosts.supportsAgent(hostId, capability),
+      store: this.#attachmentStore,
+      resolveText: (text, forwarded) =>
+        runtime === undefined
+          ? Promise.resolve({ text, files: [] })
+          : this.#resolveTextReferences(text, runtime, forwarded, 'subagent.prompt-files', 'subagent prompt'),
+      resolveReceipt: receiptId => Promise.resolve(this.#stagedSubagentAttachment(localChildId, receiptId)),
+    })
   }
 
   /** The local parent record of a child mirror, if the record names one. */
@@ -7064,6 +7193,7 @@ export class RemoteMirrorService {
    */
   async #deleteShadow(localSessionId: string): Promise<void> {
     const id = String(localSessionId)
+    this.#subagentStaging.forget(id)
     for (const child of Object.values(this.#sessionRows)) {
       if (child.parentSessionId === id) await this.#deleteShadow(child.localSessionId)
     }

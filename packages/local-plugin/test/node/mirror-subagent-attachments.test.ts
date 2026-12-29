@@ -20,6 +20,7 @@ import { describe, it } from 'node:test'
 
 import { MAX_FORWARDED_FILE_BYTES } from '../../src/limits.ts'
 import { LocalError } from '../../src/errors.ts'
+import type { MirrorLocalFiles } from '../../src/mirror/service.ts'
 
 import { DEFAULT_CAPABILITIES, harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
@@ -28,9 +29,29 @@ type Mounted = ReturnType<typeof harness> & {
   readonly record: { readonly localSessionId: string; readonly anchor: string }
 }
 
+/** A local-file seam holding the given absolute paths. */
+function localFilesWith(entries: Record<string, string | Buffer>): MirrorLocalFiles {
+  return {
+    async stat(path) {
+      const value = entries[path]
+      if (value === undefined) throw new Error(`ENOENT: ${path}`)
+      const data = typeof value === 'string' ? Buffer.from(value) : value
+      return { isFile: () => true, isDirectory: () => false, size: data.byteLength }
+    },
+    async readFile(path) {
+      const value = entries[path]
+      if (value === undefined) throw new Error(`ENOENT: ${path}`)
+      return typeof value === 'string' ? Buffer.from(value) : value
+    },
+  }
+}
+
 /** Mirror `parent` as a local Session and hand back its record. */
-async function mounted(capabilities: readonly string[] = DEFAULT_CAPABILITIES): Promise<Mounted> {
-  const test = harness()
+async function mounted(
+  capabilities: readonly string[] = DEFAULT_CAPABILITIES,
+  options: { localFiles?: MirrorLocalFiles; platform?: NodeJS.Platform } = {},
+): Promise<Mounted> {
+  const test = harness(undefined, options.localFiles, options.platform)
   test.setCapabilities([...capabilities])
   test.setRemote([parent])
   test.setSnapshot(parent.sessionId, parentSnapshot([]))
@@ -45,8 +66,9 @@ async function mounted(capabilities: readonly string[] = DEFAULT_CAPABILITIES): 
 async function withMounted(
   body: (test: Mounted) => Promise<void>,
   capabilities: readonly string[] = DEFAULT_CAPABILITIES,
+  options: { localFiles?: MirrorLocalFiles; platform?: NodeJS.Platform } = {},
 ): Promise<void> {
-  const test = await mounted(capabilities)
+  const test = await mounted(capabilities, options)
   try {
     await body(test)
   } finally {
@@ -74,6 +96,24 @@ describe('a forwarded subagent prompt carrying a file', () => {
         { type: 'text', text: 'write the handoff document' },
       ])
     })
+  })
+
+  it('resolves a local @ file reference in the start text into a file part', async () => {
+    const local = '/data/local/plan.md'
+    const data = Buffer.from('# plan\n')
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, {
+        provider: 'fork',
+        label: 'Plan handoff',
+        prompt: [{ type: 'text', text: `@${local} follow this plan` }],
+        delivery: 'caller',
+      })
+      assert.ok(started !== undefined)
+      assert.deepEqual(test.subagentStarts[0]?.request.prompt, [
+        { type: 'text', text: '[plan.md] follow this plan' },
+        { type: 'file', data: data.toString('base64'), name: 'plan.md' },
+      ])
+    }, DEFAULT_CAPABILITIES, { localFiles: localFilesWith({ [local]: data }), platform: 'linux' })
   })
 
   it('carries the file part as bytes the host can admit', async () => {

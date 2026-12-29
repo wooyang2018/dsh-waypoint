@@ -1302,6 +1302,11 @@ export const CORE_VERBS = {
     const kinds = (rows, type) => rows.filter(event => hasType(event, type)).map(event => event.data?.reason?.kind ?? event.data?.stopReason ?? null)
     const picked = childId !== '' && events.some(event => hasType(event, 'user/message') && hasText(event))
     const parentText = sentinel !== '' && parentEvents.some(event => hasType(event, 'user/message') && hasText(event))
+    const sentinelAttachmentParts = sentinel === ''
+      ? 0
+      : events
+        .filter(event => hasType(event, 'user/message') && hasText(event))
+        .reduce((total, event) => total + countAttachments(event.data?.content ?? event.data), 0)
     if (childId !== '') exact(context.checks, `${context.step}.core.readable`, 'both real host logs answered a snapshot', parentId !== '' && parent !== undefined && child !== undefined, JSON.stringify({ parent: parentEvents.length, child: events.length }))
     if (context.args.expectMarker === true && childId !== '') {
       exact(context.checks, `${context.step}.core.received`, 'the real remote child durable log holds the marker from the browser message', picked, JSON.stringify({ child: events.length, parent: parentEvents.length }))
@@ -1317,6 +1322,7 @@ export const CORE_VERBS = {
       childEndKinds: kinds(typed, 'turn/end').join(','),
       markerReceivedByChild: picked,
       markerReceivedByParent: parentText,
+      sentinelAttachmentParts,
       parentTurns: count(parentEvents, 'turn/end'),
       parentLastSeq: parentEvents.at(-1)?.seq ?? null,
       parentEndKinds: kinds(parentEvents, 'turn/end').join(','),

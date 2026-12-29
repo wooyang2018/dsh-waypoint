@@ -547,6 +547,56 @@ const HANDLERS: EndpointHandlers = {
       ...mirrors?.selectionUnconfirmed?.(localSessionId) === true ? { selectionUnconfirmed: true } : {},
     }
   },
+  'host/subagent/attachment': async ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    const type = body.type
+    if (type !== 'file' && type !== 'image') {
+      throw new LocalError('request/invalid', 'payload.type must be "file" or "image"')
+    }
+    const name = optionalStringField(body, 'name')
+    const mediaType = optionalStringField(body, 'mediaType')
+    const data = body.data
+    if (typeof data !== 'string') {
+      // Empty base64 is a valid zero-byte file; only a missing or non-string field is malformed.
+      throw new LocalError('request/invalid', 'payload.data must be a string')
+    }
+    return mirrors.stageSubagentAttachment(requireStringField(body, 'localSessionId'), {
+      type,
+      data,
+      ...name === undefined ? {} : { name },
+      ...mediaType === undefined ? {} : { mediaType },
+    })
+  },
+  'host/subagent/prompt-parts': ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    const rawParts = body.parts
+    if (!Array.isArray(rawParts)) {
+      throw new LocalError('request/invalid', 'payload.parts must be an array')
+    }
+    const parts = rawParts.map((part): { readonly index: number; readonly receiptId: string } => {
+      const item = requireRecord(part)
+      const index = item.index
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) {
+        throw new LocalError('request/invalid', 'payload.parts[].index must be a non-negative integer')
+      }
+      return { index, receiptId: requireStringField(item, 'receiptId') }
+    })
+    return mirrors.associateSubagentPromptParts(
+      requireStringField(body, 'localSessionId'),
+      requireStringField(body, 'requestId'),
+      parts,
+    )
+  },
+  'host/subagent/prompt-parts/discard': ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    return mirrors.discardSubagentPromptParts(
+      requireStringField(body, 'localSessionId'),
+      requireStringField(body, 'requestId'),
+    )
+  },
   'host/session/model': async ({ mirrors, payload, signal }) => {
     const body = requireRecord(payload)
     const localSessionId = requireStringField(body, 'localSessionId')

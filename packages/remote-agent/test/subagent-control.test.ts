@@ -168,18 +168,64 @@ describe('forwarded subagent prompt', () => {
     }
   })
 
-  it('refuses a file part before calling the host', async () => {
+  it('admits a file part through the caller and sends the stored reference', async () => {
+    const h = host({ live: liveChild })
+    const request: SubagentPromptRequest = {
+      ...REQUEST,
+      content: [
+        { type: 'text', text: 'read this' },
+        { type: 'file', data: 'AAAA', name: 'notes.txt' },
+      ],
+    }
+    const admitted: Array<{ sessionId: string; data: string; name?: string }> = []
+    await promptForwardedSubagent(
+      h.ctx,
+      'parent-1',
+      'child-1',
+      request,
+      undefined,
+      async (sessionId, data, name) => {
+        admitted.push({ sessionId, data, ...name === undefined ? {} : { name } })
+        return { attachmentId: 'sha256:abc', name: name ?? 'file', bytes: 3 }
+      },
+    )
+    assert.deepEqual(admitted, [{ sessionId: 'parent-1', data: 'AAAA', name: 'notes.txt' }])
+    const call = h.promptCalls[0] as Record<string, unknown>
+    assert.deepEqual(call.content, [
+      { type: 'text', text: 'read this' },
+      { type: 'file', attachment: { attachmentId: 'sha256:abc', name: 'notes.txt', bytes: 3 } },
+    ])
+  })
+
+  it('refuses a file part when the caller cannot admit one', async () => {
+    const h = host({ live: liveChild })
+    const request: SubagentPromptRequest = {
+      ...REQUEST,
+      content: [{ type: 'file', data: 'AAAA', name: 'notes.txt' }],
+    }
+    await assert.rejects(promptForwardedSubagent(h.ctx, 'parent-1', 'child-1', request), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unsupported')
+      return true
+    })
+    assert.deepEqual(h.promptCalls, [])
+  })
+
+  it('refuses a malformed file part before calling the host', async () => {
     const h = host({ live: liveChild })
     const request = {
       ...REQUEST,
-      content: [{ type: 'file', data: 'AAAA', name: 'notes.txt' }],
+      content: [{ type: 'file', data: 5, name: 'notes.txt' }],
     } as unknown as SubagentPromptRequest
-    await assert.rejects(promptForwardedSubagent(h.ctx, 'parent-1', 'child-1', request), (error: unknown) => {
-      assert.ok(error instanceof RemoteProtocolError)
-      assert.equal(error.code, 'request/invalid')
-      assert.match(error.message, /file part/u)
-      return true
-    })
+    await assert.rejects(
+      promptForwardedSubagent(h.ctx, 'parent-1', 'child-1', request, undefined, async () => ({ attachmentId: 'sha256:abc' })),
+      (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'request/invalid')
+        assert.match(error.message, /file part/u)
+        return true
+      },
+    )
     assert.deepEqual(h.promptCalls, [])
   })
 
@@ -300,16 +346,15 @@ describe('subagent prompt body', () => {
     assert.deepEqual(parsed.content, [{ type: 'image', data: png, mediaType: 'image/png' }])
   })
 
-  it('refuses a file part with a sentence that names it', () => {
-    assert.throws(() => asSubagentPromptRequest({
+  it('accepts a file part with its bytes and optional name', () => {
+    assert.deepEqual(asSubagentPromptRequest({
       requestId: 'r1',
       delivery: 'queue',
       content: [{ type: 'file', data: 'AAAA', name: 'notes.txt' }],
-    }), (error: unknown) => {
-      assert.ok(error instanceof RemoteProtocolError)
-      assert.equal(error.code, 'request/invalid')
-      assert.match(error.message, /file part/u)
-      return true
+    }), {
+      requestId: 'r1',
+      delivery: 'queue',
+      content: [{ type: 'file', data: 'AAAA', name: 'notes.txt' }],
     })
   })
 
@@ -319,6 +364,7 @@ describe('subagent prompt body', () => {
     ['missing content', { requestId: 'r1', delivery: 'queue' }],
     ['unknown part type', { requestId: 'r1', delivery: 'queue', content: [{ type: 'audio', data: 'AA' }] }],
     ['text without text', { requestId: 'r1', delivery: 'queue', content: [{ type: 'text' }] }],
+    ['file without data', { requestId: 'r1', delivery: 'queue', content: [{ type: 'file', name: 'notes.txt' }] }],
     ['non-string zone', { requestId: 'r1', delivery: 'queue', content: [], clientTimeZone: 5 }],
   ] as const) {
     it(`refuses ${label}`, () => {

@@ -294,7 +294,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // every forwarded write answer "the host predates this route" instead of
   // reaching the fake host, which is the exact confusion the capability keys
   // exist to avoid.
-  'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback',
+  'subagent.prompt', 'subagent.prompt-files', 'subagent.interrupt', 'session.message-feedback', 'session.feedback',
   // The agent-preset route. A fixture without it would make every forwarded
   // switch answer "the host predates this route" instead of reaching the fake
   // registry, which is the exact confusion the capability exists to avoid.
@@ -967,8 +967,15 @@ const resumedQueues: string[] = []
    */
   const attachmentRoot = join(stateDir, 'attachments', 'v1')
   const localAttachments = new Map<unknown, { data: Uint8Array; mediaType?: string; name?: string }>()
+  const attachmentCounts = { file: 0, image: 0 }
   ctx.provide('attachments', {
     root: attachmentRoot,
+    imageLimits: {
+      mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      maxImageBytes: 5 * 1024 * 1024,
+      maxMessageImageBytes: 10 * 1024 * 1024,
+      maxImagesPerMessage: 10,
+    },
     async readImage(ref: unknown) {
       const stored = localAttachments.get(ref)
       if (stored === undefined) throw new Error('attachment not found')
@@ -981,6 +988,36 @@ const resumedQueues: string[] = []
       const half = Math.ceil(stored.data.byteLength / 2)
       yield stored.data.subarray(0, half)
       if (stored.data.byteLength > half) yield stored.data.subarray(half)
+    },
+    async admitEncodedFile(input: { data: string; name?: string }) {
+      const data = new Uint8Array(Buffer.from(input.data, 'base64'))
+      attachmentCounts.file += 1
+      const ref = {
+        attachmentId: `sha256:file-${String(attachmentCounts.file)}`,
+        name: input.name ?? 'attachment.txt',
+        bytes: data.byteLength,
+      }
+      localAttachments.set(ref, { data, ...input.name === undefined ? {} : { name: input.name } })
+      return ref
+    },
+    async saveImages(inputs: readonly { data: Uint8Array; mediaType: string; name?: string }[]) {
+      return inputs.map(input => {
+        attachmentCounts.image += 1
+        const ref = {
+          attachmentId: `sha256:image-${String(attachmentCounts.image)}`,
+          mediaType: input.mediaType,
+          bytes: input.data.byteLength,
+          width: 1,
+          height: 1,
+          ...input.name === undefined ? {} : { name: input.name },
+        }
+        localAttachments.set(ref, {
+          data: input.data,
+          mediaType: input.mediaType,
+          ...input.name === undefined ? {} : { name: input.name },
+        })
+        return ref
+      })
     },
     async saveFile(input: { data: Uint8Array; name?: string }) {
       const { createHash } = await import('node:crypto')

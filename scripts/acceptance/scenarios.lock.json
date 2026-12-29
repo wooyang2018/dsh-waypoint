@@ -54,6 +54,7 @@
     "settings-remove-host-refused.scenario.json": "bac0aab41794fca048cd7ddc647e2ca983c8c842c8548617bf6a56d0be97108d",
     "settings-workspace-sessions.scenario.json": "be60e3be20832d2f1fd5c2754a0e780d1b3a6e6c5acdd830cc85ad8698dc870c",
     "settings-workspaces.scenario.json": "3191a77750e396e955820046886bbf577de61bab25c2d306f7291a8412d2f30f",
+    "subagent-continuation-file.scenario.json": "dde000a532fb6d3381cc68d8fc428b6c4d0ac4a4796cece2a19d8efcedf8f9ce",
     "subagent-continuation-ui.scenario.json": "01696d6a72d8a1151420c1265d77a6c7e55321f5d54dcfbb3053bb55678c44e8",
     "terminal-input.scenario.json": "8fdf282cb87ff198cacd103865ef5a3c9311c9d9dc53d76708e65fe38714c13b",
     "terminal-reconnect.scenario.json": "f9f969727f76c30eec8cf1a351bdd5508a1a786fbbde04270db710d17bc7fec0",

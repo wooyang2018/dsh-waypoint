@@ -77,7 +77,7 @@
 子代理必须活在父会话的执行世界；镜像会话上的子代理操作由已存在的父门面或宿主代理承担。分类与能力逐项写在 [session-adapters.md](session-adapters.md)，这里只列生命周期：
 
 - **start 先转发宿主再挂子镜像。** `forwardSubagentStart`（`mirror/service.ts`）要求宿主广告 `subagent.start` 与 `subagent.receipt-lifecycle`，在远端创建子会话后才 `ensureRemoteSession(hostId, childId)` 挂到父锚点。草稿父会话没有远端对象，直接以 `mirror/unsupported` 拒绝。取消或本地挂载失败时，已创建的远端激活由 `disposeRemoteSubagent`（`subagent.control` 的专用释放）补偿，不冒充会话取消；失败在 `cleanup` 事实中如实返回。
-- **控制走宿主持有的激活。** `observe` 查询宿主对该激活算出的结果并映射 `subagent/receipt-lost`（主机不再持有回执）；`dispose` 以 `subagent/release-unconfirmed` 报告宿主返回 `unknown-child` 时无法证明释放，而不是报成功。`forwardSubagentPrompt` / `forwardSubagentInterrupt` 用父子远端 id 调宿主 `subagent.prompt` / `subagent.interrupt`：文本里的本机 `@` 引用不能发到远端，图片按字节转发，文件部件在发送前拒绝。
+- **控制走宿主持有的激活。** `observe` 查询宿主对该激活算出的结果并映射 `subagent/receipt-lost`（主机不再持有回执）；`dispose` 以 `subagent/release-unconfirmed` 报告宿主返回 `unknown-child` 时无法证明释放，而不是报成功。`forwardSubagentPrompt` / `forwardSubagentInterrupt` 用父子远端 id 调宿主 `subagent.prompt` / `subagent.interrupt`：提示文本里的本机 `@` 引用与顶层提示走同一条内容规划器，读成文件字节并把 `@路径` 改写为 `[名字]`；图片与 `file` 部件按字节转发，由宿主在拥有该激活的进程里准入（续写的文件要求 `subagent.prompt-files`，启动要求 `subagent.files`），缺能力的旧 agent 以 `outdatedAgent` 拒绝而不是静默丢弃。
 - **子代理的模型选择走用户权限入口。** `subagent.model-selection` 只作用于已物化的子代理镜像，`forwardSubagentModel` 经父远端 id 调宿主 `subagents.selectModelByUser` 对应的路由，返回规范化选择后经本地待回显值反馈；宿主的 `subagent/model-unconfirmed` 清掉旧显示，不能把未确认当成失败或旧值仍有效。普通镜像与草稿仍用 `installSelection` 的路径。
 - **身份与镜像一致。** 子代理按其 `origin === 'subagent'` 分类和父链挂载/剪枝，不依赖工作区注册表误归属（[workspaces.md](workspaces.md) §3）。
 

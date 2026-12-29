@@ -258,13 +258,18 @@ export interface MirroredNamespaceFixture {
 
 /**
  * Compose the fixture.
- * @param options - whether the fake host already advertises the forwarding capabilities.
+ * @param options - forwarding capabilities, and the local-file seam an `@`
+ *   reference resolves against.
  * @returns the mirrored Session, the doubles it reaches, and every restorer.
  */
 export async function mirroredNamespaceFixture(
-  options: { forwarding?: boolean } = {},
+  options: {
+    forwarding?: boolean
+    localFiles?: import('../../src/mirror/service.ts').MirrorLocalFiles
+    platform?: NodeJS.Platform
+  } = {},
 ): Promise<MirroredNamespaceFixture> {
-  const f = harness()
+  const f = harness(undefined, options.localFiles, options.platform)
   // The child is part of the fixture because subagent control is addressed by a
   // child Session id, and the refusal has to recognise a *mirrored* child rather
   // than any child at all.
@@ -280,11 +285,12 @@ export async function mirroredNamespaceFixture(
   f.setCapabilities([
     'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
     'session.prompt', 'session.cancel', 'llm.catalog',
+    'session.file-attachment', 'attachment.read', 'subagent.files', 'subagent.images',
     'approval.follow', 'approval.answer', 'question.follow', 'question.answer',
     ...options.forwarding === false
       ? []
       : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-          'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback'],
+          'subagent.prompt', 'subagent.prompt-files', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback'],
   ])
   await f.service.sync()
 
@@ -721,9 +727,10 @@ export async function mirroredNamespaceFixture(
       f.setCapabilities([
         'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
         'session.prompt', 'session.cancel', 'llm.catalog',
+        'session.file-attachment', 'attachment.read', 'subagent.files', 'subagent.images',
         ...enabled
           ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
-            'subagent.prompt', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback']
+            'subagent.prompt', 'subagent.prompt-files', 'subagent.interrupt', 'subagent.receipt-lifecycle', 'subagent.model-selection', 'session.message-feedback', 'session.feedback']
           : [],
       ])
     },

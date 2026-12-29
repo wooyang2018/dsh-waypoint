@@ -494,10 +494,9 @@ export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
  *
  * The body is DSH's own `SubagentPromptRequest` minus `childSessionId`, which
  * the route's path carries. Text and image parts are admitted by the host's
- * `subagents.prompt` itself; a `file` part is refused here with a sentence that
- * names why, because DSH's subagent prompt content union has no file arm and a
- * silently dropped attachment would send a prompt missing what the caller
- * intended.
+ * `subagents.prompt` itself; a `file` part carries canonical base64 bytes the
+ * host stages into its own attachment store before calling `subagents.prompt`
+ * with the resulting durable reference (capability `subagent.prompt-files`).
  */
 export function asSubagentPromptRequest(value: unknown): SubagentPromptRequest {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -540,10 +539,14 @@ export function asSubagentPromptRequest(value: unknown): SubagentPromptRequest {
       }
     }
     if (record.type === 'file') {
-      throw new RemoteProtocolError({
-        code: 'request/invalid',
-        message: 'subagent prompts carry text and image parts only; a file part cannot be forwarded',
-      })
+      if (typeof record.data !== 'string') {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'file part is invalid' })
+      }
+      return {
+        type: 'file' as const,
+        data: record.data,
+        ...typeof record.name === 'string' ? { name: record.name } : {},
+      }
     }
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported content part' })
   })

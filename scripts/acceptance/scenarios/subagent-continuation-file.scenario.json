@@ -1,0 +1,94 @@
+{
+  "id": "subagent-continuation-file",
+  "title": "A mirrored continuable child receives a dropped file and a local @ reference from the browser composer",
+  "requires": {
+    "agent": false,
+    "driver": "ui",
+    "localScriptedModel": true,
+    "pluginConfig": {
+      "mirrorRemote": true,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-subagent-file/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-subagent-file/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "model.start-local-scripted",
+      "args": {
+        "anchor": "WP-SUBAGENT-FILE-PARENT",
+        "title": "Continuable child files",
+        "reply": "WP-SUBAGENT-FILE-PARENT-DONE",
+        "hold": false,
+        "requests": [
+          { "anchor": "WP-SUBAGENT-FILE-DROP", "script": { "reply": "WP-SUBAGENT-FILE-DROP-DONE", "hold": false } },
+          { "anchor": "WP-SUBAGENT-FILE-CONTINUE", "script": { "reply": "WP-SUBAGENT-FILE-CONTINUE-DONE", "hold": false } },
+          { "anchor": "WP-SUBAGENT-FILE-CHILD-FIRST", "script": { "reply": "WP-SUBAGENT-FILE-CHILD-FIRST-DONE", "hold": false } }
+        ]
+      },
+      "expect": { "ready": true, "toolCalls": 0 }
+    },
+    { "verb": "host.wait-connected", "args": { "timeoutMs": 600000 }, "expect": { "connected": true } },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "remote.mkdir", "args": { "path": "/tmp/waypoint-subagent-file-workspace" }, "expect": { "exists": true } },
+    { "verb": "workspace.create", "args": { "path": "/tmp/waypoint-subagent-file-workspace" }, "expect": { "path": "/tmp/waypoint-subagent-file-workspace" } },
+    { "verb": "workspace.reconcile", "expect": { "workspaces": { "min": 1 } } },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.text", "args": { "contains": "waypoint-subagent-file-workspace", "timeoutMs": 10000, "limit": 9000 }, "expect": { "contains": true } },
+    { "verb": "ui.wait", "args": { "role": "treeitem", "name": "$target · waypoint-subagent-file-workspace", "timeoutMs": 90000 }, "expect": { "appeared": true } },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    { "verb": "session.prompt", "args": { "text": "WP-SUBAGENT-FILE-PARENT: API-staged parent turn before the browser file continuation." }, "expect": { "accepted": true } },
+    { "verb": "session.snapshot", "args": { "until": { "promptCount": 1, "turnEndCount": 1 }, "timeoutMs": 90000 }, "expect": { "promptCount": 1, "turnEndCount": 1 } },
+    { "verb": "ui.click", "args": { "role": "treeitem", "name": "$target · waypoint-subagent-file-workspace" }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "row": "created", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "row": "created" }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.conversation-session", "args": { "record": true }, "expect": { "sessionId": { "matches": "^session-.+$" } } },
+    {
+      "verb": "session.stage-continuable-child",
+      "args": {
+        "label": "File continuation fixture",
+        "name": "wp-file-child",
+        "prompt": "WP-SUBAGENT-FILE-CHILD-FIRST: a staged real child fixture, terminal before the browser continuation."
+      },
+      "expect": { "stagedOnly": true, "childMirrored": true, "childInitialEnded": true }
+    },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["会话面板", "Session panel"] }, "expect": { "clicked": true } },
+    { "verb": "ui.wait", "args": { "selector": "[data-activity-row] button", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "selector": "[data-activity-row] button" }, "expect": { "clicked": true } },
+    { "verb": "ui.conversation-session", "args": { "changed": true, "timeoutMs": 30000 }, "expect": { "changed": true } },
+    { "verb": "ui.wait", "args": { "selector": "[data-conversation-session]", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.wait", "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    { "verb": "ui.text", "args": { "contains": "WP-SUBAGENT-FILE-CHILD-FIRST-DONE", "timeoutMs": 30000, "limit": 18000 }, "expect": { "contains": true } },
+    {
+      "verb": "ui.drop",
+      "args": { "selector": "textarea, [contenteditable=\"true\"]", "path": "scripts/acceptance/fixtures/attachment.txt" },
+      "expect": { "dropped": true, "intake": true }
+    },
+    { "verb": "ui.text", "args": { "contains": "attachment.txt", "timeoutMs": 30000 }, "expect": { "contains": true } },
+    {
+      "verb": "ui.type",
+      "args": { "selector": "textarea, [contenteditable=\"true\"]", "text": "WP-SUBAGENT-FILE-DROP: the dropped attachment belongs to this continuation." },
+      "expect": { "typed": true }
+    },
+    { "verb": "ui.wait", "args": { "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["发送消息", "Send message"] }, "expect": { "clicked": true } },
+    { "verb": "session.remote-proof", "args": { "sentinel": "WP-SUBAGENT-FILE-DROP:", "expectMarker": true }, "expect": { "markerReceivedByChild": true, "markerReceivedByParent": false, "sentinelAttachmentParts": { "min": 1 } } },
+    { "verb": "ui.text", "args": { "contains": "WP-SUBAGENT-FILE-DROP-DONE", "timeoutMs": 30000, "limit": 18000 }, "expect": { "contains": true } },
+    { "verb": "ui.wait", "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "WP-SUBAGENT-FILE-CONTINUE: read @\"$repoRoot/scripts/acceptance/fixtures/attachment.txt\" for this continuation."
+      },
+      "expect": { "typed": true }
+    },
+    { "verb": "ui.wait", "args": { "selector": "button[aria-label=\"发送消息\"]:not([disabled]), button[aria-label=\"Send message\"]:not([disabled])", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["发送消息", "Send message"] }, "expect": { "clicked": true } },
+    { "verb": "session.remote-proof", "args": { "sentinel": "WP-SUBAGENT-FILE-CONTINUE:", "expectMarker": true }, "expect": { "markerReceivedByChild": true, "markerReceivedByParent": false, "sentinelAttachmentParts": { "min": 1 } } },
+    { "verb": "ui.text", "args": { "contains": "WP-SUBAGENT-FILE-CONTINUE-DONE", "timeoutMs": 30000, "limit": 18000 }, "expect": { "contains": true } }
+  ]
+}

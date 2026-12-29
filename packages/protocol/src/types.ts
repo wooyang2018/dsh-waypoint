@@ -147,6 +147,16 @@ export type AgentCapability =
    */
   | 'subagent.prompt'
   /**
+   * The agent's `/sessions/:id/subagents/:childId/prompt` admits `file` parts.
+   *
+   * Separate from `subagent.files`, which names the start route: an agent one
+   * release behind advertises start-file admission and still refuses a file on
+   * a continuation, so a client that could not see this one would stage bytes
+   * locally and then have the host reject the prompt after the user submitted
+   * it. Seeing it lets the client refuse the file *before* sending.
+   */
+  | 'subagent.prompt-files'
+  /**
    * The agent serves `/sessions/:id/subagents/:childId/interrupt`, cancelling a
    * running child's turn on the host that owns it.
    *
@@ -1167,16 +1177,24 @@ export type SubagentObservation =
   | { readonly state: 'failed'; readonly message: string }
 
 /**
- * One block of a subagent continuation prompt.
+ * One block of a subagent continuation prompt: text, a file's bytes, or an
+ * image.
  *
- * Text and image parts are the two DSH's `SubagentPromptRequest` accepts: the
- * host admits image parts into its own attachment store, so a durable reference
- * never crosses the wire. A `file` part is not forwarded — the continuation
- * route has no file admission — and is refused before sending.
+ * Text and image parts are what DSH's `SubagentPromptRequest` accepts directly:
+ * the host admits image parts into its own attachment store, so a durable
+ * reference never crosses the wire. A `file` part carries the same payload
+ * {@link PromptFilePart} carries — canonical base64 and an optional display
+ * name — because a receipt is authority one Host minted against the exact
+ * `Session` it staged the upload for and cannot cross machines. The host admits
+ * these bytes into its own attachment store first and then presents the
+ * resulting content-addressed reference to DSH's `subagents.prompt`, which
+ * passes `{ type: 'file', attachment }` through `admitPromptContent` into the
+ * child's inbox; that admission is advertised as `subagent.prompt-files`.
  */
 export type SubagentPromptContentPart =
   | { readonly type: 'text'; readonly text: string }
   | PromptImagePart
+  | PromptFilePart
 
 /**
  * Request to deliver one message to a continuable subagent.

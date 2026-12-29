@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Support local `@` references, images and `file` parts on every subagent prompt
+  route.** A mirrored Session's continuation used to refuse a local `@` path and
+  every `file` part before sending, a subagent start left `@` paths as remote
+  text, and the browser posted child uploads to a `fileUploads` service that
+  rejects a subagent-origin Session. All three paths now share one content
+  planner (`packages/local-plugin/src/mirror/content-plan.ts`) whose per-route
+  strategy names the capability it needs (`session.file-attachment`,
+  `subagent.files`, `subagent.prompt-files`) and refuses an older host before
+  reading bytes. The remote agent admits continuation `file` parts through
+  `fileUploads.uploadStream` under the subtree's ordinary ancestor Session and
+  gives `subagents.prompt` the stored reference; the browser bridge stages a
+  mirrored child's uploads and continuation files through three plugin host-API
+  endpoints, leaving native subagent refusals untouched.
+
 ## 3.0.1
 
 ### Changed

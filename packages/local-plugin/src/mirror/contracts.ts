@@ -77,6 +77,9 @@ import type {
   ArchiveWorkspaceSessionResult,
   HostNotice,
   MirrorWorkspaceState,
+  SubagentAttachmentStageResult,
+  SubagentPromptPartPosition,
+  SubagentPromptPartsResult,
   SyncHostResult,
   UnarchiveArchivedResult,
 } from '../host-api/contract.ts'
@@ -218,6 +221,31 @@ export interface SessionRoutingPort {
    * replay and is never taken from this answer.
    */
   remoteGoal(localSessionId: string): Promise<{ readonly view?: RemoteGoalView } | undefined>
+  /**
+   * Stage one browser-picked attachment for a materialized mirrored subagent.
+   *
+   * DSH's local `fileUploads` refuses a `subagent`-origin Session, so a browser
+   * upload aimed at a mirrored child is stored by this plugin and its receipt
+   * registered for the next continuation. `handled: false` means the child is
+   * not a materialized mirror and the caller keeps DSH's own upload path.
+   */
+  stageSubagentAttachment(
+    localChildId: string,
+    request: {
+      readonly type: 'file' | 'image'
+      readonly data: string
+      readonly name?: string
+      readonly mediaType?: string
+    },
+  ): Promise<SubagentAttachmentStageResult>
+  /** Register one continuation's staged upload positions; `handled: false` for a non-mirror child. */
+  associateSubagentPromptParts(
+    localChildId: string,
+    requestId: string,
+    parts: readonly SubagentPromptPartPosition[],
+  ): SubagentPromptPartsResult
+  /** Drop one continuation's staged association and receipts; `handled: false` for a non-mirror child. */
+  discardSubagentPromptParts(localChildId: string, requestId: string): SubagentPromptPartsResult
 
 }
 

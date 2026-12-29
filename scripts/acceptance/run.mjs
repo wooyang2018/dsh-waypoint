@@ -311,7 +311,7 @@ const buildVersion = tarball.tarball === undefined
 // The remote agent is provisioned by the desktop app or the installer, so it can be a
 // different build of the same release line; the base version is what a run can require.
 const buildBase = buildVersion.replace(/-dev-.*$/u, '')
-const markers = { manifest: String(manifest.version), build: buildVersion, buildBase, dshTarget, target }
+const markers = { manifest: String(manifest.version), build: buildVersion, buildBase, dshTarget, target, repoRoot }
 
 // One build on both sides of the tunnel, enforced instead of remembered.
 //

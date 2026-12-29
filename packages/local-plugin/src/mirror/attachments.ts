@@ -19,11 +19,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PromptContentPart, RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
-import { isOutdatedAgent, outdatedAgent } from '../remote/surface-manifest.ts'
+import { isOutdatedAgent } from '../remote/surface-manifest.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import type { RemoteHostsService } from '../service.ts'
-import { attachmentIdentity, readAllBytes } from './events.ts'
+import { readAllBytes } from './events.ts'
 import type { MirrorRuntime } from './types.ts'
 import { runBounded } from './util.ts'
 
@@ -110,6 +110,9 @@ function attachmentEventContent(type: string, data: unknown): readonly unknown[]
  *
  * Declared structurally rather than imported: the service is reached through
  * `ctx.get('attachments')`, and a test double supplies only these two reads.
+ * The write members are optional: the browser upload path needs them to stage
+ * a subagent attachment on this machine, and an installation whose store only
+ * reads answers that absence as the named service refusal.
  */
 export interface AttachmentStore {
   readImage(ref: unknown): Promise<{
@@ -118,6 +121,19 @@ export interface AttachmentStore {
     ref?: { mediaType?: unknown; name?: unknown }
   }>
   readFileStream(ref: unknown, signal?: AbortSignal): AsyncIterable<Uint8Array>
+  /** Persist one canonical base64 file and answer its content-addressed reference. */
+  admitEncodedFile?(input: { readonly data: string; readonly name?: string }): Promise<unknown>
+  /** Persist, normalize and validate one batch of images, answering their references in order. */
+  saveImages?(
+    inputs: readonly { readonly data: Uint8Array; readonly mediaType: string; readonly name?: string }[],
+  ): Promise<readonly unknown[]>
+  /** Deployment-resolved image policy the upload path validates before saving. */
+  readonly imageLimits?: {
+    readonly mediaTypes: readonly string[]
+    readonly maxImageBytes: number
+    readonly maxMessageImageBytes: number
+    readonly maxImagesPerMessage: number
+  }
 }
 
 /**
@@ -174,29 +190,23 @@ export async function forwardImagePart(
 }
 
 /**
- * Turn one staged file into the part the remote accepts.
+ * Read one staged file's bytes for a forwarded prompt.
  *
- * A file part needs the remote to admit bytes into its own store. Refuse before
- * sending so the user sees a cause, not a message that arrived half-empty.
- * @param part - staged file part.
- * @param hostId - host the prompt is going to.
- * @param hosts - hosts service, for the capability check.
+ * The single-file cap is enforced here with the limit named, so every route
+ * that forwards a file refuses an oversized one before anything crosses. The
+ * capability check and identity deduplication belong to the planner, which
+ * applies them before calling this.
+ * @param attachment - local attachment reference to read.
  * @param store - attachment store holding the bytes.
- * @param forwarded - identities already carried in this prompt; updated here.
- * @returns the file part, or undefined when this file was already carried.
+ * @returns canonical base64 of the exact file bytes.
+ * @throws LocalError `request/invalid` with ui `error.mirrorAttachmentTooLarge`.
  */
-export async function forwardFilePart(
-  part: StagedAttachmentPart,
-  hostId: string,
-  hosts: RemoteHostsService,
+export async function readForwardedFile(
+  attachment: unknown,
   store: AttachmentStore,
-  forwarded: Set<string>,
-): Promise<PromptContentPart | undefined> {
-  if (!hosts.supportsAgent(hostId, 'session.file-attachment')) {
-    throw outdatedAgent('file attachment', hostId)
-  }
+): Promise<string> {
   const data = await readAllBytes(
-    store.readFileStream(part.attachment),
+    store.readFileStream(attachment),
     MAX_FORWARDED_FILE_BYTES,
     () => new LocalError(
       'request/invalid',
@@ -207,16 +217,7 @@ export async function forwardFilePart(
       },
     ),
   )
-  // An attached file is keyed by its own identity, so the same file arriving
-  // again as an `@` reference is not carried twice.
-  const identity = attachmentIdentity(part.attachment)
-  if (identity !== undefined && forwarded.has(identity)) return undefined
-  if (identity !== undefined) forwarded.add(identity)
-  return {
-    type: 'file',
-    data: data.toString('base64'),
-    ...part.name === undefined ? {} : { name: part.name },
-  }
+  return data.toString('base64')
 }
 
 /**

@@ -62,6 +62,8 @@
  * @property {string} buildBase `build` without its `-dev-…` suffix: the release line.
  * @property {string} dshTarget The DSH release this build targets.
  * @property {string} target The SSH destination under test, as the operator named it.
+ * @property {string} repoRoot Absolute path of the local checkout, for a scenario
+ *   that types a local `@` file reference.
  */
 
 /**
@@ -72,7 +74,7 @@
  *
  * @type {Readonly<Record<string, keyof Markers>>}
  */
-export const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buildBase', $dshTarget: 'dshTarget', $target: 'target' }
+export const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buildBase', $dshTarget: 'dshTarget', $target: 'target', $repoRoot: 'repoRoot' }
 
 /**
  * Substitute markers inside a scenario's arguments.

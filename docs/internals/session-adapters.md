@@ -91,7 +91,7 @@
 | `goals/get` | delegate | 由本地重放的 `goal/change` 回答，保持同步：`dsh-tool-goal` 的 completion authority、`/goal` 命令与 round driver 的 `drivable()` 都同步调用它。它折叠出的进程内 `activation` 始终是 `disarmed`，所以本地 round driver 不会把镜像当成可驱动的第二个驱动器。宿主进程内的 `activation` 由浏览器经 `host/session/goal`（`client/mirror-goal-activation.ts` → `host-api` → `remoteGoal` → `POST /sessions/:id/goals` 的 `op: "get"`，能力 `session.goal-read`）读取，只取这一个字段，goal 本身仍来自重放；草稿的 `get` 直接答 `{ op: "get" }`。`session.goal-events`（`GET /goals/activation-events`）把宿主 `goal/activation-changed` 边沿经 `GoalActivationBridge`（`mirror/goal-activation-bridge.ts`）翻成同名的本地事件；流负责边沿、`get` 负责当前值，两者都不重放历史 |
 | `job/list`、`job/follow`、`job/kill` | forward | 名册与输出流来自宿主机自己的 `jobController`（`GET /sessions/:id/jobs`、`/jobs/:jobId`）；`kill` 转给 `POST /sessions/:id/jobs/:jobId/kill`（能力 `session.job-kill`），由拥有该作业的注册表停它。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程。宿主没有 `kill` 方法时不广告该能力，调用方按能力拒绝 |
 | `agentTeams/setEnabled` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode`；草稿先物化。Team 状态属于运行该会话树的进程 |
-| `subagents/prompt`、`subagents/interruptByUser` | forward | 子会话控制作用于活的远端进程状态（收件箱与当前轮次）。已物化的子会话镜像转发到拥有父会话的宿主机（`POST /sessions/:id/subagents/:childId/prompt` 与 `/interrupt`，能力 `subagent.prompt` / `subagent.interrupt`）；草稿与本地会话保持原装实现。提示的文本先过本地 `@` 解析，图片按字节转发，文件部件与本地文件引用在发送前拒绝（见下） |
+| `subagents/prompt`、`subagents/interruptByUser` | forward | 子会话控制作用于活的远端进程状态（收件箱与当前轮次）。已物化的子会话镜像转发到拥有父会话的宿主机（`POST /sessions/:id/subagents/:childId/prompt` 与 `/interrupt`，能力 `subagent.prompt` / `subagent.interrupt`）；草稿与本地会话保持原装实现。提示文本先过共享内容规划器解析本机 `@` 引用，图片与 `file` 部件按字节转发（续写文件要求 `subagent.prompt-files`）；浏览器续写的文件部件先经插件 host-API 暂存并由服务端按原位置插回（见 §5） |
 | `subagents/selectModelByUser` | forward | 子会话镜像由 `forwardSubagentModel` 走独立子会话路由 `POST /sessions/:id/subagents/:childId/model`（能力 `subagent.model-selection`），不复用普通 `sessionController.selectModel`；需要已物化的子会话镜像、父远端 id 与宿主能力，本地不写日志、只采用规范化回执。缺少转发端口时用 `MIRRORED_REFUSALS` 的具名拒绝；普通会话与草稿仍按原位处理 |
 | 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | forward | 反馈是写入会话日志，而日志的主人是另一台机器；已物化的镜像把写发给宿主（`/sessions/:id/message-feedback`、`/message-feedback/delete`、`/feedback`，能力 `session.message-feedback`、`session.feedback`），结果联合原样回来（含 `version-conflict`、`session-not-found`）；草稿与本地会话保持原装实现。读（`messageFeedback/list`）是 `delegate`：那是“宿主机已经写下的东西”的读，本地答案是重放状态，凭透传参数猜一个更糟 |
 | `toolResults/watch` | refuse（空流） | 拒绝而不是转发：镜像转写已经重放持久化的 `tool/result`，工具卡片会显示结果；这个流只用于 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久、也不是历史。流不带着帧就结束是契约表达"没有更多活值"的方式，不是待办 |
@@ -197,7 +197,7 @@
 
 **停止一个不再持有句柄的子会话不能报成功。** `stopForwardedSubagent` 收到 `subagent/unknown-child` 时抛本地 `subagent/release-unconfirmed`（`retryable: false`，`ui: error.subagentReleaseUnconfirmed`）：旧 agent 可能只是淘汰了一个已终态的句柄，但也可能运行中的激活真的丢了句柄，这一侧无法证明它已释放，只能提示到远端 DSH 网页检查或结束。`awaitForwardedSubagent` 对同样的 `unknown-child` 仍报 `subagent/receipt-lost`；两者都是本地插件错误码，不是协议错误码。
 
-**子会话镜像的 Agent 门面只走子会话路由。** `RemoteMirrorAgent` 根据镜像记录是否有 `parentSessionId` 分派：子会话镜像的 `prompt(runtime, message, mode)` 调 `forwardSubagentPrompt`（不是通用 `#sendPrompt`），`cancel(runtime)` 调 `forwardSubagentInterrupt`（不是通用 `cancelSession`）；成功不追加本地事件，运行态由重放到的 `turn/end` 结束，失败只设 `runtime.lastError` 并发可见 notice（`error.mirrorSubagentInterruptFailed`）。子会话镜像没有可续写的失败普通轮次，空内容 continuation 明确拒绝（`error.mirrorSubagentContinuationEmpty`）。`installSelection`、`subagents.selectModelByUser` 和 `sessionController.selectModel` 对已物化子会话走同一段 `forwardSubagentModel` 专用转发，`host/session/model` 也由这条共同路径返回可见的规范化回执；顶层镜像的普通 `host/session/model` 同样采用宿主规范化后的回执。草稿和本地子会话不投递远端。`subagents` 的运行时代际若没有 `selectModelByUser`，适配器就不安装该项。`subagents.prompt` 的文本先解析本地 `@` 引用，本地文件引用与 `file` 部件在发送前拒绝，图片按字节转发；父远端 id 缺失时给出具名拒绝，不猜地址。
+**子会话镜像的 Agent 门面只走子会话路由。** `RemoteMirrorAgent` 根据镜像记录是否有 `parentSessionId` 分派：子会话镜像的 `prompt(runtime, message, mode)` 调 `forwardSubagentPrompt`（不是通用 `#sendPrompt`），`cancel(runtime)` 调 `forwardSubagentInterrupt`（不是通用 `cancelSession`）；成功不追加本地事件，运行态由重放到的 `turn/end` 结束，失败只设 `runtime.lastError` 并发可见 notice（`error.mirrorSubagentInterruptFailed`）。子会话镜像没有可续写的失败普通轮次，空内容 continuation 明确拒绝（`error.mirrorSubagentContinuationEmpty`）。`installSelection`、`subagents.selectModelByUser` 和 `sessionController.selectModel` 对已物化子会话走同一段 `forwardSubagentModel` 专用转发，`host/session/model` 也由这条共同路径返回可见的规范化回执；顶层镜像的普通 `host/session/model` 同样采用宿主规范化后的回执。草稿和本地子会话不投递远端。`subagents` 的运行时代际若没有 `selectModelByUser`，适配器就不安装该项。`subagents.prompt` 的文本先解析本地 `@` 引用，产生的文件与 `file` 部件按字节转发（续写要求 `subagent.prompt-files`），图片按字节转发；父远端 id 缺失时给出具名拒绝，不猜地址。
 
 ## 5. 附件：收据不能转发
 
@@ -209,9 +209,23 @@
 
 同一个顺序约束对任何附件入口都成立：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"。
 
-两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——缺少该能力的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。子代理启动体与续写提示体同样复用 12 MiB 上限（`http.ts` 的 `POST_BODY_LIMITS`）。
+两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——缺少该能力的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/forward-limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。子代理启动体与续写提示体同样复用 12 MiB 上限（`http.ts` 的 `POST_BODY_LIMITS`）。
 
 两端必须用**同一个**上限：把它们分开写（一个按载荷字节、一个按编码字节）意味着只抬高一边会让一件提示路径仍能发送的文件在这里被无故拒绝，而那种拒绝的用户可见形式是"这个文件莫名其妙传不上去"。
+
+### 三条路径共用一份内容规划器
+
+顶层镜像提示（`#promptContent`）、子代理启动（`#subagentPromptParts`）与子代理续写（`#continuationContent`）都经 `planPromptContent`（`packages/local-plugin/src/mirror/content-plan.ts`）一次遍历产出线上部件：文本先交 `#resolveTextReferences` 解析本机 `@` 引用并改写为 `[名字]`，`image` 接受本地 `{attachment}` 或浏览器 `{data, mediaType}`，`file` 接受 `{attachment}`、`{data}` 与插件暂存收据 `{receiptId}`（先查暂存表，再回落本地 `fileUploads.resolve` 与附件存储）。三条路径按附件身份共享同一个 `forwarded` 去重集合，末尾统一经 `assertForwardedPromptBudget` 校验 12 MiB 预算；未知类型仍以 `mirror/unsupported` 拒绝。
+
+能力与操作名由调用方的策略给出：顶层 `#promptContent` 用 `session.file-attachment`，启动用 `subagent.files`（图片为 `subagent.images`），续写用 `subagent.prompt-files`；能力都在读取文件字节**之前**检查，缺失时统一抛 `outdatedAgent`（`mirror/unsupported` + `error.agentOutdated`，文案点名操作名），不再有按操作各写一份的拒绝文案。
+
+### 浏览器续写文件走插件的暂存
+
+DSH 客户端有两处拒绝挡在浏览器续写文件之前：`Session.prompt` 对子代理地址的 `file` 部件直接返回 `subagent/attachment-invalid`（`SUBAGENT_FILE_UNSUPPORTED`），本地 `fileUploads.upload` 又以 `assertOrdinaryAgent` 拒绝为 `origin: 'subagent'` 的会话暂存上传——镜像子会话的影子正是这种会话。插件不改 DSH 的实现，只对镜像子会话接管这两步：
+
+- `installSubagentUploadBridge`（`client/subagent-attachments.ts`）包装 `fileUpload.upload` / `uploadImage`：当 `sessions.subagentAddress(sessionId)` 存在且服务端回 `handled: true` 时，把 Blob/Uint8Array/ReadableStream 读成字节、检查 9 MiB 上限、以 base64 调 `host/subagent/attachment`，返回与 DSH 上传值同形的 `{receiptId, file | image}`。非镜像或 `handled: false` 的会话回落原方法，原生子代理保留 DSH 原拒绝。
+- `installSubagentPromptBridge` 在首个 `Session` 实例出现时包装其共享原型的 `prompt`（先从 `sessions.list.getSnapshot()` 与 `binding` 找已物化实例，再包装 `retain` / `retainAgentScope` 观察后来创建的）：当 `sessions.subagentAddress(sessionId)` 存在且内容含带非空 `receiptId` 的 `file` 部件时，用同一 `requestId` 调 `host/subagent/prompt-parts` 登记每个文件的原位置，把文件部件从内容中剥掉（剥空时放 `{type: 'text', text: ''}` 占位，规划器会丢弃），再以同一 `requestId` 调原 `prompt`；原调用返回 `!ok` 或抛错时调 `host/subagent/prompt-parts/discard` 清暂存，登记本身失败则回落到原内容调原 `prompt`（响亮拒绝，不丢附件）。
+- 服务端 `SubagentAttachmentStaging`（`mirror/subagent-staging.ts`）按 `(localChildId, receiptId)` 存收据、按 `(localChildId, requestId)` 存插入位置，两者都有条目上限与最旧淘汰，影子删除时一起忘掉。`stageSubagentAttachment` 只接受已物化的镜像子会话：文件走本地 `attachments.admitEncodedFile`，图片先按 `imageLimits` 校验媒体类型与字节上限再走 `attachments.saveImages`。`associateSubagentPromptParts` 校验收据仍在；`forwardSubagentPrompt` 在调 `#continuationContent` 前按登记位置把文件插回原顺序，并在 `finally` 里一次性消费该 `requestId`。
 
 ### 为什么选中的文件不总是附件
 
@@ -293,7 +307,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 - **`@` 前缀是必须的**，所以含 `src/main/index.ts` 或一个裸 `C:` 的散文永远不会被读成一条请求。有一个测试钉住这一点。
 - **形状测试放在最后**（`isLocalAbsolutePath`）：任何位置的盘符路径或 UNC 路径，以及——只有当这个平台是 POSIX 时——`/…`，所以 Windows 客户端永远不会把一条远端路径当成自己的。
-- **它读不了的本地文件响亮地失败**：`request/invalid` 点名那条路径，而不是把远端打不开的文本发过去。没有 `session.file-attachment` 的宿主机在发出任何东西之前就以同样的理由拒绝同一条引用（`error.mirrorAttachmentUnsupported`）。
+- **它读不了的本地文件响亮地失败**：`request/invalid` 点名那条路径，而不是把远端打不开的文本发过去。宿主机缺少对应能力（顶层与文件部件看 `session.file-attachment`，子代理启动看 `subagent.files`，续写看 `subagent.prompt-files`）时在发出任何东西之前就以 `outdatedAgent` 拒绝同一条引用（`mirror/unsupported` + `error.agentOutdated`）。
 
 重写后的文本把 `@<路径>` 换成 `[<名字>]`。路径被替换掉是对的：字节已经在提示里了，留下路径只会命名一个这台机器才有的位置，而阅读上下文（文件名）被保留下来。配对比的是 id，文本怎么变都认得出来，这也是它比文本更值得信任的原因。
 

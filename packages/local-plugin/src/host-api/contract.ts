@@ -81,6 +81,9 @@ export type HostApiEndpoint =
   | 'host/session/open/claim'
   | 'host/session/goal'
   | 'host/session/prompt'
+  | 'host/subagent/attachment'
+  | 'host/subagent/prompt-parts'
+  | 'host/subagent/prompt-parts/discard'
   | 'host/session/command'
   | 'host/session/cancel'
   | 'host/session/approval'
@@ -423,6 +426,36 @@ export interface MirrorGoalAnswer {
   readonly reason?: string
 }
 
+/**
+ * One staged browser upload for a mirrored subagent.
+ *
+ * `handled: false` is the sentinel for a native local subagent: the browser
+ * then keeps DSH's own upload path and its refusal stays DSH's. A handled
+ * answer carries the receipt the browser cites and the attachment reference
+ * this machine stored the bytes under.
+ */
+export type SubagentAttachmentStageResult =
+  | { readonly handled: false }
+  | {
+    readonly handled: true
+    readonly value: {
+      readonly receiptId: string
+      readonly file?: unknown
+      readonly image?: unknown
+    }
+  }
+
+/** One staged upload's original index in a continuation's content array. */
+export interface SubagentPromptPartPosition {
+  readonly index: number
+  readonly receiptId: string
+}
+
+/** Result of registering one continuation's staged upload positions. */
+export interface SubagentPromptPartsResult {
+  readonly handled: boolean
+}
+
 /** One request body. */
 export interface HostApiRequest {
   readonly endpoint: HostApiEndpoint
@@ -514,6 +547,35 @@ export interface HostApiPayloads {
     text: string
     mode?: PromptDeliveryMode
   }
+  /**
+   * Stage one browser-picked attachment for a materialized mirrored subagent.
+   *
+   * DSH's local `fileUploads` refuses a `subagent`-origin Session, so a browser
+   * dropping a file into a mirrored child's composer stages it here instead.
+   * A non-mirrored child answers `{ handled: false }` and keeps the stock path.
+   */
+  'host/subagent/attachment': {
+    localSessionId: string
+    type: 'file' | 'image'
+    /** Canonical base64 bytes of the exact attachment. */
+    data: string
+    name?: string
+    mediaType?: string
+  }
+  /**
+   * Register where staged upload receipts sat in one continuation's content.
+   *
+   * The browser strips `file` parts before asking DSH to prompt the child (its
+   * client refuses them locally); the host reinserts each staged attachment at
+   * its original index when the prompt reaches this side.
+   */
+  'host/subagent/prompt-parts': {
+    localSessionId: string
+    requestId: string
+    parts: readonly SubagentPromptPartPosition[]
+  }
+  /** Drop one continuation's staged association and receipts. */
+  'host/subagent/prompt-parts/discard': { localSessionId: string; requestId: string }
   /**
    * Run one slash command on a mirrored Session, in the process that owns it.
    *
@@ -613,6 +675,9 @@ export interface HostApiValues {
    */
   'host/session/goal': MirrorGoalAnswer | null
   'host/session/prompt': AcceptedResult
+  'host/subagent/attachment': SubagentAttachmentStageResult
+  'host/subagent/prompt-parts': SubagentPromptPartsResult
+  'host/subagent/prompt-parts/discard': SubagentPromptPartsResult
   'host/session/cancel': AcceptedResult
   'host/session/approval': AcceptedResult
   'host/web-url': WebUrlResult

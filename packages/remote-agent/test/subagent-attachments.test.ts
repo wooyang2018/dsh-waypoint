@@ -49,11 +49,15 @@ after(async () => {
  */
 function host(options: {
   readonly withoutAttachments?: boolean
+  readonly withoutPrompt?: boolean
   /** Error the attachment admission throws, when the case measures a refusal. */
   readonly refuseImage?: Error
+  /** Stored headers for child Sessions a continuation case addresses. */
+  readonly headers?: Readonly<Record<string, { readonly origin?: string; readonly parentSession?: string }>>
 } = {}) {
   const starts: Array<{ readonly prompt: readonly Record<string, unknown>[] }> = []
-  const uploadedFiles: Array<{ readonly data: string; readonly name?: string }> = []
+  const promptCalls: Array<Record<string, unknown>> = []
+  const uploadedFiles: Array<{ readonly sessionId: string; readonly data: string; readonly name?: string }> = []
   const admittedImages: Array<readonly Record<string, unknown>[]> = []
   const staged = new Map<string, unknown>()
   let receiptSeq = 0
@@ -70,6 +74,7 @@ function host(options: {
       for await (const chunk of request.data) chunks.push(chunk)
       const bytes = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)))
       uploadedFiles.push({
+        sessionId: request.sessionId,
         data: bytes.toString('base64'),
         ...request.name === undefined ? {} : { name: request.name },
       })
@@ -100,6 +105,13 @@ function host(options: {
         dispose: async () => {},
       }
     },
+    ...options.withoutPrompt === true ? {} : {
+      async prompt(request: Record<string, unknown>) {
+        promptCalls.push({ ...request })
+        return { messageId: 'message-1' }
+      },
+    },
+    interruptByUser: () => ({ accepted: true as const }),
   }
 
   const attachments = {
@@ -125,6 +137,13 @@ function host(options: {
   }
 
   const session = { id: 'session-remote', append() {}, header: { cwd: '/srv' } }
+  const sessions = {
+    get: (id: string) => {
+      if (id === session.id) return session
+      const header = options.headers?.[id]
+      return header === undefined ? undefined : { header }
+    },
+  }
   const webServer = { port: 0, getOrigin: () => 'http://127.0.0.1:0' }
   // `resolveLiveAgent` looks the parent up through `ctx.get('sessionController')`,
   // so this double has to be reachable both as a property and through `get` —
@@ -139,7 +158,7 @@ function host(options: {
   const ctx = {
     fileUploads,
     subagents,
-    sessions: { get: (id: string) => id === session.id ? session : undefined },
+    sessions,
     agents,
     sessionController,
     workspaceRegistry: { list: () => [] },
@@ -154,6 +173,7 @@ function host(options: {
       if (key === 'webServer') return webServer
       if (key === 'fileUploads') return fileUploads
       if (key === 'subagents') return subagents
+      if (key === 'sessions') return sessions
       if (key === 'agents') return agents
       if (key === 'sessionController') return sessionController
       if (key === 'attachments' && options.withoutAttachments !== true) return attachments
@@ -162,7 +182,7 @@ function host(options: {
     webServer,
   }
 
-  return { ctx, starts, uploadedFiles, staged, admittedImages }
+  return { ctx, starts, promptCalls, uploadedFiles, staged, admittedImages }
 }
 
 async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService> {
@@ -312,6 +332,70 @@ describe('forwarding a file into a subagent start', () => {
     assert.equal(service.hostInfo('h').capabilities.includes('subagent.images'), false)
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.start'), 'a start without images still works')
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.files'), 'file admission is independent')
+  })
+
+  it('advertises continuation file admission only when prompting and both stores exist', async () => {
+    for (const [options, expected] of [
+      [{}, true],
+      [{ withoutAttachments: true }, false],
+      [{ withoutPrompt: true }, false],
+    ] as ReadonlyArray<[Parameters<typeof host>[0], boolean]>) {
+      const h = host(options)
+      const service = await agentFor(h)
+      const capabilities = service.hostInfo('h').capabilities
+      assert.equal(capabilities.includes('subagent.prompt-files'), expected, JSON.stringify(options))
+      assert.ok(capabilities.includes('subagent.files'), 'start file admission is independent')
+    }
+  })
+})
+
+describe('forwarding a file into a subagent continuation', () => {
+  it('stages the bytes under the ordinary ancestor and hands the child a stored reference', async () => {
+    const h = host({
+      headers: {
+        'child-mid': { origin: 'subagent', parentSession: 'session-remote' },
+        'child-nested': { origin: 'subagent', parentSession: 'child-mid' },
+      },
+    })
+    const service = await agentFor(h)
+    const receipt = await service.promptSubagent('child-mid', 'child-nested', {
+      requestId: 'request-1',
+      delivery: 'steer',
+      content: [
+        { type: 'text', text: 'read the attachment' },
+        { type: 'file', data: 'AAAA', name: 'notes.txt' },
+      ],
+    })
+    assert.deepEqual(receipt, { messageId: 'message-1' })
+    assert.equal(h.uploadedFiles.length, 1)
+    assert.equal(h.uploadedFiles[0]?.sessionId, 'session-remote', 'base64 is staged under the ordinary ancestor')
+    assert.equal(h.uploadedFiles[0]?.data, 'AAAA')
+    const call = h.promptCalls[0] as Record<string, unknown>
+    assert.equal(call.childSessionId, 'child-nested')
+    const content = call.content as readonly Record<string, unknown>[]
+    assert.deepEqual(content.map(part => part.type), ['text', 'file'])
+    const file = content[1]
+    assert.ok(file !== undefined)
+    assert.equal('data' in file, false, 'the child never receives base64')
+    assert.equal(file.receiptId, undefined, 'a continuation message cites the stored attachment, not a receipt')
+    const attachment = file.attachment as { attachmentId?: unknown; name?: unknown; bytes?: unknown }
+    assert.equal(typeof attachment.attachmentId, 'string')
+    assert.equal(attachment.name, 'notes.txt')
+    assert.equal(attachment.bytes, 3)
+  })
+
+  it('refuses a file when the host cannot prompt', async () => {
+    const h = host({ withoutPrompt: true })
+    const service = await agentFor(h)
+    await assert.rejects(service.promptSubagent('parent-1', 'child-1', {
+      requestId: 'request-1',
+      delivery: 'steer',
+      content: [{ type: 'file', data: 'AAAA', name: 'notes.txt' }],
+    }), (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, 'subagent/unsupported')
+      return true
+    })
+    assert.deepEqual(h.uploadedFiles, [])
   })
 })
 

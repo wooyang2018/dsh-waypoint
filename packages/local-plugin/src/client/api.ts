@@ -35,6 +35,9 @@ import {
   type PublishPortResult,
   type RemoteHostsState,
   type SessionsResult,
+  type SubagentAttachmentStageResult,
+  type SubagentPromptPartPosition,
+  type SubagentPromptPartsResult,
   type SyncHostResult,
   type UnarchiveArchivedResult,
   type ValidatedTarget,
@@ -170,6 +173,27 @@ export interface HostsApi {
   readonly security: () => Promise<SecurityState>
   readonly setSecuritySettings: (patch: Partial<SecuritySettings>) => Promise<SecurityState>
   readonly sessionMirror: (localSessionId: string) => Promise<MirrorTarget>
+  /**
+   * Stage one browser-picked attachment for a materialized mirrored subagent.
+   *
+   * `handled: false` means the target is not such a mirror; the caller then
+   * keeps DSH's own upload path.
+   */
+  readonly stageSubagentAttachment: (
+    localSessionId: string,
+    type: 'file' | 'image',
+    data: string,
+    name?: string,
+    mediaType?: string,
+  ) => Promise<SubagentAttachmentStageResult>
+  /** Register where one continuation's staged uploads sat in its original content. */
+  readonly associateSubagentPromptParts: (
+    localSessionId: string,
+    requestId: string,
+    parts: readonly SubagentPromptPartPosition[],
+  ) => Promise<SubagentPromptPartsResult>
+  /** Drop one continuation's staged association and receipts. */
+  readonly discardSubagentPromptParts: (localSessionId: string, requestId: string) => Promise<SubagentPromptPartsResult>
   /**
    * Read — and optionally reconcile — one mirrored Session's goal on its host.
    *
@@ -314,6 +338,17 @@ export function createHostsApi(ctx: Context): HostsApi {
     installNode: hostId => call('host/node-install', { hostId }),
     modelCatalog: hostId => call('host/model-catalog', { hostId }),
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),
+    stageSubagentAttachment: (localSessionId, type, data, name, mediaType) => call('host/subagent/attachment', {
+      localSessionId,
+      type,
+      data,
+      ...name === undefined ? {} : { name },
+      ...mediaType === undefined ? {} : { mediaType },
+    }),
+    associateSubagentPromptParts: (localSessionId, requestId, parts) =>
+      call('host/subagent/prompt-parts', { localSessionId, requestId, parts }),
+    discardSubagentPromptParts: (localSessionId, requestId) =>
+      call('host/subagent/prompt-parts/discard', { localSessionId, requestId }),
     sessionGoal: localSessionId => call('host/session/goal', { localSessionId }),
     setModelSource: (hostId, source) => call('host/model-source', { hostId, source }),
     setAutoProvision: (hostId, enabled) => call('host/auto-provision', { hostId, enabled }),
