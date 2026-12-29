@@ -3,6 +3,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+  koffi: true
 
 minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-agent-default-model@0.4.0-rc.1'

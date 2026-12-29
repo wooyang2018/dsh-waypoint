@@ -284,6 +284,14 @@ export const MIRRORED_METHOD_POLICY = {
   'session/rename': 'forward',
   'session/selectModel': 'forward',
   'session/updateQueue': 'forward',
+  /**
+   * rc.1 replaced the unary `session/search` with this streamed operation, now
+   * served by the local full-text `sessionSearch` over the persisted logs. A
+   * mirror shadow is persisted (sessionData.create + flush) and indexed there
+   * like any other Session, so the local Host answers it for every Session and
+   * nothing is forwarded to the owning host.
+   */
+  'session/searchStream': 'delegate',
   /** The mirrored workspace registration is renamed on the host first. */
   'workspace/rename': 'forward',
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
@@ -874,13 +882,8 @@ export const MIRRORED_PROJECTION_POLICY: Readonly<Record<string, MirroredProject
   },
   workingDirectoryHost: {
     owner: 'local-host',
-    kind: 'local-view',
-    reason: 'The host-side working-directory helper is local start-up state of the local host composition.',
-  },
-  toolExecHost: {
-    owner: 'local-host',
-    kind: 'local-view',
-    reason: 'Execution-host selection is a local host composition detail.',
+    kind: 'durable-replay',
+    reason: 'Folded from replayed workspace-root/change{host} events by the local WorkingDirectoryService; a mirror never writes it locally, and a change without host clears it.',
   },
 }
 

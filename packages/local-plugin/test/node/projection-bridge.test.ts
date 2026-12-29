@@ -16,6 +16,7 @@ import type { RemoteSessionProjectionsValue } from '@dsh-waypoint/protocol'
 import {
   applyOverlay,
   installProjectionOverlay,
+  isLocallyAuthoritativeMirrorKey,
   mirroredControlFrames,
   overlayDiff,
   overlayFromRemoteValues,
@@ -79,7 +80,6 @@ const RC5_PROJECTION_KEYS: readonly string[] = [
   'todos',
   'tokenMeasurement',
   'tokenUsage',
-  'toolExecHost',
   'turnBoundary',
   'turnOutline',
   'userQuestions',
@@ -162,6 +162,18 @@ describe('MIRRORED_PROJECTION_POLICY', () => {
       assert.equal(mirroredProjectionKind(key), 'host-process-only', key)
       assert.equal(isOverlayKey(key), true, `${key} is overlaid`)
     }
+  })
+
+  it('folds workingDirectoryHost from the replayed workspace-root/change and drops the removed rc.5 toolExecHost', () => {
+    // rc.1's WorkingDirectoryService applies workspace-root/change{host} to this
+    // projection (and clears it when host is absent), so it is a durable replay,
+    // not a local-view value a mirror could write.
+    assert.equal(mirroredProjectionKind('workingDirectoryHost'), 'durable-replay')
+    assert.equal(isOverlayKey('workingDirectoryHost'), false, 'the fold stays local, no remote read is added')
+    assert.equal(isLocallyAuthoritativeMirrorKey('workingDirectoryHost'), true)
+    // rc.5's dsh-tool-exec-host is gone in rc.1; the key is not registered there.
+    assert.equal('toolExecHost' in MIRRORED_PROJECTION_POLICY, false)
+    assert.ok(RC5_PROJECTION_KEYS.every(key => key !== 'toolExecHost'), 'the rc.1 key list does not carry toolExecHost')
   })
 })
 
