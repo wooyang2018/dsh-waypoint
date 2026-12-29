@@ -740,6 +740,57 @@ export const UI_VERBS = {
   },
 
   /**
+   * Read the Session rows the sidebar has actually rendered.
+   *
+   * The remote catalog is not the sidebar: a row can exist on the host and still
+   * fail to appear for the person looking at the mirror. `record: true` snaps the
+   * visible `session:<local id>` keys before an action, `since: "recorded"` reports
+   * the rows that were not in that snapshot, and `recordNew: true` stores the first
+   * such local id for the mapping step. Only rendered rows count; a detached or
+   * hidden node is not something the user can see.
+   */
+  'ui.sessionRows': async context => {
+    if (context.page === undefined) throw new Error('ui.sessionRows needs the ui driver')
+    const page = context.page
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const storedRows = context.scratch.visibleSessionRows
+    const hasBaseline = Array.isArray(storedRows)
+    const baseline = hasBaseline ? storedRows.map(String) : []
+    const keys = async () => await page.locator('[data-row-key^="session:"]').evaluateAll((nodes) =>
+      nodes
+        .filter(node => node.getBoundingClientRect().width > 0)
+        .map(node => String(node.getAttribute('data-row-key') ?? '')),
+    ).catch(() => [])
+    const sinceRecorded = context.args.since === 'recorded'
+    const deadline = Date.now() + timeoutMs
+    let current = await keys()
+    while (sinceRecorded && hasBaseline && Date.now() < deadline && current.every(key => baseline.includes(key))) {
+      await new Promise(done => setTimeout(done, 500))
+      current = await keys()
+    }
+    const rows = current.filter(key => key.startsWith('session:'))
+    const newRows = hasBaseline ? rows.filter(key => !baseline.includes(key)) : []
+    const firstNew = newRows[0]
+    const newLocalSessionId = firstNew === undefined ? '' : firstNew.slice('session:'.length)
+    if (context.args.record === true) context.scratch.visibleSessionRows = rows
+    if (context.args.recordNew === true && newLocalSessionId !== '') {
+      context.scratch.newLocalSessionId = newLocalSessionId
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.observed`,
+      'the sidebar Session row keys were read',
+      rows.length > 0 || !sinceRecorded,
+      rows.join(', ') || 'no rendered Session rows',
+    )
+    return {
+      rowCount: rows.length,
+      newCount: newRows.length,
+      newLocalSessionId,
+    }
+  },
+
+  /**
    * Read which Session the app has open, and what the composer holds.
    *
    * The selection is the app's own answer, not a consequence of a click having

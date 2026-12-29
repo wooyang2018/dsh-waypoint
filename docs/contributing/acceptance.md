@@ -138,7 +138,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
 | `session-archive-refused` | `ui` | 断连时按 `Ctrl+Alt+A`：那句「远端会话没能归档」到达页面（`ui.text` + `includePortals`，因为它是一条 portal 里的 toast），而那一行**没有变**（`ui.count` 的 `stableFor`）；`host.connect` 之后同一个动作成功，`session.list` 里那一条消失。失败那一半用**真实断连**造，不用注入一条会失败的路由——理由见[open-items.md](open-items.md#验收覆盖的缺口)。它也钉住了「拒绝之后 `session.list` 仍列着它」，即那次失败**没有**打到远端 |
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
-| `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
+| `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏新增并显示对应的镜像行（`ui.sessionRows` 记录按键前可见行，按键后断言新增恰好 1 行，`mirror.lookup` 确认该行映射到远端新增 id）。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住（含模型无关的 V3 源会话 `session/migration-required` 检查） |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
 | `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话。这个菜单是**两层**：模型按钮先给 `menuitem`（模型 / 推理等级），点「模型」之后才有 `menuitemradio` 行，所以场景按这个顺序写，跳一步就只剩一个空菜单 |
 | `host-menu` | `ui` | 卡片 `⋯` 菜单提供 **安装远端 Node.js** 与 **重装远端 Agent**；点 **删除主机** 一次只把条目改成「确认移除？」而主机仍在（两次点击才真的删），Escape 关掉菜单后主机还在 |
@@ -425,6 +425,12 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 ```sh
 SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
+```
+
+V3 源会话的 `session/migration-required` 检查不花模型调用，也不要求上述变量：
+
+```sh
+pnpm test:e2e:fork -- <ssh-target>
 ```
 
 ### 子 agent 启动，端到端

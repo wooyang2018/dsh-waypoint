@@ -580,6 +580,7 @@ page so the repository needs only one place to look.
 - [Config keys as one field table per package](docs/specs/2026-12-26-config-fields-table.md) — approved design for deriving schema, defaults, bounds, and `resolveConfig` from one `CONFIG_FIELDS` table in each package
 - [Complete remote worktrees for mirrored sessions](docs/specs/2026-12-27-remote-worktree.md) — approved design for delegating a mirrored Session's entire Forge panel to the owning host, materializing a draft when Forge mounts, enabling the official remote bundle per authorized connection with one bounded restart, and preserving native archive cleanup with real deletions and follow-up results
 - [Adapting to DSH 0.4.0-rc.1](docs/specs/2026-12-28-adapt-dsh-040-rc1.md) — supporting only the 0.4 line, moving cordis/schemastery and the WorkspaceFiles/WorkingDirectory contracts, verified on this machine and native3
+- [Real-host coverage for mirrored Session forks](docs/specs/2026-12-29-fork-real-host-coverage.md) — proving the user-visible sidebar row after a fork in real-host acceptance and `session/migration-required` through a real host with a V3 source Session
 
 
 ## Packages

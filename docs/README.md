@@ -65,4 +65,4 @@
 | [配置键收敛为每个包一张字段表](specs/2026-12-26-config-fields-table.md) | 如何让每个包唯一的 `CONFIG_FIELDS` 表同时派生 schema、默认值、数值范围与 `resolveConfig`，以及两个跨键例外保留在哪 | 实施者、审查者 |
 | [镜像会话的完整远端 worktree](specs/2026-12-27-remote-worktree.md) | 如何把镜像的 Forge 面板整体委托给远端原生控制器，草稿何时物化，连接期怎样启用官方套件，以及归档清理的真实删除与回执 | 实施者、审查者 |
 | [适配 DSH 0.4.0-rc.1](specs/2026-12-28-adapt-dsh-040-rc1.md) | 只支持 0.4 线、迁移 cordis/schemastery 与 WorkspaceFiles/WorkingDirectory 契约，并用本机与 native3 验证 | 实施者、审查者 |
-
+| [镜像会话 fork 的真主机覆盖](specs/2026-12-29-fork-real-host-coverage.md) | 真实主机验收怎样证明按键后侧栏新增 fork 行，以及旧格式源会话的 `session/migration-required` 怎样在真机 e2e 中保持原码 | 实施者、审查者 |
