@@ -1,6 +1,6 @@
 {
   "name": "dsh-waypoint",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "SSH remote development for DeepSeek Harness (DSH): install the remote runtime over SSH, mirror remote workspaces and Sessions into the local Conversation UI, and use remote terminals, files and dev servers over one tunnel.",
   "keywords": [
     "dsh",
