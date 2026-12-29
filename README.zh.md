@@ -353,6 +353,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [配置键收敛为每个包一张字段表](docs/specs/2026-12-26-config-fields-table.md)——schema、默认值、数值范围与 `resolveConfig` 全部由每个包唯一的 `CONFIG_FIELDS` 表派生
 - [镜像会话的完整远端 worktree](docs/specs/2026-12-27-remote-worktree.md)——镜像的 Forge 面板整体委托给远端原生控制器，草稿在 Forge 挂载时物化，授权连接确保官方套件且至多重启一次，归档保留原生真实删除并回传清理结果
 - [适配 DSH 0.4.0-rc.1](docs/specs/2026-12-28-adapt-dsh-040-rc1.md)——只支持 0.4 线，迁移 cordis/schemastery 与 WorkspaceFiles/WorkingDirectory 契约，并用本机与 native3 验证
+- [补齐 0.4.0-rc.1 镜像适配的四项缺口](docs/specs/2026-12-29-mirror-rc1-gaps.md)——镜像 `worktreeUi` 经远端原生桥转发、镜像工作区文件夹经插件 Host API 编辑、本机全文搜索沿用镜像影子、`workingDirectoryHost` 从重放日志折叠
 
 
 ## 包结构
