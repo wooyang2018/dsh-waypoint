@@ -25,6 +25,7 @@
         "toolUse": true,
         "warmup": true,
         "toolId": "toolu_wp_omitted_description",
+        "toolName": "bash",
         "toolCommand": "printf WP-BASH-OMITTED-OK",
         "anchor": "Run the instrumented remote bash call without a description."
       },

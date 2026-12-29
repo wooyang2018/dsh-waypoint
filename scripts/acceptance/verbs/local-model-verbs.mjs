@@ -68,11 +68,23 @@ function resolvePlaceholders(value, scratch) {
  * scenarios and the single `toolUse` shorthand, so a scenario that proves one
  * call does not have to write a one-element array.
  *
+ * A `toolCommand` input is necessarily a shell command, so its shorthand must
+ * name the tool (`bash` or whatever the scenario means) instead of inheriting
+ * the `remote_hosts_list` default. This used to be omitted when the bash
+ * scenario moved from the remote fixture, whose default was `bash`, to this
+ * local fixture, and the call silently became `remote_hosts_list` with a
+ * command argument. Refuse that shape here so a missing tool name cannot
+ * produce a plausible-looking wrong tool call.
+ *
  * @param {Record<string, unknown>} args
  * @param {Record<string, unknown>} scratch
  * @returns {import('../local-scripted-model.mjs').ScriptedToolCall[]}
  */
 function toolCallsFrom(args, scratch) {
+  const shorthandCommand = args.toolUse === true && typeof args.toolCommand === 'string'
+  if (shorthandCommand && (typeof args.toolName !== 'string' || args.toolName.trim() === '')) {
+    throw new Error('model.start-local-scripted: `toolUse` with `toolCommand` needs an explicit `toolName` (use "bash" for a shell command)')
+  }
   const raw = Array.isArray(args.toolCalls)
     ? args.toolCalls
     : args.toolUse === true
