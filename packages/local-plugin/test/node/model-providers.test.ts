@@ -24,6 +24,7 @@ function profile(overrides: Partial<ProviderProfile> = {}): ProviderProfile {
       { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 128_000 },
     ],
     cacheRetention: 'long',
+    retryPolicy: { mode: 'normal', maxRetries: 0 },
     ...overrides,
   }
 }
@@ -41,6 +42,9 @@ describe('provider projection', () => {
     assert.equal(projected.profile.cacheRetention, 'long')
     assert.deepEqual(projected.profile.models, profile().models)
     assert.equal(projected.profile.displayName, '腾讯内网 · TT Switch')
+    // The remote executes this policy, so dropping it silently re-enables the
+    // adapter's default retries for a provider that opted out.
+    assert.deepEqual(projected.profile.retryPolicy, { mode: 'normal', maxRetries: 0 })
   })
 
   it('keeps a provider whose api the remote also supports', () => {

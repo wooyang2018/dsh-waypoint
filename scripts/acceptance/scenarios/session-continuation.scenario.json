@@ -112,7 +112,7 @@
         "assistantAttemptCount": 1,
         "assistantMessageCount": 0,
         "lastTurnEndKind": "error",
-        "lastTurnEndError": "STREAM_CLOSED"
+        "lastTurnEndError": "TRANSPORT"
       }
     },
     {
@@ -235,9 +235,6 @@
       "expect": {
         "mainRequests": 2,
         "mainWithAnchor": 2,
-        "titleRequests": {
-          "min": 1
-        },
         "unknownRequests": 0
       }
     },

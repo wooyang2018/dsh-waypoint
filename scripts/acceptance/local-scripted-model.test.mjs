@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { startLocalScriptedModel } from './local-scripted-model.mjs'
+import { LOCAL_SCRIPTED_MODELS, startLocalScriptedModel } from './local-scripted-model.mjs'
 
 /**
  * POST one request body to the endpoint and return the SSE text.
@@ -268,6 +268,63 @@ test('an armored held tool call streams before release and interrupted transport
     assert.equal(endpoint.requests().active, 0)
     assert.equal(endpoint.requests().byModel['acceptance-scripted-alt']?.completed, 0)
     assert.equal(endpoint.requests().byModel['acceptance-scripted-alt']?.aborted, 1)
+  } finally {
+    await endpoint.close()
+  }
+})
+
+test('a partial main request ends without a terminal event and the next main request gets the reply', async () => {
+  const endpoint = await startLocalScriptedModel()
+  try {
+    endpoint.arm({ anchor: '', title: 't', reply: 'WP-REPLY-AFTER-PARTIAL', partial: 'WP-PARTIAL-CHUNK', toolCalls: [] })
+    const first = await post(endpoint.port, '/v1/messages', request())
+    assert.equal(first.status, 200)
+    assert.match(first.body, /WP-PARTIAL-CHUNK/u)
+    assert.equal(first.body.includes('message_stop'), false)
+    assert.equal(first.body.includes('message_delta'), false)
+    const second = await post(endpoint.port, '/v1/messages', request())
+    assert.match(second.body, /WP-REPLY-AFTER-PARTIAL/u)
+    assert.match(second.body, /message_stop/u)
+    const facts = endpoint.requests()
+    assert.equal(facts.mainRequests, 2)
+    assert.equal(facts.byModel['acceptance-scripted']?.aborted, 1)
+    assert.equal(facts.byModel['acceptance-scripted']?.completed, 1)
+  } finally {
+    await endpoint.close()
+  }
+})
+
+test('both model listing paths answer the provider catalog without counting as model turns', async () => {
+  const endpoint = await startLocalScriptedModel()
+  try {
+    endpoint.arm({ anchor: '', title: 't', reply: 'r', toolCalls: [] })
+    for (const path of ['/v1/models', '/models']) {
+      const response = await fetch(`http://127.0.0.1:${String(endpoint.port)}${path}?limit=1000`)
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { data: LOCAL_SCRIPTED_MODELS.map(model => ({ ...model })) })
+    }
+    const facts = endpoint.requests()
+    assert.equal(facts.listingRequests, 2)
+    assert.equal(facts.mainRequests, 0)
+    assert.equal(facts.titleRequests, 0)
+    assert.equal(facts.unknownRequests, 0)
+    assert.deepEqual(facts.unknownRoutes, [])
+  } finally {
+    await endpoint.close()
+  }
+})
+
+test('an unknown route is counted and its cleaned method and path are reported once', async () => {
+  const endpoint = await startLocalScriptedModel()
+  try {
+    endpoint.arm({ anchor: '', title: 't', reply: 'r', toolCalls: [] })
+    const first = await fetch(`http://127.0.0.1:${String(endpoint.port)}/v1/messages/unknown?secret=WP-QUERY-SECRET`, { method: 'GET' })
+    assert.equal(first.status, 404)
+    await fetch(`http://127.0.0.1:${String(endpoint.port)}/v1/messages/unknown?again=1`, { method: 'GET' })
+    const facts = endpoint.requests()
+    assert.equal(facts.unknownRequests, 2)
+    assert.deepEqual(facts.unknownRoutes, ['GET /v1/messages/unknown'])
+    assert.equal(JSON.stringify(facts).includes('WP-QUERY-SECRET'), false)
   } finally {
     await endpoint.close()
   }

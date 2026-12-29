@@ -36,7 +36,7 @@ import { join, resolve } from 'node:path'
 import { electronCliLaunch } from '../../lib/dsh-runtime.mjs'
 import { readManifest, repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
-import { startLocalScriptedModel } from '../local-scripted-model.mjs'
+import { LOCAL_SCRIPTED_MODELS, startLocalScriptedModel } from '../local-scripted-model.mjs'
 import { redact } from '../redact.mjs'
 import { connectPage } from './page.mjs'
 
@@ -417,7 +417,14 @@ export function localScriptedProvider(port) {
       apiKeyEnv: LOCAL_SCRIPTED_KEY_ENV,
       api: 'anthropic-messages',
       baseURL: `http://127.0.0.1:${String(port)}`,
-      models: [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }, { id: LOCAL_SCRIPTED_SECOND_MODEL_ID, name: 'Acceptance Scripted Alt' }],
+      models: LOCAL_SCRIPTED_MODELS.map(model => ({ ...model })),
+      // 0.4.0-rc.1 enables dsh-llm-retry and classifies a Messages stream that
+      // ends before message_stop as TRANSPORT, which its default normal policy
+      // retries. That is right for a provider and wrong for a fixture whose
+      // scripted failure models the terminal "Continue generating" state: the
+      // second request gets a plain reply instead. Opt out only for this
+      // acceptance provider; it still uses the default retryable code list.
+      retryPolicy: { mode: 'normal', maxRetries: 0 },
     },
   }
 }

@@ -60,3 +60,10 @@ test('the local scripted provider points at loopback and names a placeholder key
   assert.equal(profile.baseURL, 'http://127.0.0.1:28123')
   assert.deepEqual(profile.models, [{ id: LOCAL_SCRIPTED_MODEL_ID, name: 'Acceptance Scripted' }, { id: 'acceptance-scripted-alt', name: 'Acceptance Scripted Alt' }])
 })
+
+test('the local scripted provider keeps an adapter-classified failure terminal', () => {
+  const profile = /** @type {Record<string, unknown>} */ (localScriptedProvider(28_123)[LOCAL_SCRIPTED_PROVIDER_ID])
+  // rc.1 retries TRANSPORT under its default normal policy; this fixture must
+  // not, or its first-request partial becomes a completed second-request reply.
+  assert.deepEqual(profile.retryPolicy, { mode: 'normal', maxRetries: 0 })
+})

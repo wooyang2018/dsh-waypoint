@@ -18,6 +18,17 @@
 import { createServer } from 'node:http'
 
 /**
+ * The models the acceptance provider advertises, shared with the profile the
+ * driver writes so a model-listing response cannot drift from it.
+ *
+ * @type {readonly { id: string, name: string }[]}
+ */
+export const LOCAL_SCRIPTED_MODELS = Object.freeze([
+  Object.freeze({ id: 'acceptance-scripted', name: 'Acceptance Scripted' }),
+  Object.freeze({ id: 'acceptance-scripted-alt', name: 'Acceptance Scripted Alt' }),
+])
+
+/**
  * One tool call the scripted model should make, in order.
  *
  * @typedef {object} ScriptedToolCall
@@ -35,7 +46,7 @@ import { createServer } from 'node:http'
  * @property {string} title Reply for DSH's session-title request.
  * @property {string} reply Final assistant reply once every tool call has a result.
  * @property {readonly ScriptedToolCall[]} toolCalls Ordered tool calls; empty means reply immediately.
- * @property {string} [partial] When non-empty, the first main request streams this text and then closes without a finish event.
+ * @property {string} [partial] When non-empty, the first main request streams this text and then closes without a terminal event.
  * @property {boolean} [warmup] When true, the first main request receives a plain completion before any tool call.
  * @property {boolean} [hold] Open the SSE stream without finishing it until release or abort.
  * @property {Record<string, Partial<ScriptedConfig>>} [models] Per-model scripts layered over this arm.
@@ -190,7 +201,9 @@ function complete(response, text) {
 }
 
 /**
- * Stream partial text and close without a finish event, so DSH reports STREAM_CLOSED.
+ * Stream partial text and close without a terminal event. How DSH classifies
+ * that broken stream is the adapter's decision (0.4.0-rc.1 reports TRANSPORT
+ * for pi-ai's "Anthropic stream ended before message_stop"), not this fixture's.
  *
  * @param {import('node:http').ServerResponse} response
  * @param {string} text
@@ -249,6 +262,8 @@ function toolUse(response, call) {
  * @property {number} mainRequests
  * @property {number} titleRequests
  * @property {number} unknownRequests
+ * @property {number} listingRequests
+ * @property {string[]} unknownRoutes
  * @property {number} mainWithAnchor
  * @property {string} remoteTools
  * @property {number} remoteToolCount
@@ -278,6 +293,9 @@ export async function startLocalScriptedModel() {
   let mainRequests = 0
   let titleRequests = 0
   let unknownRequests = 0
+  let listingRequests = 0
+  /** @type {string[]} */
+  let unknownRoutes = []
   let mainWithAnchor = 0
   /** @type {{ toolId: string, toolName: string, isError: boolean, matchesExpected: boolean, hasExpectation: boolean }[]} */
   let resultFacts = []
@@ -405,8 +423,18 @@ export async function startLocalScriptedModel() {
 
   const server = createServer((request, response) => {
     const path = (request.url ?? '').split('?', 1)[0]
+    if (request.method === 'GET' && (path === '/v1/models' || path === '/models')) {
+      // 0.4.0-rc.1 probes this route when the model settings page resolves a
+      // provider's models. It is a read-only catalog request, not a model turn.
+      listingRequests += 1
+      const body = JSON.stringify({ data: LOCAL_SCRIPTED_MODELS.map(model => ({ ...model })) })
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) })
+      response.end(body)
+      return
+    }
     if (request.method !== 'POST' || (path !== '/v1/messages' && path !== '/messages')) {
       unknownRequests += 1
+      unknownRoutes.push(`${request.method ?? 'UNKNOWN'} ${path}`)
       response.writeHead(404, { 'Content-Length': '0' })
       response.end()
       return
@@ -474,6 +502,8 @@ export async function startLocalScriptedModel() {
       mainRequests = 0
       titleRequests = 0
       unknownRequests = 0
+      listingRequests = 0
+      unknownRoutes = []
       mainWithAnchor = 0
       resultFacts = []
       seenResultIds = new Set()
@@ -490,6 +520,8 @@ export async function startLocalScriptedModel() {
         mainRequests,
         titleRequests,
         unknownRequests,
+        listingRequests,
+        unknownRoutes: [...new Set(unknownRoutes)],
         mainWithAnchor,
         remoteTools: latestRemoteTools.join(','),
         remoteToolCount: latestRemoteTools.length,
