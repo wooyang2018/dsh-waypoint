@@ -72,7 +72,8 @@ function draftRefusal(): Error {
     name: 'RemoteError',
     code: 'mirror/unsupported',
     isDSHRemoteError: true as const,
-    details: { reason: 'draft' },
+    retryable: false,
+    details: { reason: 'draft', retryable: false },
   })
 }
 
