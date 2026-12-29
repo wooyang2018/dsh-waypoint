@@ -100,6 +100,14 @@
 
 **验收怎么做**：按规格 §12 用专用临时主机与 `/tmp` 测试 Git 仓库、裸 origin，`autoProvision: true` 场景需声明并允许替换 agent 与一次有界重启；按 rc.1 面逐项覆盖套件启用/关闭授权的幂等、草稿打开面板只物化一个远端 Session、原生 Forge 面板方法、`worktreeUi` 在镜像会话上的 `requestWorktree`/`restoreWorktree` 等生命周期动作与草稿规则、归档后的 `worktreeCleanup` 回执、`worktree_enter` / `worktree_exit`、以及本地非镜像会话回归（worktree 生命周期方法已从 `forgePanel` 移入 `worktreeUi`，对应条目以 rc.1 真实描述符为准）。证据需记同一构建的两端版本、隔离 `DSH_HOME`、原生 UI 观察与远端 `git worktree list --porcelain`。
 
+### 镜像工作区的远端文件夹编辑（rc.1 Edit workspace）
+
+**用户看到的行为**：在侧栏镜像工作区右键 `Edit workspace`，或在 Session 面板点环境行：插件对话框显示宿主上的远端标题与默认环境文件夹（主目录在前、带远端可用性），可添加远端文件夹、设为主目录、移除、改名后保存。本地工作区仍打开原生对话框、原生本机选择与本机检查。本地环境记录、`WorkspaceView.path` 与设置面板不变。
+
+**为什么今天还不能算验收通过**：实现与单测已落地（`packages/local-plugin/test/node/mirror-workspace-edit.test.ts` 驱动真实 `registerHostApi` 与镜像夹具；`test/client/mirror-workspace-edit-dialog.test.ts` 与 `workspace-edit-routing.test.ts` 驱动插件对话框与 `editProject` 分流；`packages/remote-agent/test/workspace-environment.test.ts` 驱动真实 `RemoteAgentService` 与 HTTP 分发、替身 registry 环境存储；`packages/protocol/test/workspaces.test.ts` 校验路由与形状），但**没有真实主机 0.4.0-rc.1 的 UI 场景证据**：未在真实浏览器观察两个入口都打开插件对话框、原生与本插件对话框视觉一致、`pickRemoteDirectory` 在镜像编辑上下文里添加远端文件夹、真实 `workspaceRegistry.environments` 的路径校验与错误重标、以及另一客户端改远端环境后下次打开即见。单测只证明替身形状下的路由、错误码映射、保存顺序与对话框行为。
+
+**验收怎么做**：用同一构建、隔离 `DSH_HOME` 与受管 `nohup` 的临时 Git 主机，准备一个镜像工作区与两个远端目录；在真实 UI 场景里从右键菜单和 Session 面板各打开一次 `Edit workspace`，添加一个远端文件夹、改名、保存，然后断言远端 `workspace list`/环境资源与本地 `WorkspaceView.path` 变化；再从远端另一个客户端改文件夹后重新打开，确认对话框读到新列表；最后确认本地工作区仍打开原生对话框、`workspace.dialogs.directoryFlow` 槽位仍由 DSH 默认占用、`scripts/acceptance/scenarios/` 当前没有这一场景。
+
 ### 人工验收：需要一个人，不写进代码
 
 以下每条都是「机器做不到、但人可以按步骤确认」的行为。它们**不是欠账**——试过的路径都写在这里，是为了下一个人不再试一遍。

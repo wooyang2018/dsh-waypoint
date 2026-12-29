@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -55,6 +56,8 @@ import {
   worktreeUiCallPath,
   worktreeUiWatchPath,
   workspaceDeletePath,
+  workspaceEnvironmentPath,
+  workspaceResourcesCheckPath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
@@ -329,7 +332,7 @@ describe('agent HTTP file and terminal surface', () => {
     server = createServer((req, res) => {
       void handleAgentRequest({ logger: { warn() {} } } as never, service, req, res)
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await listenReachable(server)
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   })
 
@@ -1284,6 +1287,8 @@ describe('every agent route answers its own method', () => {
     'workspace-sessions': { path: `${AGENT_ROUTES.workspaces}/w1/sessions`, method: 'GET' },
     'workspace-rename': { path: workspaceRenamePath('w1'), method: 'POST' },
     'workspace-delete': { path: workspaceDeletePath('w1'), method: 'POST' },
+    'workspace-environment': { path: workspaceEnvironmentPath('w1'), method: 'GET' },
+    'workspace-resources-check': { path: workspaceResourcesCheckPath(), method: 'POST' },
     'web-url': { path: AGENT_ROUTES.webUrl, method: 'GET' },
     'approval-events': { path: AGENT_ROUTES.approvalEvents, method: 'GET' },
     'approval-answer': { path: AGENT_ROUTES.approvalAnswer, method: 'POST' },
@@ -1416,6 +1421,15 @@ describe('every agent route answers its own method', () => {
       createWorkspace: async () => ({}),
       renameWorkspace: async () => ({ workspaceId: 'w1', title: 't' }),
       deleteWorkspace: async () => ({ deleted: true }),
+      workspaceEnvironment: () => ({
+        workspaceId: 'w1',
+        title: 'w1',
+        environment: { environmentId: 'e1', resources: [{ kind: 'dir', path: '/srv/w1' }], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      }),
+      updateWorkspaceEnvironment: async (_workspaceId: string, request: { resources: { kind: 'dir'; path: string }[] }) => ({
+        environment: { environmentId: 'e1', resources: request.resources, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      }),
+      checkWorkspaceResources: async () => ({ unavailable: [] }),
       createSession: async () => ({ sessionId: 's1' }),
       selectModel: async () => ({ selected: { provider: 'p1', model: 'm1' } }),
       setApprovalPolicy: accepted,
@@ -1486,7 +1500,7 @@ describe('every agent route answers its own method', () => {
         },
       } as unknown as RemoteAgentService, req, res)
     })
-    await new Promise<void>(resolve => failing.listen(0, '127.0.0.1', resolve))
+    await listenReachable(failing)
     const base = `http://127.0.0.1:${(failing.address() as AddressInfo).port}`
     try {
       const response = await fetch(`${base}${sessionEventsPath('s1')}`, {
@@ -1543,7 +1557,7 @@ describe('every agent route answers its own method', () => {
         probeService(), req, res,
       )
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await listenReachable(server)
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     try {
       for (const [kind, probe] of Object.entries(ROUTE_PROBES)) {

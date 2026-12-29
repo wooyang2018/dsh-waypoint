@@ -140,6 +140,15 @@ export interface HostsApi {
    * remote snapshots.
    */
   readonly restoreMirror: (hostId: string, workspaceId: string) => Promise<SyncHostResult>
+  /**
+   * Mirror-workspace edit (“Edit workspace”) routes, addressed by the local
+   * mirrored workspace id. The Host resolves it to the owning host and remote
+   * workspace id; the live title and folder list always come from that Host.
+   */
+  readonly mirrorWorkspaceRename: (localWorkspaceId: string, title: string) => Promise<{ workspaceId: string; title: string }>
+  readonly mirrorWorkspaceEnvironment: (localWorkspaceId: string) => Promise<HostApiValues['host/mirror/workspace/environment']>
+  readonly mirrorWorkspaceUpdateEnvironment: (localWorkspaceId: string, resources: HostApiPayloads['host/mirror/workspace/environment/update']['resources']) => Promise<HostApiValues['host/mirror/workspace/environment/update']>
+  readonly mirrorWorkspaceCheckResources: (localWorkspaceId: string, resources: HostApiPayloads['host/mirror/workspace/environment/check']['resources']) => Promise<HostApiValues['host/mirror/workspace/environment/check']>
   /** List every Session in one workspace (active + archived), on demand. */
   readonly workspaceSessions: (hostId: string, workspaceId: string) => Promise<WorkspaceSessionsResult>
   /** Archive one active remote Session, then delete its local shadow if any. */
@@ -288,6 +297,10 @@ export function createHostsApi(ctx: Context): HostsApi {
     renameWorkspace: (hostId, workspaceId, title) => call('host/workspace/rename', { hostId, workspaceId, title }),
   deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
     restoreMirror: (hostId, workspaceId) => call('host/workspace/restore-mirror', { hostId, workspaceId }),
+    mirrorWorkspaceRename: (localWorkspaceId, title) => call('host/mirror/workspace/rename', { localWorkspaceId, title }),
+    mirrorWorkspaceEnvironment: localWorkspaceId => call('host/mirror/workspace/environment', { localWorkspaceId }),
+    mirrorWorkspaceUpdateEnvironment: (localWorkspaceId, resources) => call('host/mirror/workspace/environment/update', { localWorkspaceId, resources }),
+    mirrorWorkspaceCheckResources: (localWorkspaceId, resources) => call('host/mirror/workspace/environment/check', { localWorkspaceId, resources }),
     workspaceSessions: (hostId, workspaceId) => call('host/workspace/sessions', { hostId, workspaceId }),
     archiveWorkspaceSession: (hostId, sessionId) => call('host/session/archive', { hostId, sessionId }),
     unarchiveSession: (hostId, sessionId) => call('host/session/unarchive', { hostId, sessionId }),

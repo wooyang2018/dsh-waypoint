@@ -46,6 +46,8 @@ import {
   sessionQueuePath,
   workspaceDeletePath,
   workspaceRenamePath,
+  workspaceEnvironmentPath,
+  workspaceResourcesCheckPath,
   workspaceSessionsPath,
   directoryListPath,
   fileWatchPath,
@@ -123,6 +125,11 @@ import type {
   SelectModelRequest,
   SetApprovalPolicyRequest,
   RemoteWorkspace,
+  RemoteEnvironmentCheckRequest,
+  RemoteEnvironmentCheckResult,
+  RemoteEnvironmentUpdateRequest,
+  RemoteEnvironmentValue,
+  RemoteWorkspaceEnvironment,
   RenameSessionResult,
   RenameWorkspaceRequest,
   RenameWorkspaceResult,
@@ -250,6 +257,9 @@ import {
   isListWorkspacesResult,
   isDeleteWorkspaceResult,
   isRenameWorkspaceResult,
+  isRemoteEnvironmentCheckResult,
+  isRemoteEnvironmentValue,
+  isRemoteWorkspaceEnvironment,
   isRecord,
   isRemoteWorkspace,
   isWorkspaceSessionsResult,
@@ -447,6 +457,40 @@ export class RemoteAgentClient {
    */
   deleteWorkspace(workspaceId: string): Promise<DeleteWorkspaceResult> {
     return this.#request(workspaceDeletePath(workspaceId), isDeleteWorkspaceResult, { method: 'POST', body: {} })
+  }
+
+  /**
+   * Read one remote workspace's title and default environment.
+   *
+   * A dedicated read rather than a field on `RemoteWorkspace`: the list stays
+   * cheap, and the local mirror never keeps a copy of the remote resource list.
+   */
+  getWorkspaceEnvironment(workspaceId: string): Promise<RemoteWorkspaceEnvironment> {
+    return this.#request(workspaceEnvironmentPath(workspaceId), isRemoteWorkspaceEnvironment, { method: 'GET' })
+  }
+
+  /**
+   * Replace one remote workspace's default environment resource list.
+   *
+   * The owning Host resolves new paths and checks that each is an existing
+   * directory; nothing is written here when it refuses.
+   */
+  updateWorkspaceEnvironment(
+    workspaceId: string,
+    request: RemoteEnvironmentUpdateRequest,
+  ): Promise<RemoteEnvironmentValue> {
+    return this.#request(workspaceEnvironmentPath(workspaceId), isRemoteEnvironmentValue, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /** Report which folders of a draft list are unavailable on the Host now. */
+  checkWorkspaceResources(request: RemoteEnvironmentCheckRequest): Promise<RemoteEnvironmentCheckResult> {
+    return this.#request(workspaceResourcesCheckPath(), isRemoteEnvironmentCheckResult, {
+      method: 'POST',
+      body: request,
+    })
   }
 
   /** Every Schedule task the remote Host stores. */

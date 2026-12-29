@@ -46,6 +46,21 @@
   archive receipt recorded only after a remote archive succeeded and dropped
   when the host disconnects. The local `worktrees` safety net still refuses
   misrouted mirrored calls.
+- **Sync a mirrored workspace's folders and name from rc.1's Edit workspace.**
+  rc.1 keeps a workspace's directories in its default environment and its
+  native Edit workspace dialog reads this machine's registry, which holds only
+  the mirror's empty anchor. The plugin now replaces `uiWorkspace.editProject`
+  so a local workspace still opens the native dialog while a mirrored one opens
+  its own dialog reading the live title and default environment from the owning
+  Host through `GET /workspaces/:id/environment`; folder checks, rename and
+  writes go to `POST /workspace-resources/check` and
+  `POST /workspaces/:id/environment` (capability `workspace.environment`),
+  driven by four local Host API routes addressed by the local workspace id.
+  The local environment row and `WorkspaceView.path` are untouched, the write
+  preserves the native rc.1 codes (`workspace/environment-resources-invalid`,
+  `workspace/environment-not-found`, `workspace/not-found`), rename runs
+  before the folder write with no rollback, and the native
+  `workspace.dialogs.directoryFlow` slot stays with DSH.
 - **Mirror the rc.1 session search and working-directory projection.**
   `session/searchStream` is classified `delegate` (the rc.1 index is queried
   over the stream that the real host exposes; `session/search` no longer

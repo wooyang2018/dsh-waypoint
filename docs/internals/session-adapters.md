@@ -534,7 +534,7 @@ rc5 的 `sessionReferenceResolver.remoteExportCandidates(agent, query, signal)` 
 - **生成续写。** `sessionController.prompt` 在内容数组为空时表示续写当前轮次。门面在顶层镜像上把空内容转成 `{ continuation: true, requestId }`（`#sendContinuation` → `POST /sessions/:id/prompt`），主机没有可续写轮次或收件箱忙时答 `session/agent-busy`，拒绝旅行到通知面而不是悄悄丢弃。子会话镜像没有普通可续写轮次，空内容具名为 `error.mirrorSubagentContinuationEmpty`。
 - **审批策略。** 本地 `approval` 服务（不是 `userApproval`）的 `setPolicy` 对镜像不追加本地 `approval/policy`，而经 `POST /sessions/:id/approval` 写入宿主；原装通知经重放回来，不需要 `agent.inject`（门面把它实现成空操作）。草稿把策略收在 `PendingBlankSession.approvalPolicy`，物化时交付。
 - **权限预设。** `permissionPresets.set` 的本地原装实现用裸 appender 写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，绕过 `setPolicy` 的适配器；镜像的切换因此转发为宿主自己的 `/permission <preset>` 命令，由宿主一次写完并重放回来。草稿把名字收在 `PendingBlankSession.permissionPreset`，物化时交付。
-- **工作区重命名。** `workspaceController.rename` 的原装实现会先写本机；镜像工作区的重命名因此由 `remote/workspace-rename.ts` 的实例替换转发给宿主机（`POST /workspaces/:workspaceId/rename`），本地不先改名，远端接受后由同步读回标题。
+- **工作区重命名与文件夹编辑。** `workspaceController.rename` 的原装实现会先写本机；镜像工作区的重命名因此由 `remote/workspace-rename.ts` 的实例替换转发给宿主机（`POST /workspaces/:workspaceId/rename`），本地不先改名，远端接受后由同步读回标题。rc.1 的「Edit workspace」由客户端 `installWorkspaceEditRouting` 替换 `ctx.uiWorkspace.editProject`：本地工作区保留原方法，镜像工作区打开插件对话框（`client/mirror-workspace-edit.tsx`），其读取、检查与写入走本地 Host API 的 `host/mirror/workspace/*` 路由并最终到远端 `workspace/environment` 协议（`workspace.environment` 能力）；本地环境记录、`workspace.list`/`follow` 与 `WorkspaceView.path` 不变，不占 `workspace.dialogs.directoryFlow` 槽位（[protocol.md](protocol.md)、[workspaces.md](workspaces.md)）。
 - **模型选择。** 原装 `sessionController.selectModel` 以本机目录校验并写本机默认模型；已物化镜像经 `installSelection` 转发一次，草稿记在选择字段、物化时转发，提示不携带选择（§4）。
 
 ### 标题的两层写入边界

@@ -74,6 +74,12 @@ export const AGENT_ROUTES = {
    * resuming a cold Session.
    */
   sessionReferenceCandidates: `${AGENT_API_PREFIX}/session-reference-candidates`,
+  /**
+   * Check which of a draft folder list are unavailable on the Host that owns a
+   * workspace environment. Not workspace-addressed: the list need not be stored
+   * in any environment yet.
+   */
+  workspaceResourcesCheck: `${AGENT_API_PREFIX}/workspace-resources/check`,
 } as const
 
 /** Path of the Host-wide Schedule task catalog. */
@@ -130,6 +136,8 @@ export type AgentRoute =
   | { readonly kind: 'workspace-sessions-all'; readonly workspaceId: string }
   | { readonly kind: 'workspace-rename'; readonly workspaceId: string }
   | { readonly kind: 'workspace-delete'; readonly workspaceId: string }
+  | { readonly kind: 'workspace-environment'; readonly workspaceId: string }
+  | { readonly kind: 'workspace-resources-check' }
   | { readonly kind: 'web-url' }
   | { readonly kind: 'approval-events' }
   | { readonly kind: 'approval-answer' }
@@ -211,6 +219,32 @@ export function workspaceRenamePath(workspaceId: string): string {
  */
 export function workspaceDeletePath(workspaceId: string): string {
   return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/delete`
+}
+
+/**
+ * Path that reads one remote workspace's default environment.
+ *
+ * Read on demand when a mirrored workspace's “Edit workspace” dialog opens: the
+ * local mirror never keeps a copy of the remote resource list.
+ */
+export function workspaceEnvironmentPath(workspaceId: string): string {
+  return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/environment`
+}
+
+/**
+ * Path that replaces one remote workspace's default environment resource list.
+ *
+ * The write lands on the owning Host through its own environment store: the
+ * local mirror's environment row keeps this machine's anchor and never receives
+ * a remote path (the local store would check it with `stat` here).
+ */
+export function workspaceEnvironmentUpdatePath(workspaceId: string): string {
+  return workspaceEnvironmentPath(workspaceId)
+}
+
+/** Path of the availability check for a draft folder list on the Host. */
+export function workspaceResourcesCheckPath(): string {
+  return AGENT_ROUTES.workspaceResourcesCheck
 }
 
 /**
@@ -746,6 +780,7 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.terminalShells]: { kind: 'terminal-shells' },
   [AGENT_ROUTES.terminalWatch]: { kind: 'terminal-watch' },
   [AGENT_ROUTES.bundlesEnsure]: { kind: 'bundles-ensure' },
+  [AGENT_ROUTES.workspaceResourcesCheck]: { kind: 'workspace-resources-check' },
 } as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
 
 /**
@@ -909,5 +944,6 @@ function matchWorkspaceRoute(pathname: string): AgentRoute | undefined {
   if (parts[1] === 'sessions') return { kind: 'workspace-sessions', workspaceId }
   if (parts[1] === 'rename') return { kind: 'workspace-rename', workspaceId }
   if (parts[1] === 'delete') return { kind: 'workspace-delete', workspaceId }
+  if (parts[1] === 'environment') return { kind: 'workspace-environment', workspaceId }
   return undefined
 }

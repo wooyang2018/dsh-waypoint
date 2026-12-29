@@ -29,6 +29,19 @@ export const PROTOCOL_ERROR_CODES = [
   'web/launch-url-unavailable',
   'workspace/not-found',
   /**
+   * The environment a workspace's default environment id names is not stored on
+   * the Host (`details.environmentId`). The stock workspace controller answers
+   * the same code for the same condition.
+   */
+  'workspace/environment-not-found',
+  /**
+   * A folder list submitted for a saved environment was empty, repeated a
+   * directory, or named a new entry that is not an existing directory on the
+   * Host. `details.resources` carries the list the caller sent, exactly as the
+   * stock `workspaceController.updateEnvironment` reports it.
+   */
+  'workspace/environment-resources-invalid',
+  /**
    * The path a registration named exists but is not a directory.
    *
    * Its own code rather than `request/invalid`: nothing about the request was
@@ -298,6 +311,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/unauthorized':
       return 403
     case 'request/invalid':
+    case 'workspace/environment-resources-invalid':
     case 'session/model-unavailable':
     case 'subagent/model-unavailable':
     case 'subagent/model-selection-unavailable':
@@ -313,6 +327,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
       return 413
     case 'route/not-found':
     case 'workspace/not-found':
+    case 'workspace/environment-not-found':
     // A path that exists but cannot be a workspace is still "there is no usable
     // directory there", which is what the caller asked for.
     case 'workspace/not-a-directory':

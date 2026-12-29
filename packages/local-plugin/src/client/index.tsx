@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { createHostsApi } from './api.ts'
 import { RemoteDevelopmentPanel } from './RemoteDevelopmentPanel.tsx'
 import { installNativeWorkspaceRouting } from './routing.ts'
+import { installWorkspaceEditRouting } from './workspace-edit.ts'
 import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
@@ -64,6 +65,7 @@ export function apply(ctx: Context): void {
     })
   }, 'dsh-waypoint: reveal promoted draft')
   installNativeWorkspaceRouting(ctx, api, t)
+  installWorkspaceEditRouting(ctx, api, t)
   // The directory-flow slot occupants are the primary route into the create
   // workspace dialog: DSH renders the "+" only while a hole is occupied, and the
   // owner contract replaces label matching. The click listener below handles a

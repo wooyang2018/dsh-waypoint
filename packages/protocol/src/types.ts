@@ -38,6 +38,21 @@ export type AgentCapability =
    * the directory and every session log; only the registration goes.
    */
   | 'workspace.delete'
+  /**
+   * The agent serves the rc.1 environment routes below `/workspaces`:
+   *
+   * - `GET /workspaces/:id/environment` reads the workspace's default
+   *   environment;
+   * - `POST /workspaces/:id/environment` replaces its resource list through the
+   *   Host's own `workspaceRegistry.environments.setResources`;
+   * - `POST /workspace-resources/check` reports which of a draft list are
+   *   unavailable on the Host.
+   *
+   * A mirrored workspace's directories live only on its Host, so a client that
+   * cannot forward them must refuse rather than write them into this machine's
+   * local environment record (which would `stat` remote paths locally).
+   */
+  | 'workspace.environment'
   /** The agent serves the Schedule management routes for the Host's registry. */
   | 'schedule.manage'
   /** The agent streams Schedule invalidation frames for the Host's registry. */
@@ -928,6 +943,63 @@ export interface CreateWorkspaceRequest {
 export interface RenameWorkspaceRequest {
   /** New display title; the host trims it and rejects an empty result. */
   readonly title: string
+}
+
+/**
+ * One directory resource of a saved remote environment (rc.1).
+ *
+ * Mirrors `@deepseek-ai/dsh-workspace`'s `DirectoryResource`, kept as a plain
+ * wire shape so the protocol package stays dependency-free. `path` is the
+ * physical absolute directory the Host stores (its `realpath`), except for a
+ * submission where it may be any fully qualified spelling: the Host resolves a
+ * new entry itself.
+ */
+export interface RemoteEnvironmentResource {
+  readonly kind: 'dir'
+  readonly path: string
+}
+
+/** One saved environment of a remote workspace, projected for browser consumers. */
+export interface RemoteEnvironment {
+  readonly environmentId: string
+  /** Ordered directories; the first is the main directory, where new Sessions start. */
+  readonly resources: readonly RemoteEnvironmentResource[]
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+/**
+ * One workspace's title and default environment, read on demand for “Edit
+ * workspace”.
+ *
+ * The environment is not carried by `RemoteWorkspace`: the local mirror never
+ * keeps a copy of the remote resource list (writing it into the local registry
+ * would have that registry `stat` remote paths on this machine). This answer is
+ * read from the owning Host every time the dialog opens or a check runs.
+ */
+export interface RemoteWorkspaceEnvironment {
+  readonly workspaceId: string
+  readonly title: string
+  readonly environment: RemoteEnvironment
+}
+
+/** Request that replaces one workspace's directory resource list (main directory first). */
+export interface RemoteEnvironmentUpdateRequest {
+  readonly resources: readonly RemoteEnvironmentResource[]
+}
+
+/** Availability answer for a draft resource list, in the given order. */
+export interface RemoteEnvironmentCheckRequest {
+  readonly resources: readonly RemoteEnvironmentResource[]
+}
+
+export interface RemoteEnvironmentCheckResult {
+  readonly unavailable: readonly RemoteEnvironmentResource[]
+}
+
+/** Result of replacing one environment's resource list: the stored environment. */
+export interface RemoteEnvironmentValue {
+  readonly environment: RemoteEnvironment
 }
 
 /** Title the remote workspace registry accepted for a rename. */

@@ -90,6 +90,8 @@ export interface SyncHostResult {
 
 `remoteTitle` 是漂移报警器：镜像创建时写一次，通过本插件做重命名之后写一次，而 `#ensureWorkspace` 只在**远端**标题变了时才调 `#retitleWorkspace`。所以用户手工改过的本地标题不会被一次目录读取覆盖。会话标题走另一条边界：工作区标题由本机 `workspaceController` 适配器转发后写回本地行，会话标题只来自远端日志（[sessions.md](sessions.md)）。
 
+**rc.1 的「Edit workspace」对镜像工作区改为远端文件夹同步。** 原生对话框读本机 `workspaces.environments` 与 `workspaces.checkResources`，对镜像工作区只能看到本机空锚点，所以插件客户端替换 `ctx.uiWorkspace.editProject`：本地工作区仍走原方法，镜像工作区打开插件自己的对话框（`packages/local-plugin/src/client/mirror-workspace-edit.tsx`）。对话框每次打开都经本地 Host API `host/mirror/workspace/environment` 从所属主机实时读标题与默认环境，文件夹检查、改名与更新也走同一组 `host/mirror/workspace/*` 路由（入参是本地工作区 id，宿主侧经 `remoteWorkspaceFor` 解析远端 id），最终调远端协议的三条 `workspace/environment` 路由。**本地不保存远端环境副本**：镜像工作区的默认环境仍是本机空锚点，`WorkspaceView.path` 与设置面板显示不变，`workspace.list`/`follow` 不做环境投影覆盖。保存先改名再更新文件夹，无回滚；不占用 `workspace.dialogs.directoryFlow` 槽位，远端「添加文件夹」复用 `pickRemoteDirectory`。协议与错误映射见 [protocol.md](protocol.md)，Host API 路由与 `local-state-ownership.md` 的本地状态表见该页。
+
 ## 7. 测试可见性条目
 
 `$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，命中时删除该锚点下的影子、移除本地工作区行、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目后下一次 pass 只清掉 `testHidden` 标记，并重建那一行、从远端快照 seed 新影子。本地被隐藏的是影子与行；远端数据不动，取消隐藏后仍能从远端重新得到历史。

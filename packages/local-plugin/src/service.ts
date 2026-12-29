@@ -51,6 +51,11 @@ import {
   type ModelCatalogResult,
   type PromptDeliveryMode,
   type RemoteWorkspace,
+  type RemoteEnvironmentCheckRequest,
+  type RemoteEnvironmentCheckResult,
+  type RemoteEnvironmentUpdateRequest,
+  type RemoteEnvironmentValue,
+  type RemoteWorkspaceEnvironment,
   type RenameWorkspaceResult,
   type RemoteGoalRequest,
   type RemoteGoalResult,
@@ -1595,6 +1600,72 @@ export class RemoteHostsService {
     } catch (error) {
       throw this.#remoteFailure(id, error)
     }
+  }
+
+  /**
+   * Read one remote workspace's title and default environment on demand.
+   *
+   * A mirrored workspace's folders belong to the Host; this machine's own
+   * environment row keeps its empty anchor. An agent without the rc.1
+   * environment routes is refused rather than answered from a local copy.
+   */
+  async workspaceEnvironment(id: string, workspaceId: string): Promise<RemoteWorkspaceEnvironment> {
+    this.#requireEnvironmentCapability(id)
+    const client = this.#requireClient(id)
+    try {
+      return await client.getWorkspaceEnvironment(workspaceId)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /**
+   * Replace one remote workspace's default environment resource list.
+   *
+   * The write is the Host registry's own `setResources`: it resolves new
+   * directories on the Host and refuses an invalid list without writing. A local
+   * write would `stat` remote paths on this machine and fail; the caller never
+   * falls back to one.
+   */
+  async updateWorkspaceEnvironment(
+    id: string,
+    workspaceId: string,
+    request: RemoteEnvironmentUpdateRequest,
+  ): Promise<RemoteEnvironmentValue> {
+    this.#requireEnvironmentCapability(id)
+    const client = this.#requireClient(id)
+    try {
+      return await client.updateWorkspaceEnvironment(workspaceId, request)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /** Report which folders of a draft list are unavailable on the remote Host now. */
+  async checkWorkspaceResources(
+    id: string,
+    request: RemoteEnvironmentCheckRequest,
+  ): Promise<RemoteEnvironmentCheckResult> {
+    this.#requireEnvironmentCapability(id)
+    const client = this.#requireClient(id)
+    try {
+      return await client.checkWorkspaceResources(request)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /**
+   * The rc.1 environment routes share one capability. Refuse before sending:
+   * an old agent would answer 404, which reads as "route missing" rather than
+   * the actionable "reinstall the agent".
+   */
+  #requireEnvironmentCapability(id: string): void {
+    if (this.supportsAgent(id, 'workspace.environment')) return
+    throw new LocalError('agent/unavailable', 'remote agent does not advertise workspace.environment; reinstall it', {
+      retryable: false,
+      ui: { key: 'error.agentOutdated' },
+    })
   }
 
   /** Follow a live remote session from a cursor as an SSE-backed stream. */

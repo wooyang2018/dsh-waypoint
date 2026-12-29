@@ -16,6 +16,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 import { after, describe, it } from 'node:test'
 
 import {
@@ -121,7 +122,7 @@ async function serve(service: RemoteAgentService, ctx: unknown): Promise<{ base:
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  await listenReachable(server)
   const { port } = server.address() as AddressInfo
   return {
     base: `http://127.0.0.1:${String(port)}`,

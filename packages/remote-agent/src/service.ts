@@ -53,7 +53,8 @@ import type {
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
-import type { EnvironmentStore, Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { EnvironmentId, EnvironmentStore, Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { EnvironmentResourcesInvalidError, EnvironmentUnknownError } from '@deepseek-ai/dsh-workspace'
 import {
   MAX_ATTACHMENT_READ_BYTES,
   PROTOCOL_VERSION,
@@ -87,6 +88,12 @@ import {
   type RemoteSessionSummary,
   type RemoteWorkspaceSession,
   type RemoteWorkspace,
+  type RemoteEnvironment,
+  type RemoteEnvironmentCheckRequest,
+  type RemoteEnvironmentCheckResult,
+  type RemoteEnvironmentUpdateRequest,
+  type RemoteEnvironmentValue,
+  type RemoteWorkspaceEnvironment,
   type SessionSnapshot,
   type SessionStreamFrame,
   type StartSubagentRequest,
@@ -572,6 +579,9 @@ export class RemoteAgentService {
         'workspace.create',
         'workspace.rename',
         'workspace.delete',
+        // The rc.1 environment routes below `/workspaces` read and write the
+        // Host's own environment store; the routes exist in this build.
+        'workspace.environment',
         'session.list',
         'session.snapshot',
         // Reading an explicit page beside the newest snapshot: the snapshot is
@@ -1074,6 +1084,112 @@ export class RemoteAgentService {
   async deleteWorkspace(workspaceId: string): Promise<DeleteWorkspaceResult> {
     const deleted = await this.ctx.workspaceRegistry.delete(workspaceId as WorkspaceId)
     return { deleted }
+  }
+
+  /**
+   * Read one remote workspace's title and default environment.
+   *
+   * rc.1 keeps a workspace's directories in its default environment rather than
+   * on the workspace record, so this answers directly from the registry's public
+   * reads. A client that mirrors the workspace never stores this list locally: a
+   * remote path written into this machine's environment store would be `stat`ed
+   * here and fail, and would give the directory a second writer.
+   */
+  workspaceEnvironment(workspaceId: string): RemoteWorkspaceEnvironment {
+    const workspace = this.#requireWorkspace(workspaceId)
+    const environment = this.#environmentOf(workspace.defaultEnvironmentId)
+    return { workspaceId, title: workspace.title, environment }
+  }
+
+  /**
+   * Replace one remote workspace's default environment resource list.
+   *
+   * The registry's own write resolves new directories and checks each is an
+   * existing directory on this Host; an unknown environment or an invalid list is
+   * answered with the same native codes the stock workspace controller uses, so a
+   * browser renders its existing “gone”/“invalid folders” copy. Nothing is written
+   * on a refusal, and no Session is touched: per rc.1 a Session uses the new
+   * directories from its next turn.
+   */
+  async updateWorkspaceEnvironment(
+    workspaceId: string,
+    request: RemoteEnvironmentUpdateRequest,
+  ): Promise<RemoteEnvironmentValue> {
+    const workspace = this.#requireWorkspace(workspaceId)
+    try {
+      const stored = await this.ctx.workspaceRegistry.environments.setResources(
+        workspace.defaultEnvironmentId,
+        request.resources.map(resource => ({ kind: 'dir' as const, path: resource.path })),
+      )
+      return { environment: this.#environmentValue(stored) }
+    } catch (error) {
+      // Match by the class name HarnessError assigns, not by `instanceof`: the
+      // store belongs to the running DSH's workspace package, and a different
+      // module copy (or a stubbed store in tests) must still map to the same
+      // protocol code. Both names are the rc.1 stable identifiers.
+      const name = error instanceof Error ? error.name : ''
+      const message = error instanceof Error ? error.message : String(error)
+      if (error instanceof EnvironmentResourcesInvalidError || name === 'EnvironmentResourcesInvalidError') {
+        throw new RemoteProtocolError({
+          code: 'workspace/environment-resources-invalid',
+          message,
+          details: { resources: request.resources.map(resource => ({ kind: 'dir', path: resource.path })) },
+        })
+      }
+      if (error instanceof EnvironmentUnknownError || name === 'EnvironmentUnknownError') {
+        throw new RemoteProtocolError({
+          code: 'workspace/environment-not-found',
+          message,
+          details: { environmentId: String((error as { environmentId?: unknown }).environmentId ?? workspace.defaultEnvironmentId) },
+        })
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Report which folders of a draft list are unavailable on this Host now.
+   *
+   * The check reads this Host's filesystem alone and no stored record, so the
+   * dialog can flag a newly added remote directory before saving.
+   */
+  async checkWorkspaceResources(request: RemoteEnvironmentCheckRequest): Promise<RemoteEnvironmentCheckResult> {
+    const unavailable = await this.ctx.workspaceRegistry.environments.unavailable(
+      request.resources.map(resource => ({ kind: 'dir' as const, path: resource.path })),
+    )
+    return { unavailable: unavailable.map(resource => ({ kind: 'dir' as const, path: resource.path })) }
+  }
+
+  /** Resolve one registered workspace or answer the stock `workspace/not-found` code. */
+  #requireWorkspace(workspaceId: string): Workspace {
+    const workspace = this.ctx.workspaceRegistry.get(workspaceId as WorkspaceId)
+    if (workspace === undefined) {
+      throw new RemoteProtocolError({
+        code: 'workspace/not-found',
+        message: `workspace ${workspaceId} is not registered on this host`,
+        details: { workspaceId },
+      })
+    }
+    return workspace
+  }
+
+  /** Project one environment into the wire shape the browser reads. */
+  #environmentOf(environmentId: EnvironmentId): RemoteEnvironment {
+    return this.#environmentValue(this.ctx.workspaceRegistry.environments.require(environmentId))
+  }
+
+  #environmentValue(environment: {
+    readonly id: EnvironmentId
+    readonly resources: readonly { readonly kind: string; readonly path: string }[]
+    readonly createdAt: string
+    readonly updatedAt: string
+  }): RemoteEnvironment {
+    return {
+      environmentId: String(environment.id),
+      resources: environment.resources.map(resource => ({ kind: 'dir' as const, path: resource.path })),
+      createdAt: environment.createdAt,
+      updatedAt: environment.updatedAt,
+    }
   }
 
   /** Create a remote session in a workspace or directory. */

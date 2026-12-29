@@ -780,6 +780,20 @@ describe('an agent that cannot serve the mutations', () => {
           assert.equal(error.ui?.key, 'error.workspaceDeleteUnsupported')
           return true
         })
+        // The rc.1 environment routes share one capability; an idle or older
+        // agent is refused before any request, never answered from a local copy.
+        for (const call of [
+          () => service.workspaceEnvironment('idle-host', 'ws'),
+          () => service.updateWorkspaceEnvironment('idle-host', 'ws', { resources: [{ kind: 'dir', path: '/srv/x' }] }),
+          () => service.checkWorkspaceResources('idle-host', { resources: [{ kind: 'dir', path: '/srv/x' }] }),
+        ]) {
+          await assert.rejects(call(), (error: unknown) => {
+            assert.ok(error instanceof LocalError)
+            assert.equal(error.code, 'agent/unavailable')
+            assert.equal(error.ui?.key, 'error.agentOutdated')
+            return true
+          })
+        }
       } finally { await service.dispose() }
     } finally {
       await rm(home, { recursive: true, force: true })

@@ -81,6 +81,7 @@ import {
   asTerminalTitle,
   asWorkingDirectoryRequest,
   asWorkspaceRequest,
+  asEnvironmentResourcesRequest,
   optionalInt,
   parseOffsetQuery,
 } from './http-bodies.ts'
@@ -500,6 +501,22 @@ const AGENT_HANDLERS = {
   'workspace-rename': entry('workspace-rename', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.renameWorkspace(route.workspaceId, asRenameRequest(body)))
+    },
+  }),
+  // rc.1 keeps a workspace's folders in its default environment. The read and
+  // the write share one path; the stock workspace controller is not mounted in
+  // this agent, so the service reaches the registry's public environment store.
+  'workspace-environment': entry('workspace-environment', {
+    GET: (route, { service, res }) => {
+      sendJson(res, service.workspaceEnvironment(route.workspaceId))
+    },
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.updateWorkspaceEnvironment(route.workspaceId, asEnvironmentResourcesRequest(body)))
+    },
+  }),
+  'workspace-resources-check': entry('workspace-resources-check', {
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.checkWorkspaceResources(asEnvironmentResourcesRequest(body)))
     },
   }),
   // The body carries nothing: the id is the whole request, and an unknown one is
